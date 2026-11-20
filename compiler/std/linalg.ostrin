@@ -129,8 +129,14 @@ pub fn residual_inf(a: Array<Float>, x: Array<Float>, b: Array<Float>) -> Result
             ax = ax + a.get(i, j) * x[j]
         }
         r = abs(b[i] - ax)
-        if r > worst {
-            worst = r
+        // Products that overflow with opposite signs sum to NaN, and NaN fails every comparison: `r > worst` would drop the
+        // row and report a residual smaller than it is (about 1e292 reported as 0). An overflow is refused, never skipped.
+        if is_finite_value(r) {
+            if r > worst {
+                worst = r
+            }
+        } else {
+            return Err("residual_inf: a value overflowed while computing the residual")
         }
     }
     Ok(worst)
@@ -265,11 +271,11 @@ pub fn solve_checked(a: Array<Float>, b: Array<Float>) -> Result<CheckedSolution
         }
     }
     solution = array(x)
-    residual = residual_inf(a, solution, b).unwrap()
-    if is_finite_value(residual) {
-    } else {
+    residual_result = residual_inf(a, solution, b)
+    if residual_result.is_err() {
         return Err("solve_checked: the residual is not finite: a value overflowed while checking the solution")
     }
+    residual = residual_result.unwrap()
     scale_xb = matrix_norm_inf(a).unwrap() * vector_norm_inf(solution) + vector_norm_inf(b)
     relative = if scale_xb > 0.0 { residual / scale_xb } else { 0.0 }
     mut inverse_norm = 0.0

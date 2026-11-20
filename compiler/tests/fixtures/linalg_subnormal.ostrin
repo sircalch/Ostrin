@@ -2,7 +2,9 @@
 // each row and column; for a subnormal entry that factor is beyond the largest double, which used to make the scaling loop
 // run forever. Every system below is a scalar or diagonal system whose solution is exactly 1.
 // The last system is finite and its solution is representable, but the substitution overflows (1e308 - -1e308): it must be
-// refused with a message, never returned as a solution made of infinities.
+// refused with a message, never returned as a solution made of infinities. The residual check can overflow too: its products
+// can overflow with opposite signs, the sum is then NaN, and a NaN row used to be skipped, so a residual of about 1e292 was
+// reported as 0 with status ok. residual_inf refuses it and solve_checked reports it.
 import std.linalg
 
 fn show(label: String, a: Array<Float>, b: Array<Float>) -> Void {
@@ -18,6 +20,13 @@ fn show(label: String, a: Array<Float>, b: Array<Float>) -> Void {
     }
 }
 
+fn residual_line(label: String, a: Array<Float>, x: Array<Float>, b: Array<Float>) -> Void {
+    match linalg.residual_inf(a, x, b) {
+        Ok(v) => print(label + " " + v.to_string()),
+        Err(message) => print(label + " error " + message),
+    }
+}
+
 fn main() -> Void {
     show("subnormal-1e-310", array([[1.0e-310]]), array([1.0e-310]))
     show("subnormal-1e-320", array([[1.0e-320]]), array([1.0e-320]))
@@ -25,4 +34,7 @@ fn main() -> Void {
     show("near-largest", array([[1.0e308]]), array([1.0e308]))
     show("mixed-diagonal", array([[1.0e-310, 0.0], [0.0, 1.0]]), array([1.0e-310, 1.0]))
     show("overflow-in-substitution", array([[1.0, 1.0], [1.0, -1.0]]), array([1.0e308, -1.0e308]))
+    show("overflow-in-residual", array([[1.0e308, 1.0e308], [2.5e307, -2.5e307]]), array([1.0e292, 1.0e308]))
+    residual_line("residual-inf overflow", array([[1.0e308, 1.0e308], [2.5e307, -2.5e307]]), array([2.0, -2.0]), array([1.0e292, 1.0e308]))
+    residual_line("residual-inf control", array([[2.0, 0.0], [0.0, 4.0]]), array([1.0, 1.0]), array([2.0, 5.0]))
 }

@@ -288,7 +288,7 @@ linked when quantity arrays are used.
 `residual_inf`, `solve_checked` (returns the `CheckedSolution` record with the solution, residual, relative residual,
 1-norm condition estimate and a status), `unit_dot` and `unit_matvec` for quantity arrays. `solve_checked` equilibrates
 rows and columns by powers of two, refuses non-finite input, refuses a non-finite solution or residual (an overflow inside the
-substitution), and reports singularity relative to ||A||_inf.
+substitution or in the products of the residual; `residual_inf` returns an error instead of skipping such a row), and reports singularity relative to ||A||_inf.
 
 Evidence:
 
