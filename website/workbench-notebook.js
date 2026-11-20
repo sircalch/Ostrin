@@ -50,6 +50,56 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const encoder = new TextEncoder();
 const MAIN_DEFINITION = /\bfn\s+main\s*\(/;
 
+// The source with its comments, string literals and character literals blanked out (spaces, with the line breaks kept), as
+// the compiler's lexer reads them: `//` to the end of the line, `/* ... */` (not nested; one that is not closed runs to the
+// end), a string "..." with \ escapes (it may span lines) and a character '.' or '\.'. What is left is the code.
+function codeOnly(source) {
+  const n = source.length;
+  let out = "";
+  const blank = (from, to) => {
+    for (let k = from; k < to; k += 1) out += source[k] === "\n" ? "\n" : " ";
+  };
+  let i = 0;
+  while (i < n) {
+    const c = source[i];
+    if (c === "/" && source[i + 1] === "/") {
+      let j = i;
+      while (j < n && source[j] !== "\n") j += 1;
+      blank(i, j);
+      i = j;
+    } else if (c === "/" && source[i + 1] === "*") {
+      const close = source.indexOf("*/", i + 2);
+      const j = close < 0 ? n : close + 2;
+      blank(i, j);
+      i = j;
+    } else if (c === '"') {
+      let j = i + 1;
+      while (j < n && source[j] !== '"') j += source[j] === "\\" ? 2 : 1;
+      j = Math.min(n, j + 1);
+      blank(i, j);
+      i = j;
+    } else if (c === "'") {
+      const j = i + (source[i + 1] === "\\" ? 3 : 2);
+      if (source[j] === "'") {
+        blank(i, j + 1);
+        i = j + 1;
+      } else {
+        out += c;
+        i += 1;
+      }
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// Whether a cell's source defines `fn main`. A comment or a string that only mentions it ("// no fn main() here") does not.
+export function hasMainDefinition(source) {
+  return MAIN_DEFINITION.test(codeOnly(source));
+}
+
 export class NotebookError extends Error {
   constructor(problems) {
     super(problems.join("; "));
@@ -219,7 +269,38 @@ export function validateNotebook(doc) {
       problems.push(...validateRun(cellId, run, codeIds));
     }
   }
+  // The reader (parseNotebook) refuses a file above LIMITS.maxDocumentBytes. A document that is saved must be one that can be
+  // opened again, so the size of the saved form is part of what makes a document valid: a notebook, a stored draft and an
+  // exported file are all refused here, with the reader's wording, instead of being written and then refused when opened.
+  if (problems.length === 0 && serializedBytes(doc) > LIMITS.maxDocumentBytes) {
+    problems.push(`the document is larger than ${LIMITS.maxDocumentBytes} bytes`);
+  }
   return problems;
+}
+
+// The size in bytes of the saved form of a document, which is what the reader's limit applies to.
+export function serializedBytes(doc) {
+  return bytes(JSON.stringify(doc, null, 2) + "\n");
+}
+
+// The record to store for a finished run of a cell so that the document stays within the size the reader accepts. Returns the
+// record itself when it fits. When it does not, the largest outputs go first (figures, then tables, then the text), and a
+// note in the stdout says that outputs were left out. Returns null when not even a minimal record fits.
+export function fitRunToDocument(doc, cellId, record) {
+  const fits = (run) => serializedBytes({ ...doc, runs: { ...doc.runs, [cellId]: run } }) <= LIMITS.maxDocumentBytes;
+  if (fits(record)) return record;
+  const note = `[outputs omitted: the notebook may hold at most ${LIMITS.maxDocumentBytes} bytes in total; clear other outputs to keep them]\n`;
+  const withNote = (run) => ({ ...run, stdout: (run.stdout === "" || run.stdout.endsWith("\n") ? run.stdout : run.stdout + "\n") + note });
+  const reductions = [
+    (run) => ({ ...run, figures: [] }),
+    (run) => ({ ...run, figures: [], tables: [] }),
+    (run) => ({ ...run, figures: [], tables: [], results: null, resultsRejected: null, stdout: "", stderr: "" }),
+  ];
+  for (const reduce of reductions) {
+    const candidate = withNote(reduce(record));
+    if (fits(candidate)) return candidate;
+  }
+  return null;
 }
 
 function cycleOf(cells) {
@@ -357,12 +438,12 @@ export function planRun(doc, cellId) {
   for (const id of order) {
     const member = doc.cells.find((c) => c.id === id);
     if (member.kind !== "code") problems.push(`dependency ${id} is not a code cell`);
-    if (id !== cellId && MAIN_DEFINITION.test(member.source)) {
+    if (id !== cellId && hasMainDefinition(member.source)) {
       problems.push(`${id} defines fn main, so it cannot be a dependency: a dependency only defines functions`);
     }
     files[`${id}.ostrin`] = member.source;
   }
-  if (!MAIN_DEFINITION.test(cell.source)) problems.push(`${cellId} has no fn main, so there is nothing to run`);
+  if (!hasMainDefinition(cell.source)) problems.push(`${cellId} has no fn main, so there is nothing to run`);
   for (const resource of doc.resources) files[resource.path] = resource.text;
   if (problems.length > 0) return { ok: false, problems, request: null };
   const entry = `${cellId}.ostrin`;

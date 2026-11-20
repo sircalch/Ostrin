@@ -716,3 +716,56 @@ test("a run that prints more tables than a record can hold is stored and exporte
   await expect(page.locator(SAVE_STATE)).toHaveAttribute("data-state", "saved");
   expect(pageErrors).toEqual([]);
 });
+
+// ---------------------------------------------------------------- the size the notebook may reach, and fn main in comments
+
+test("a run whose output does not fit in the notebook is recorded without it, and the notebook stays savable and exportable", async ({ page }) => {
+  test.setTimeout(240_000);
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await open(page);
+  // A notebook that is a few kilobytes below the size the reader accepts (4 MiB): its code cell prints a table that no
+  // longer fits. The padding is text cells, so the document is valid as it is imported.
+  const printTable = ['fn main() -> Void {', '    print("OSTRIN-TABLE big")', '    print("a,b")', '    for i in 0 until 800 {', '        print("1234567,8901234")', '    }', '    print("OSTRIN-TABLE-END")', '}', ''].join("\n");
+  const stamp = "2026-11-11T09:00:00.000Z";
+  const make = (padding) => ({ format: "ostrin.notebook", version: 1, id: "nearlyfull", title: "Nearly full", created: stamp, updated: stamp, cells: [{ id: "c1", kind: "code", source: printTable, deps: [] }, ...padding], resources: [], runs: {} });
+  const sizeOf = (value) => Buffer.byteLength(JSON.stringify(value, null, 2) + "\n", "utf8");
+  const padding = [];
+  while (sizeOf(make(padding)) + 60_000 < 4 * 1024 * 1024 - 3000) padding.push({ id: `t${padding.length + 1}`, kind: "text", source: "x".repeat(60_000), deps: [] });
+  padding.push({ id: `t${padding.length + 1}`, kind: "text", source: "", deps: [] });
+  padding[padding.length - 1].source = "x".repeat(4 * 1024 * 1024 - 3000 - sizeOf(make(padding)));
+  const document = make(padding);
+  expect(sizeOf(document)).toBe(4 * 1024 * 1024 - 3000);
+  const file = join(tmpdir(), `nearly-full-${Date.now()}.ostrin.notebook.json`);
+  writeFileSync(file, JSON.stringify(document, null, 2) + "\n");
+  await page.locator(INPUT).setInputFiles(file);
+  await expect(page.locator("#notebook-title")).toHaveValue("Nearly full", { timeout: 60_000 });
+  await runCell(page, "c1");
+  await expect(cell(page, "c1").locator(".nb-meta")).toContainText("computed in this session", { timeout: 120_000 });
+  await expect(cell(page, "c1").locator(".nb-table")).toHaveCount(0);
+  await expect(cell(page, "c1").locator(".nb-stdout")).toContainText("outputs omitted");
+  await expect(page.locator("#nb-notice")).toContainText("Some outputs of c1 were not kept");
+  // the document is still one that can be saved, and exported
+  await expectSaved(page);
+  await openFileMenu(page);
+  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 20_000 }), page.locator("#nb-export").click()]);
+  expect(download.suggestedFilename()).toMatch(/\.json$/);
+  await expect(page.locator("#nb-notice")).not.toContainText("Export refused");
+  expect(pageErrors).toEqual([]);
+});
+
+test("a helper cell whose comment mentions fn main() is a valid dependency", async ({ page }) => {
+  test.setTimeout(240_000);
+  await open(page);
+  const helper = await addCode(page);
+  await setSource(page, helper, "// This module has no fn main() on purpose: it only defines functions.\npub fn helper() -> Int {\n    2\n}\n");
+  const user = await addCode(page);
+  await setSource(page, user, `import ${helper}\nfn main() -> Void {\n    print(${helper}.helper().to_string())\n}\n`);
+  const deps = cell(page, user).locator(".nb-deps input");
+  await deps.fill(helper);
+  await deps.dispatchEvent("change");
+  await runCell(page, user);
+  await expect(cell(page, user).locator(".nb-stdout")).toContainText("2", { timeout: 120_000 });
+  await expect(page.locator("#nb-notice")).not.toContainText("cannot run");
+  await expect(cell(page, user).locator(".nb-chip")).toHaveText("current");
+});

@@ -22,6 +22,7 @@ import {
   createNotebook,
   csvRows,
   dependencyProblems,
+  fitRunToDocument,
   freshness,
   LIMITS,
   moveCell,
@@ -566,9 +567,17 @@ async function runCell(cellId) {
   const record = recordFromOutcome(outcome, hash, startedAt, performance.now() - started);
   // The cell may have been removed while it ran; its outputs are then dropped with it.
   if (doc.cells.some((c) => c.id === cellId)) {
-    doc = { ...doc, runs: { ...doc.runs, [cellId]: record } };
-    ranThisSession.add(cellId);
-    markChanged();
+    // The record is stored only in the space the notebook has left, so that the document can always be saved and opened
+    // again (fitRunToDocument): the largest outputs are left out first, and the user is told.
+    const kept = fitRunToDocument(doc, cellId, record);
+    if (kept === null) {
+      notice(`The output of ${cellId} was not kept: the notebook is at its size limit of ${LIMITS.maxDocumentBytes} bytes. Clear other outputs and run the cell again.`, "error");
+    } else {
+      if (kept !== record) notice(`Some outputs of ${cellId} were not kept: the notebook may hold at most ${LIMITS.maxDocumentBytes} bytes in total.`, "info");
+      doc = { ...doc, runs: { ...doc.runs, [cellId]: kept } };
+      ranThisSession.add(cellId);
+      markChanged();
+    }
   }
   await refreshHashes();
   renderCells();

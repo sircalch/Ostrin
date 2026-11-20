@@ -9,7 +9,9 @@ import {
   csvRows,
   dependencyOrder,
   dependencyProblems,
+  fitRunToDocument,
   freshness,
+  hasMainDefinition,
   LIMITS,
   moveCell,
   NotebookError,
@@ -169,6 +171,98 @@ test("recorded outputs never exceed what a run record may hold, and what is left
   assert.equal(figures.figures.length, LIMITS.maxFiguresPerRun);
   assert.match(figures.kept.notes.join(" "), /figures? omitted/);
   assert.deepEqual(validateNotebook(documentWith(figures)), []);
+});
+
+// A document made of text cells, sized so that its saved form is exactly `bytes` bytes (the padding is plain ASCII).
+function documentOfSize(bytes, start = createNotebook({ title: "size", now })) {
+  let doc = start;
+  const sizeOf = (d) => new TextEncoder().encode(JSON.stringify(d, null, 2) + "\n").length;
+  while (sizeOf(doc) + 60_000 < bytes) doc = addCell(doc, "text", { source: "x".repeat(60_000) });
+  doc = addCell(doc, "text", { source: "" });
+  const last = doc.cells.length - 1;
+  const missing = bytes - sizeOf(doc);
+  assert.ok(missing >= 0 && missing <= LIMITS.maxSourceBytes, "the padding fits in one cell");
+  doc = { ...doc, cells: doc.cells.map((c, i) => (i === last ? { ...c, source: "x".repeat(missing) } : c)) };
+  assert.equal(sizeOf(doc), bytes);
+  return doc;
+}
+const svgOf = (n) => '<svg xmlns="http://www.w3.org/2000/svg">' + "x".repeat(n) + "</svg>";
+const runWith = (fields) => ({ hash: "0".repeat(64), state: "completed", startedAt: now, durationMs: 1, exitCode: 0, stdout: "", stderr: "", tables: [], figures: [], results: null, resultsRejected: null, error: null, ...fields });
+
+test("a notebook that can be saved can be opened again: the saved size is bounded the way the reader bounds it", () => {
+  // Three runs of one 1.5 MB figure each satisfy every per-run limit, and serialize to about 4.5 MB: more than the reader
+  // accepts. Such a document used to be saved (and stored as a draft) and then refused when it was opened.
+  let doc = createNotebook({ title: "big", now });
+  for (let i = 0; i < 3; i += 1) doc = addCell(doc, "code", { source: "fn main() -> Void {\n}\n" });
+  const runs = Object.fromEntries(["c1", "c2", "c3"].map((id) => [id, runWith({ figures: [svgOf(1_500_000)] })]));
+  const over = { ...doc, runs };
+  assert.match(validateNotebook(over).join(";"), /larger than 4194304 bytes/);
+  assert.throws(() => serializeNotebook(over), (error) => error instanceof NotebookError && /larger than 4194304 bytes/.test(error.problems.join(";")));
+  // anything that is saved is read back exactly
+  const exactlyAtTheLimit = documentOfSize(LIMITS.maxDocumentBytes);
+  assert.deepEqual(parseNotebook(serializeNotebook(exactlyAtTheLimit)), exactlyAtTheLimit);
+  assert.throws(() => serializeNotebook(documentOfSize(LIMITS.maxDocumentBytes + 1)), NotebookError);
+  const twoRuns = { ...doc, runs: { c1: runs.c1, c2: runs.c2 } };
+  assert.deepEqual(validateNotebook(twoRuns), []);
+  assert.deepEqual(parseNotebook(serializeNotebook(twoRuns)), twoRuns);
+});
+
+test("a run is recorded in whatever space the notebook has left: the largest outputs go first, with a note", () => {
+  let doc = createNotebook({ title: "budget", now });
+  for (let i = 0; i < 3; i += 1) doc = addCell(doc, "code", { source: "fn main() -> Void {\n}\n" });
+  const full = { ...doc, runs: { c1: runWith({ figures: [svgOf(1_500_000)] }), c2: runWith({ figures: [svgOf(1_500_000)] }) } };
+  // it fits: the very same record comes back
+  const small = runWith({ stdout: "small\n", tables: [{ title: "t", csv: "a\n1\n" }] });
+  assert.equal(fitRunToDocument(full, "c3", small), small);
+  // it does not fit with its figure: the figure goes, the text stays, and the note says why
+  const withFigure = runWith({ stdout: "text\n", tables: [{ title: "t", csv: "a\n1\n" }], figures: [svgOf(1_500_000)] });
+  const fitted = fitRunToDocument(full, "c3", withFigure);
+  assert.deepEqual(fitted.figures, []);
+  assert.deepEqual(fitted.tables, withFigure.tables, "the tables are kept while they fit");
+  assert.match(fitted.stdout, /^text\n\[outputs omitted: the notebook may hold at most 4194304 bytes/);
+  assert.deepEqual(validateNotebook({ ...full, runs: { ...full.runs, c3: fitted } }), []);
+  // the tables go too when the figure was not enough
+  const crowdedDoc = documentOfSize(LIMITS.maxDocumentBytes - 200_000, addCell(createNotebook({ title: "crowded", now }), "code", { source: "fn main() -> Void {\n}\n" }));
+  const bigTables = runWith({ stdout: "x\n", tables: Array.from({ length: 4 }, (_, i) => ({ title: "t" + i, csv: "a\n" + "9".repeat(100_000) + "\n" })), figures: [svgOf(100_000)] });
+  const trimmed = fitRunToDocument(crowdedDoc, "c1", bigTables);
+  assert.deepEqual([trimmed.figures.length, trimmed.tables.length], [0, 0]);
+  assert.deepEqual(validateNotebook({ ...crowdedDoc, runs: { c1: trimmed } }), []);
+  // when even a minimal record does not fit, nothing is recorded
+  const nearlyFullDoc = documentOfSize(LIMITS.maxDocumentBytes - 40, addCell(createNotebook({ title: "full", now }), "code", { source: "fn main() -> Void {\n}\n" }));
+  assert.equal(fitRunToDocument(nearlyFullDoc, "c1", runWith({ stdout: "hello\n", figures: [svgOf(5_000)] })), null);
+});
+
+test("fn main is looked for in the code only: a comment, a string or a character that spells it does not count", () => {
+  const MAIN = "fn main() -> Void {\n}\n";
+  assert.equal(hasMainDefinition(MAIN), true);
+  assert.equal(hasMainDefinition("pub fn helper() -> Int {\n    2\n}\n"), false);
+  // text that only looks like a definition
+  assert.equal(hasMainDefinition("// This module has no fn main() on purpose\npub fn helper() -> Int {\n    2\n}\n"), false, "line comment");
+  assert.equal(hasMainDefinition("/* fn main() lives in another cell */\npub fn helper() -> Int {\n    2\n}\n"), false, "block comment");
+  assert.equal(hasMainDefinition("/* a\nfn main() {}\nb */ pub fn helper() -> Int {\n    2\n}\n"), false, "block comment over several lines");
+  assert.equal(hasMainDefinition('pub fn helper() -> Int {\n    print("see fn main() below")\n    2\n}\n'), false, "string");
+  assert.equal(hasMainDefinition('pub fn helper() -> Int {\n    print("a \\" fn main() \\" b")\n    2\n}\n'), false, "string with escaped quotes");
+  // a comment marker inside a string does not start a comment, and a quote inside a comment does not start a string
+  assert.equal(hasMainDefinition('fn helper() -> Void {\n    print("http://example.org")\n}\n' + MAIN), true, "// inside a string");
+  assert.equal(hasMainDefinition("// it's not a string \" here\n" + MAIN), true, "quotes inside a comment");
+  assert.equal(hasMainDefinition("fn helper() -> Void {\n    c = '\"'\n}\n" + MAIN), true, "a quote character literal");
+  // a definition that is real, however it is spaced or surrounded
+  assert.equal(hasMainDefinition("fn   main  ()  -> Void {\n}\n"), true);
+  assert.equal(hasMainDefinition("fn /* the entry point */ main() -> Void {\n}\n"), true, "a comment inside the signature");
+  assert.equal(hasMainDefinition("// notes\n" + MAIN + "// end\n"), true);
+  assert.equal(hasMainDefinition("fn main_helper() -> Void {\n}\n"), false, "another name that starts with main");
+  assert.equal(hasMainDefinition("/* never closed\nfn main() {}"), false, "an unterminated comment runs to the end");
+  // and the run plan uses it for both checks
+  let doc = createNotebook({ title: "t", now });
+  doc = addCell(doc, "code", { source: "// This module has no fn main() on purpose\npub fn helper() -> Int {\n    2\n}\n" });
+  doc = addCell(doc, "code", { source: "import c1\nfn main() -> Void {\n    print(c1.helper().to_string())\n}\n" });
+  assert.equal(planRun(setDeps(doc, "c2", ["c1"]), "c2").ok, true, "a helper whose comment mentions fn main is a valid dependency");
+  const onlyInComment = addCell(createNotebook({ title: "t", now }), "code", { source: "// fn main() is not here\nfn other() -> Int {\n    1\n}\n" });
+  const refused = planRun(onlyInComment, "c1");
+  assert.equal(refused.ok, false);
+  assert.match(refused.problems.join(";"), /c1 has no fn main/);
+  const realMainAsDependency = addCell(doc, "code", { source: MAIN });
+  assert.match(planRun(setDeps(realMainAsDependency, "c2", ["c3"]), "c2").problems.join(";"), /c3 defines fn main/);
 });
 
 test("the dependency check agrees with the document validation on which lists are valid", () => {
