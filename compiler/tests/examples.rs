@@ -22061,7 +22061,14 @@ fn solve_checked_terminates_on_subnormal_and_extreme_entries_on_both_backends() 
                     overflow-in-substitution error solve_checked: the solution is not finite: a value overflowed while solving\n\
                     overflow-in-residual error solve_checked: the residual is not finite: a value overflowed while checking the solution\n\
                     residual-inf overflow error residual_inf: a value overflowed while computing the residual\n\
-                    residual-inf control 1\n";
+                    residual-inf control 1\n\
+                    frobenius-large ok\n\
+                    frobenius-small ok\n\
+                    frobenius-zero ok\n\
+                    frobenius-nan nan\n\
+                    norm1-nan nan\n\
+                    norm-inf-nan nan\n\
+                    vector-norm-inf-nan nan\n";
     let interpreted = output_within(
         Command::new(env!("CARGO_BIN_EXE_ostrinc")).args(["--run", &path]),
         120,

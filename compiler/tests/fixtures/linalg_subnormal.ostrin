@@ -27,6 +27,24 @@ fn residual_line(label: String, a: Array<Float>, x: Array<Float>, b: Array<Float
     }
 }
 
+fn norm_close(label: String, r: Result<Float, String>, scale: Float, want: Float) -> Void {
+    match r {
+        Ok(v) => {
+            if abs(v / scale - want) < 1.0e-12 { print(label + " ok") } else { print(label + " wrong " + v.to_string()) }
+        },
+        Err(message) => print(label + " error " + message),
+    }
+}
+
+fn norm_nan(label: String, r: Result<Float, String>) -> Void {
+    match r {
+        Ok(v) => {
+            if v != v { print(label + " nan") } else { print(label + " not nan " + v.to_string()) }
+        },
+        Err(message) => print(label + " error " + message),
+    }
+}
+
 fn main() -> Void {
     show("subnormal-1e-310", array([[1.0e-310]]), array([1.0e-310]))
     show("subnormal-1e-320", array([[1.0e-320]]), array([1.0e-320]))
@@ -37,4 +55,12 @@ fn main() -> Void {
     show("overflow-in-residual", array([[1.0e308, 1.0e308], [2.5e307, -2.5e307]]), array([1.0e292, 1.0e308]))
     residual_line("residual-inf overflow", array([[1.0e308, 1.0e308], [2.5e307, -2.5e307]]), array([2.0, -2.0]), array([1.0e292, 1.0e308]))
     residual_line("residual-inf control", array([[2.0, 0.0], [0.0, 4.0]]), array([1.0, 1.0]), array([2.0, 5.0]))
+    nan = 0.0 / 0.0
+    norm_close("frobenius-large", linalg.matrix_norm_frobenius(array([[3.0e200, 4.0e200], [0.0, 0.0]])), 1.0e200, 5.0)
+    norm_close("frobenius-small", linalg.matrix_norm_frobenius(array([[3.0e-200, 4.0e-200], [0.0, 0.0]])), 1.0e-200, 5.0)
+    norm_close("frobenius-zero", linalg.matrix_norm_frobenius(array([[0.0, 0.0], [0.0, 0.0]])), 1.0, 0.0)
+    norm_nan("frobenius-nan", linalg.matrix_norm_frobenius(array([[1.0, nan], [1.0, 1.0]])))
+    norm_nan("norm1-nan", linalg.matrix_norm1(array([[1.0, nan], [1.0, 1.0]])))
+    norm_nan("norm-inf-nan", linalg.matrix_norm_inf(array([[1.0, nan], [1.0, 1.0]])))
+    if linalg.vector_norm_inf(array([1.0, nan])) != linalg.vector_norm_inf(array([1.0, nan])) { print("vector-norm-inf-nan nan") } else { print("vector-norm-inf-nan lost") }
 }

@@ -30,6 +30,11 @@ fn is_finite_value(v: Float) -> Bool {
     abs(v) <= 1.7976931348623157e308
 }
 
+/// True for NaN, the only value that differs from itself.
+fn is_nan_value(v: Float) -> Bool {
+    v != v
+}
+
 /// Condition numbers at or above this value are reported as ill-conditioned.
 pub fn condition_limit() -> Float {
     1.0e12
@@ -50,6 +55,9 @@ pub fn vector_norm1(v: Array<Float>) -> Float {
 pub fn vector_norm_inf(v: Array<Float>) -> Float {
     mut best = 0.0
     for i in 0 until v.length() {
+        if is_nan_value(v[i]) {
+            return v[i]
+        }
         if abs(v[i]) > best {
             best = abs(v[i])
         }
@@ -68,6 +76,9 @@ pub fn matrix_norm1(a: Array<Float>) -> Result<Float, String> {
         mut total = 0.0
         for i in 0 until shape[0] {
             total = total + abs(a.get(i, j))
+        }
+        if is_nan_value(total) {
+            return Ok(total)
         }
         if total > best {
             best = total
@@ -88,6 +99,9 @@ pub fn matrix_norm_inf(a: Array<Float>) -> Result<Float, String> {
         for j in 0 until shape[1] {
             total = total + abs(a.get(i, j))
         }
+        if is_nan_value(total) {
+            return Ok(total)
+        }
         if total > best {
             best = total
         }
@@ -101,13 +115,30 @@ pub fn matrix_norm_frobenius(a: Array<Float>) -> Result<Float, String> {
     if shape.length() != 2 {
         return Err("matrix_norm_frobenius needs a matrix")
     }
+    // Scale by the largest entry so that squaring neither overflows (1e200 squared is inf) nor underflows (1e-200 squared is 0).
+    mut largest = 0.0
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            v = abs(a.get(i, j))
+            if is_nan_value(v) {
+                return Ok(v)
+            }
+            if v > largest {
+                largest = v
+            }
+        }
+    }
+    if largest == 0.0 or not is_finite_value(largest) {
+        return Ok(largest)
+    }
     mut total = 0.0
     for i in 0 until shape[0] {
         for j in 0 until shape[1] {
-            total = total + a.get(i, j) * a.get(i, j)
+            q = a.get(i, j) / largest
+            total = total + q * q
         }
     }
-    Ok(sqrt(total))
+    Ok(largest * sqrt(total))
 }
 
 // ---------------------------------------------------------------- residuals
