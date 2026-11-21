@@ -19,8 +19,12 @@ pub fn trapz(xs: Array<Float>, ys: Array<Float>) -> Float {
 }
 
 /// Integral of `f` over [a, b] by composite Simpson's rule with `n` panels
-/// (rounded up to an even number).
+/// (rounded up to an even number). `n` must be at least 1: a smaller value returns NaN, since
+/// there is no integral to report (it used to give infinity or a meaningless number).
 pub fn simpson(f: fn(Float) -> Float, a: Float, b: Float, n: Int = 200) -> Float {
+    if n < 1 {
+        return 0.0 / 0.0
+    }
     panels = if n % 2 == 0 { n } else { n + 1 }
     h = (b - a) / (panels as Float)
     mut total = f(a) + f(b)
@@ -114,6 +118,9 @@ pub fn bisect(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max
     mut hi = b
     mut flo = f(lo)
     fhi = f(hi)
+    if not is_finite_value(a) or not is_finite_value(b) or not is_finite_value(flo) or not is_finite_value(fhi) {
+        return Err("bisect needs finite endpoints and a finite f(a) and f(b)")
+    }
     if flo == 0.0 {
         return Ok(lo)
     }
@@ -123,10 +130,19 @@ pub fn bisect(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max
     if (flo < 0.0) == (fhi < 0.0) {
         return Err("bisect needs f(a) and f(b) with opposite signs")
     }
+    if lo > hi {
+        swap = lo
+        lo = hi
+        hi = swap
+        flo = fhi
+    }
     mut i = 0
     while i < max_iter and hi - lo > tol {
         mid = (lo + hi) / 2.0
         fmid = f(mid)
+        if not is_finite_value(fmid) {
+            return Err("bisect: f returned a non-finite value")
+        }
         if fmid == 0.0 {
             return Ok(mid)
         }
@@ -149,6 +165,9 @@ pub fn brent(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max_
     mut xb = b
     mut fa = f(xa)
     mut fb = f(xb)
+    if not is_finite_value(a) or not is_finite_value(b) or not is_finite_value(fa) or not is_finite_value(fb) {
+        return Err("brent needs finite endpoints and a finite f(a) and f(b)")
+    }
     if fa == 0.0 {
         return Ok(xa)
     }
@@ -221,6 +240,9 @@ pub fn brent(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max_
             xb = xb + (if xm > 0.0 { tol1 } else { -tol1 })
         }
         fb = f(xb)
+        if not is_finite_value(fb) {
+            return Err("brent: f returned a non-finite value")
+        }
         i = i + 1
     }
     Err("brent did not converge")

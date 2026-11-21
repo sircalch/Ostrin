@@ -76,7 +76,7 @@ or MATLAB. No results from those systems are included.
 | Capability | Status | Scope and limit | Verified by |
 |---|---|---|---|
 | Composite Simpson, trapezoid, adaptive Simpson | Implemented | — | `numeric_methods`; benchmark kernel `simpson` |
-| Bisection, Brent, secant, Newton root finding | Implemented | — | `numeric_methods`, `numeric_adaptive_brent`; benchmark kernel `bisect` (bisection) |
+| Bisection, Brent, secant, Newton root finding | Implemented | `bisect` and `brent` refuse non-finite endpoints or values of `f` (a pole of 1/x is not reported as a root); `bisect` accepts a reversed interval; `simpson` with n < 1 returns NaN. | `numeric_methods`, `numeric_adaptive_brent`; benchmark kernel `bisect` (bisection) |
 | Runge–Kutta 4 and adaptive RK45 | Implemented | — | `physical` notebook; `lab_ode` example |
 | Least squares, polynomial fit, QR, Cholesky, LU, eigen, SVD | Implemented | Dense `Array<Float>`; no sparse or blocked algorithms. | `numeric_polyfit`, `numeric_lu`, `numeric_cholesky`, `numeric_eigen`, `numeric_svd` |
 | Dense matrix product | Implemented (user-level) | Written as a loop in the benchmark; no BLAS. | benchmark kernel `matmul` |
