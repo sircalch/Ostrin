@@ -50,6 +50,81 @@ fn is_finite_value(x: Float) -> Bool {
     x == x and abs(x) <= 1.7976931348623157e308
 }
 
+/// A power of 4 that brings the largest entry of the matrix `a` into [1, 4), or 1.0 when that entry is
+/// already between 1e-6 and 1e6 (or the matrix is empty, zero, not two-dimensional or not finite).
+/// Multiplying by a power of two is exact, so a factorization of `a / s` rescaled by `s` is the
+/// factorization of `a` without the overflow of squaring 1e200 or the loss of 1e-20 below an absolute tolerance.
+fn extreme_scale(a: Array<Float>) -> Float {
+    shape = a.shape()
+    if shape.length() != 2 {
+        return 1.0
+    }
+    mut largest = 0.0
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            v = a.get(i, j)
+            if not is_finite_value(v) {
+                return 1.0
+            }
+            if abs(v) > largest {
+                largest = abs(v)
+            }
+        }
+    }
+    if largest == 0.0 or (largest >= 1.0e-6 and largest <= 1.0e6) {
+        return 1.0
+    }
+    mut t = largest
+    mut s = 1.0
+    while t >= 4.0 {
+        t = t / 4.0
+        s = s * 4.0
+    }
+    while t < 1.0 {
+        t = t * 4.0
+        s = s / 4.0
+    }
+    s
+}
+
+/// `a / s` entry by entry.
+fn scaled_copy(a: Array<Float>, s: Float) -> Array<Float> {
+    shape = a.shape()
+    mut out = zeros([shape[0], shape[1]])
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            out.set(i, j, a.get(i, j) / s)
+        }
+    }
+    out
+}
+
+/// `a * s` entry by entry.
+fn times_scale(a: Array<Float>, s: Float) -> Array<Float> {
+    shape = a.shape()
+    mut out = zeros([shape[0], shape[1]])
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            out.set(i, j, a.get(i, j) * s)
+        }
+    }
+    out
+}
+
+/// True when every entry of the two-dimensional array `a` is a finite number. NaN and the
+/// infinities fail it, so a factorization refuses them instead of returning NaN factors.
+fn all_entries_finite(a: Array<Float>) -> Bool {
+    shape = a.shape()
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            if not is_finite_value(a.get(i, j)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
 fn simpson_refine(f: fn(Float) -> Float, a: Float, b: Float, fa: Float, fm: Float, fb: Float, whole: Float, tol: Float, floor: Float, depth: Int) -> Quadrature {
     m = (a + b) / 2.0
     flm = f((a + m) / 2.0)
@@ -520,6 +595,13 @@ impl Qr {
 /// many rows as columns. A `Result` makes rank and shape failures explicit to
 /// callers instead of returning a silently unstable factorization.
 pub fn qr(a: Array<Float>, tol: Float = 1e-12) -> Result<Qr, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match qr(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Qr { q: f.q, r: times_scale(f.r, scale) }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 {
         return Err("qr needs a two-dimensional matrix")
@@ -528,6 +610,9 @@ pub fn qr(a: Array<Float>, tol: Float = 1e-12) -> Result<Qr, String> {
     n = shape[1]
     if m < n {
         return Err("qr needs at least as many rows as columns")
+    }
+    if not all_entries_finite(a) {
+        return Err("qr needs finite entries")
     }
     mut q = zeros([m, n])
     mut r = zeros([n, n])
@@ -681,11 +766,21 @@ impl Cholesky {
 /// Shape, symmetry and non-positive pivots return a diagnostic instead of
 /// producing an invalid factor.
 pub fn cholesky(a: Array<Float>, tol: Float = 1e-12) -> Result<Cholesky, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match cholesky(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Cholesky { l: times_scale(f.l, sqrt(scale)) }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 or shape[0] != shape[1] {
         return Err("cholesky needs a square matrix")
     }
     n = shape[0]
+    if not all_entries_finite(a) {
+        return Err("cholesky needs finite entries")
+    }
     for i in 0 until n {
         for j in i + 1 until n {
             if abs(a.get(i, j) - a.get(j, i)) > tol {
@@ -870,6 +965,9 @@ pub fn eigen(a: Array<Float>, tol: Float = 1e-12) -> Result<Eigen, String> {
     if n < 1 {
         return Err("eigen needs a non-empty matrix")
     }
+    if not all_entries_finite(a) {
+        return Err("eigen needs finite entries")
+    }
     for i in 0 until n {
         for j in i + 1 until n {
             if abs(a.get(i, j) - a.get(j, i)) > tol {
@@ -976,6 +1074,13 @@ impl Svd {
 
 /// Dense real thin SVD. Singular values are returned in descending order.
 pub fn svd(a: Array<Float>, tol: Float = 1e-12) -> Result<Svd, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match svd(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Svd { u: f.u, s: f.s * scale, vt: f.vt }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 {
         return Err("svd needs a two-dimensional matrix")
@@ -984,6 +1089,9 @@ pub fn svd(a: Array<Float>, tol: Float = 1e-12) -> Result<Svd, String> {
     n = shape[1]
     if m < 1 or n < 1 {
         return Err("svd needs a non-empty matrix")
+    }
+    if not all_entries_finite(a) {
+        return Err("svd needs finite entries")
     }
     r = if m < n { m } else { n }
     // Form AᵀA with scalar reads so this routine does not consume the input
@@ -1093,11 +1201,21 @@ impl Lu {
 /// reported as singular instead of allowing a divide-by-zero to escape into
 /// a later solve.
 pub fn lu(a: Array<Float>, tol: Float = 1e-12) -> Result<Lu, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match lu(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Lu { l: f.l, u: times_scale(f.u, scale), p: f.p, swaps: f.swaps }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 or shape[0] != shape[1] {
         return Err("lu needs a square matrix")
     }
     n = shape[0]
+    if not all_entries_finite(a) {
+        return Err("lu needs finite entries")
+    }
     mut u = zeros([n, n])
     for i in 0 until n {
         for j in 0 until n {
