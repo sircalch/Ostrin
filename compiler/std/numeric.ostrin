@@ -1275,12 +1275,17 @@ pub fn lu(a: Array<Float>, tol: Float = 1e-12) -> Result<Lu, String> {
 }
 
 /// dy/dt = f(t, y) from t0 to t1 with `steps` classic Runge–Kutta steps.
+/// `t1 < t0` integrates backwards. With `steps < 1` no step is taken: only the
+/// initial state comes back, and `evaluations` is 0.
 pub fn rk4(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Float, t1: Float, steps: Int = 1000) -> Solution {
     h = (t1 - t0) / (steps as Float)
     mut times: List<Float> = [t0]
     mut states: List<Float> = []
     for i in 0 until y0.length() {
         states.push(y0[i])
+    }
+    if steps < 1 {
+        return solution(times, states, y0.length(), 0)
     }
     mut y = y0
     mut t = t0
@@ -1301,6 +1306,13 @@ pub fn rk4(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Flo
 
 /// dy/dt = f(t, y) from t0 to t1 with the adaptive Dormand–Prince 5(4) pair:
 /// each step keeps the local error below `tol` (relative to the state).
+/// `t1 < t0` integrates backwards.
+///
+/// The solution ends early, at the last accepted time, when the step cannot be
+/// made small enough to meet `tol` (a NaN or infinite value from `f`, a pole,
+/// `tol = 0` with a nonzero error) or after `max_steps` accepted steps; compare
+/// the last time with `t1` to tell. A NaN or infinite endpoint, or a `tol` that
+/// is NaN or negative, accepts no step and returns only the initial state.
 pub fn rk45(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Float, t1: Float, tol: Float = 1e-8, max_steps: Int = 100000) -> Solution {
     mut times: List<Float> = [t0]
     mut states: List<Float> = []
@@ -1309,11 +1321,15 @@ pub fn rk45(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Fl
     }
     mut y = y0
     mut t = t0
-    mut h = (t1 - t0) / 100.0
+    span = t1 - t0
+    dir = if span < 0.0 { 0.0 - 1.0 } else { 1.0 }
+    usable = span == span and abs(span) <= 1.7976931348623157e308 and tol >= 0.0
+    mut h = span / 100.0
     mut evaluations = 0
     mut accepted = 0
-    while t < t1 and accepted < max_steps {
-        if t + h > t1 {
+    mut stalled = false
+    while usable and not stalled and (t1 - t) * dir > 0.0 and accepted < max_steps {
+        if (t + h - t1) * dir > 0.0 {
             h = t1 - t
         }
         k1 = f(t, y)
@@ -1338,8 +1354,13 @@ pub fn rk45(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Fl
             }
             accepted = accepted + 1
         }
-        factor = if err == 0.0 { 5.0 } else { 0.9 * exp(ln(tol / err) / 5.0) }
+        // A NaN or infinite error means the step overshot: shrink it. (A NaN factor used to leave h unchanged or NaN.)
+        factor = if err != err or abs(err) > 1.7976931348623157e308 { 0.2 } else if err == 0.0 { 5.0 } else { 0.9 * exp(ln(tol / err) / 5.0) }
         h = h * (if factor < 0.2 { 0.2 } else if factor > 5.0 { 5.0 } else { factor })
+        // Rejected steps do not count towards max_steps, so stop once h can no longer move t.
+        if t + h == t {
+            stalled = true
+        }
     }
     solution(times, states, y0.length(), evaluations)
 }
@@ -1366,8 +1387,21 @@ impl Complex {
     /// The complex conjugate.
     fn conjugate(self) -> Complex { Complex { re: self.re, im: 0.0 - self.im } }
 
-    /// The Euclidean magnitude, computed without a complex backend.
-    fn magnitude(self) -> Float { sqrt(self.re * self.re + self.im * self.im) }
+    /// The Euclidean magnitude, computed without a complex backend. Beyond
+    /// 1e100 or below 1e-100 the parts are divided by the larger one first, so
+    /// 3e200 + 4e200i gives 5e200 (not infinity) and 3e-200 + 4e-200i gives
+    /// 5e-200 (not 0); inside that range the plain formula is unchanged.
+    fn magnitude(self) -> Float {
+        a = abs(self.re)
+        b = abs(self.im)
+        big = if a > b { a } else { b }
+        if big == big and big <= 1.7976931348623157e308 and (big > 1e100 or (big < 1e-100 and big > 0.0)) {
+            r = a / big
+            q = b / big
+            return big * sqrt(r * r + q * q)
+        }
+        sqrt(self.re * self.re + self.im * self.im)
+    }
 
     /// `-self`.
     fn neg(self) -> Complex { Complex { re: 0.0 - self.re, im: 0.0 - self.im } }
@@ -1640,7 +1674,21 @@ pub record Spectrum {
 }
 
 impl Spectrum {
+    /// The magnitude of every bin. When the largest part is beyond 1e100 or
+    /// below 1e-100 each bin goes through `Complex.magnitude`, so squares no
+    /// longer overflow to infinity or sink to 0; otherwise the plain
+    /// vectorized formula is unchanged.
     fn magnitude(self) -> Array<Float> {
+        largest = abs(self.re).max()
+        other = abs(self.im).max()
+        peak = if largest > other { largest } else { other }
+        if peak == peak and peak <= 1.7976931348623157e308 and (peak > 1e100 or (peak < 1e-100 and peak > 0.0)) {
+            mut out = zeros([self.re.length()])
+            for k in 0 until self.re.length() {
+                out.set(k, complex(self.re[k], self.im[k]).magnitude())
+            }
+            return out
+        }
         sqrt(self.re * self.re + self.im * self.im)
     }
 
@@ -1754,7 +1802,8 @@ pub fn amplitude(spectrum: Spectrum) -> Array<Float> {
     mags = spectrum.magnitude()
     mut out: List<Float> = []
     for k in 0 to n / 2 {
-        out.push(mags[k] * (if k == 0 or k * 2 == n { 1.0 } else { 2.0 }) / (n as Float))
+        // mags[k] / (n / weight) equals mags[k] * weight / n bit for bit (n / weight is exact) but cannot overflow.
+        out.push(mags[k] / ((n as Float) / (if k == 0 or k * 2 == n { 1.0 } else { 2.0 })))
     }
     array(out)
 }
