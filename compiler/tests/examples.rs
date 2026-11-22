@@ -19171,7 +19171,7 @@ fn std_numeric_cholesky_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=83")
+        numeric_source.contains("ir=87")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric linear algebra regression in native lowering: {numeric_source}"
@@ -20159,7 +20159,7 @@ fn std_numeric_svd_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=83")
+        numeric_source.contains("ir=87")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric SVD lowering report changed unexpectedly: {numeric_source}"
@@ -20191,7 +20191,7 @@ fn std_numeric_eigen_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=83")
+        numeric_source.contains("ir=87")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric eigen lowering report changed unexpectedly: {numeric_source}"
@@ -20223,7 +20223,7 @@ fn std_numeric_complex_linear_algebra_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=83")
+        numeric_source.contains("ir=87")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric complex lowering report changed unexpectedly: {numeric_source}"
@@ -20297,7 +20297,7 @@ fn std_numeric_quantity_arrays_use_the_ir_boundary() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=87")
+        numeric_source.contains("ir=91")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "quantity-array IR coverage regressed: {numeric_source}"
