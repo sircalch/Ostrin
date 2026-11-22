@@ -22391,7 +22391,8 @@ fn std_bigint_validation_matches_an_independent_oracle_in_both_backends() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/bigint.ostrin "))
         .unwrap_or_else(|| panic!("missing std.bigint source report: {report_text}"));
     assert!(
-        source.contains("ir=74") && source.contains("hir=0") && source.contains("ast=0"),
+        // One function more than before: ratio_float, the Float quotient that no longer turns two out-of-range integers into NaN.
+        source.contains("ir=75") && source.contains("hir=0") && source.contains("ast=0"),
         "bigint lowering regressed: {source}"
     );
 }
