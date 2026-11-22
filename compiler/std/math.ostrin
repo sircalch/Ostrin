@@ -1,6 +1,14 @@
 // std.math: generic helpers over the scalar types.
 
+/// The smaller of a and b. A NaN argument gives NaN whichever side it is on (it used to depend on the order:
+/// min(NaN, 1.0) was 1.0 but min(1.0, NaN) was NaN).
 pub fn min<T: Ord>(a: T, b: T) -> T {
+    if a != a {
+        return a
+    }
+    if b != b {
+        return b
+    }
     if a < b {
         a
     } else {
@@ -8,7 +16,14 @@ pub fn min<T: Ord>(a: T, b: T) -> T {
     }
 }
 
+/// The larger of a and b. A NaN argument gives NaN whichever side it is on.
 pub fn max<T: Ord>(a: T, b: T) -> T {
+    if a != a {
+        return a
+    }
+    if b != b {
+        return b
+    }
     if a > b {
         a
     } else {
@@ -36,17 +51,25 @@ pub fn sign(n: Int) -> Int {
     0
 }
 
+/// The greatest common divisor, never negative; gcd(0, 0) is 0. It works on negative numbers, so gcd(Int::MIN, 6) is 2
+/// (it used to stop with "abs of the smallest Int"). Only gcd(Int::MIN, 0) and gcd(Int::MIN, Int::MIN), whose
+/// answer 2^63 is not an Int, still stop with that error.
 pub fn gcd(a: Int, b: Int) -> Int {
-    mut x = abs(a)
-    mut y = abs(b)
+    mut x = if a > 0 { 0 - a } else { a }
+    mut y = if b > 0 { 0 - b } else { b }
     while y != 0 {
+        if y == -1 {
+            return 1
+        }
         t = x % y
         x = y
         y = t
     }
-    x
+    abs(x)
 }
 
+/// The least common multiple, never negative; 0 when either argument is 0. Like every Int product it wraps modulo
+/// 2^64 when the result does not fit; use std.bigint for exact large values.
 pub fn lcm(a: Int, b: Int) -> Int {
     if a == 0 or b == 0 {
         return 0
@@ -54,12 +77,34 @@ pub fn lcm(a: Int, b: Int) -> Int {
     abs(a / gcd(a, b) * b)
 }
 
+/// base raised to exponent. The loop is square-and-multiply, so a huge exponent is instant (pow_int(1, 10^12) used to
+/// run for hours). The product wraps modulo 2^64 like any Int product when it does not fit; use std.bigint for exact
+/// large powers.
+///
+/// A negative exponent gives the integer part of base^exponent, truncated toward zero: 1 for base 1, 1 or -1 for base
+/// -1, and 0 for any other base. It used to return 1 for every base. 0 raised to a negative exponent is undefined and
+/// stops with a division by zero.
 pub fn pow_int(base: Int, exponent: Int) -> Int {
+    if exponent < 0 {
+        if base == 1 {
+            return 1
+        }
+        if base == -1 {
+            return if exponent % 2 == 0 { 1 } else { -1 }
+        }
+        return 1 / base
+    }
     mut result = 1
-    mut i = 0
-    while i < exponent {
-        result = result * base
-        i = i + 1
+    mut factor = base
+    mut remaining = exponent
+    while remaining > 0 {
+        if remaining % 2 == 1 {
+            result = result * factor
+        }
+        remaining = remaining / 2
+        if remaining > 0 {
+            factor = factor * factor
+        }
     }
     result
 }

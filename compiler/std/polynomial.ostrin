@@ -546,7 +546,9 @@ fn roots_of_integer_poly(p: Poly) -> Result<List<String>, String> {
     }
     a0 = bigint.rational_numerator_int(reduced[0])
     an = bigint.rational_numerator_int(reduced[m - 1])
-    if abs_int(a0) > limit or abs_int(an) > limit {
+    // Compared without negating: abs_int(Int::MIN) wraps to a negative number, which used to pass this check and
+    // return Ok([]) for x - 2^63 (a polynomial that has a root).
+    if a0 > limit or a0 < 0 - limit or an > limit or an < 0 - limit {
         return Err("constant or leading coefficient too large for a root search (above 10^12)")
     }
     poly = Poly { coeffs: reduced }
