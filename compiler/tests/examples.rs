@@ -21130,9 +21130,10 @@ fn std_symbolic_validation_agrees_with_independent_oracles_in_both_backends() {
     assert!(
         // The IR count grows with the module (157 after the composition of conditional steps was added; 162 after the
         // multivariate expression conversions, expression_term_lines and expression_of_term_lines, were added; 163 after
-        // the repeated-name check and the negative-exponent refusal); the guarded property is that no node falls back to
-        // the slower HIR or AST lowering.
-        symbolic_source.contains("ir=163")
+        // the repeated-name check and the negative-exponent refusal; 164 after rat_quotient, the promoting division the
+        // closed forms and the cancellation rule use); the guarded property is that no node falls back to the slower HIR
+        // or AST lowering.
+        symbolic_source.contains("ir=164")
             && symbolic_source.contains("hir=0")
             && symbolic_source.contains("ast=0"),
         "symbolic lowering regressed: {symbolic_source}"
