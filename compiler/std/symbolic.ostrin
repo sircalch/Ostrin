@@ -201,6 +201,17 @@ fn rat_mul(s: Store, a: Rat, b: Rat) -> Rat {
     rat_big_result(s, bigint.rational_mul(rat_text_of(a), rat_text_of(b)))
 }
 
+/// a / b with promoting arithmetic; a zero divisor fails the store like any exact division by zero.
+fn rat_quotient(s: Store, a: Rat, b: Rat) -> Rat {
+    match bigint.rational_reciprocal(rat_text_of(b)) {
+        Ok(inverse) => rat_mul(s, a, rat_from_text(s, inverse)),
+        Err(message) => {
+            fail(s, message)
+            Rat { n: 0, d: 1, big: "" }
+        },
+    }
+}
+
 fn rat_is_zero(r: Rat) -> Bool {
     r.big == "" and r.n == 0
 }
@@ -1736,6 +1747,10 @@ fn term_split(s: Store, term: Int, v: Int) -> Result<Term, String> {
             if ex.big != "" or ex.d != 1 or ex.n < 0 {
                 return Err("the exponent of the variable must be a non-negative integer")
             }
+            // One coefficient is built per degree, so x^(10^12) used to run until memory or time ran out.
+            if ex.n > 100000 {
+                return Err("the degree is too large for a coefficient list (above 100000)")
+            }
             degree = degree + ex.n
         } else if not free_of(s, f, v) {
             return Err("the expression is not a polynomial in the variable")
@@ -1834,7 +1849,9 @@ fn solve_rationals(s: Store, c: List<Rat>) -> Result<List<Expr>, String> {
         return Ok([])
     }
     if top == 1 {
-        root = rat(s, 0 - c[0].n * c[1].d, c[0].d * c[1].n)
+        // -c0 / c1 with promoting arithmetic: c0.n * c1.d wrapped for large coefficients, and a coefficient in text form
+        // (d = 0) failed the whole store with a division by zero.
+        root = rat_quotient(s, rat_mul(s, c[0], rat(s, 0 - 1, 1)), c[1])
         return Ok([wrap(s, num_id(s, root))])
     }
     if top == 2 {
@@ -1848,7 +1865,9 @@ fn solve_quadratic(s: Store, a: Rat, b: Rat, c: Rat) -> Result<List<Expr>, Strin
     if a.big != "" or b.big != "" or c.big != "" {
         return Err("the coefficients are too large for the closed form")
     }
-    disc = rat_add(s, rat_mul(s, b, b), rat_mul(s, rat(s, 0 - 4 * a.n, a.d), c))
+    // b^2 - 4ac and 1 / (2a) with promoting arithmetic: 4 * a.n and 2 * a.n wrapped for |a.n| above 2^61 (a coefficient
+    // of 2^62 gave a discriminant computed from 0, and a root of 0 that is not a root).
+    disc = rat_add(s, rat_mul(s, b, b), rat_mul(s, rat_mul(s, rat(s, 0 - 4, 1), a), c))
     if disc.big == "" and disc.n < 0 {
         return Err("the discriminant is negative: the roots are complex, which is not represented")
     }
@@ -1856,7 +1875,10 @@ fn solve_quadratic(s: Store, a: Rat, b: Rat, c: Rat) -> Result<List<Expr>, Strin
         return Err("the discriminant is too large for the closed form")
     }
     neg_b = rat(s, 0 - b.n, b.d)
-    two_a_inverse = rat(s, a.d, 2 * a.n)
+    two_a_inverse = rat_quotient(s, rat(s, 1, 1), rat_mul(s, rat(s, 2, 1), a))
+    if two_a_inverse.big != "" {
+        return Err("the coefficients are too large for the closed form")
+    }
     sq_n = exact_isqrt(disc.n)
     sq_d = exact_isqrt(disc.d)
     if sq_n >= 0 and sq_d >= 0 {
@@ -2287,6 +2309,11 @@ pub fn assume(c: Context, name: String, kind: String) -> Result<Context, String>
 /// through the sign facts it implies (a closed interval [0, b] implies nonnegative) and through its emptiness; general
 /// interval arithmetic is not performed.
 pub fn assume_interval(c: Context, name: String, lower: Float, lower_closed: Bool, upper: Float, upper_closed: Bool) -> Result<Context, String> {
+    // A NaN bound compares false with everything, so it used to pass the emptiness test and give an interval with no
+    // facts at all, as if the symbol were unconstrained.
+    if lower != lower or upper != upper {
+        return Err("the interval for " + name + " has a NaN bound")
+    }
     if lower > upper or (lower == upper and not (lower_closed and upper_closed)) {
         return Err("the interval for " + name + " is empty")
     }
@@ -2598,7 +2625,9 @@ fn cancel_linear(c: Context, s: Store, v: Expr, name: String, original: String, 
     }
     a = dr[1]
     // denominator = a (x - r) with r = -b / a, where b = dr[0]
-    r = rat_mul(s, rat(s, 0 - dr[0].n, dr[0].d), rat(s, a.d, a.n))
+    // Promoting arithmetic throughout: a coefficient in text form (d = 0) made rat(s, .., 0) fail the whole store, so the
+    // rule was refused with a misleading message and every later operation in the store returned an error.
+    r = rat_quotient(s, rat_mul(s, dr[0], rat(s, 0 - 1, 1)), a)
     if r.big != "" {
         return Outcome { conditions: [], rule: "cancel-factor", original: original, transformed: original, value: original_expr, status: "refused", required: [], established: [], unknown: [], reason: "the root is too large for an exact cancellation" }
     }
@@ -2623,7 +2652,7 @@ fn cancel_linear(c: Context, s: Store, v: Expr, name: String, original: String, 
         current = rat_add(s, nr[k], rat_mul(s, r, current))
         descending.push(current)
     }
-    scale = rat(s, a.d, a.n)
+    scale = rat_quotient(s, rat(s, 1, 1), a)
     mut terms: List<Int> = []
     for i in 0 until descending.length() {
         power_index = deg - 1 - i
