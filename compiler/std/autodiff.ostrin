@@ -114,7 +114,11 @@ pub fn tape_op2(t: Tape, op: String, i: Int, j: Int) -> Tape {
     } else if op == "div" {
         value = a / b
         d_left = 1.0 / b
-        d_right = -a / (b * b)
+        // -a / b^2. When b * b underflows to 0 or overflows to infinity the quotient is taken in two steps, so
+        // 1e-200 / 1e-200 keeps its partial -1e200 (it used to be -infinity, an error) and 1e200 / 1e200 keeps -1e-200
+        // (it used to be 0, a silently wrong gradient).
+        square = b * b
+        d_right = if square == 0.0 or abs(square) > 1.7976931348623157e308 { 0.0 - (a / b) / b } else { -a / square }
     } else {
         known = false
     }
@@ -155,7 +159,8 @@ pub fn tape_op1(t: Tape, op: String, i: Int, k: Float) -> Tape {
         d = 1.0 / a
     } else if op == "pow" {
         value = pow(a, k)
-        d = k * pow(a, k - 1.0)
+        // A zero exponent makes the power constant. k * pow(a, k - 1) was 0 * infinity = NaN at a = 0.
+        d = if k == 0.0 { 0.0 } else { k * pow(a, k - 1.0) }
     } else if op == "addk" {
         value = a + k
         d = 1.0
@@ -173,8 +178,12 @@ pub fn tape_op1(t: Tape, op: String, i: Int, k: Float) -> Tape {
     push_node(t, Node { op: op, value: value, parents: parents, partials: partials }, false)
 }
 
-/// Value of node `i`. Check `t.error` (or go through `tape_backward`) before trusting it.
+/// Value of node `i`, or NaN for an index outside the tape (it used to stop with an index error although this module
+/// never aborts). Check `t.error` (or go through `tape_backward`) before trusting it.
 pub fn tape_value(t: Tape, i: Int) -> Float {
+    if i < 0 or i >= t.nodes.length() {
+        return 0.0 / 0.0
+    }
     t.nodes[i].value
 }
 
