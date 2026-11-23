@@ -579,12 +579,35 @@ pub fn quantity_uncertainty<D: Dimension>(
     {
         return Err("measurement value must be finite")
     }
-    mut variance_value = 0.0
+    mut largest_contribution = 0.0
     for source in measurement.sources {
         validation_error = validate_quantity_source(source)
         if validation_error != "" {
             return Err(validation_error)
         }
+        canonical = abs(source.contribution.value() * source.contribution.unit_scale())
+        if canonical > largest_contribution {
+            largest_contribution = canonical
+        }
+    }
+    // The same scaling as `variance`: squares sink to zero below 1e-100. A variance that overflows is still refused.
+    if largest_contribution > 0.0 and largest_contribution < 1e-100 {
+        mut scaled_total = 0.0
+        for source in measurement.sources {
+            ratio = source.contribution.value() * source.contribution.unit_scale() / largest_contribution
+            scaled_total = scaled_total + ratio * ratio
+        }
+        scaled_value = largest_contribution * sqrt(scaled_total)
+        if not is_finite(scaled_value) {
+            return Err("measurement uncertainty overflowed")
+        }
+        return Ok(CoherentUncertainty<D> {
+            dimension_key: measurement.value.dimension_key(),
+            value: scaled_value,
+        })
+    }
+    mut variance_value = 0.0
+    for source in measurement.sources {
         canonical_contribution = source.contribution.value() * source.contribution.unit_scale()
         contribution_variance = canonical_contribution * canonical_contribution
         if not is_finite(contribution_variance) {
@@ -802,7 +825,7 @@ pub fn summary(measurement: Measurement<Float>) -> String {
 }
 
 fn variance(sources: List<Sensitivity<Float>>) -> Result<Float, String> {
-    mut total = 0.0
+    mut largest = 0.0
     for source in sources {
         if not is_finite(source.contribution) {
             return Err("measurement sensitivity contribution must be finite")
@@ -813,6 +836,27 @@ fn variance(sources: List<Sensitivity<Float>>) -> Result<Float, String> {
         if source.source_sigma < 0.0 {
             return Err("measurement source sigma must be non-negative")
         }
+        if abs(source.contribution) > largest {
+            largest = abs(source.contribution)
+        }
+    }
+    // Below 1e-100 the squares sink to zero: a contribution of 1e-200 gave an uncertainty of exactly 0, silently. The
+    // contributions are divided by the largest one first. Inside [1e-100, ...] the plain sum below is unchanged, and a
+    // variance that overflows is still refused with "measurement uncertainty overflowed" (the documented contract).
+    if largest > 0.0 and largest < 1e-100 {
+        mut scaled_total = 0.0
+        for source in sources {
+            ratio = source.contribution / largest
+            scaled_total = scaled_total + ratio * ratio
+        }
+        result = largest * sqrt(scaled_total)
+        if not is_finite(result) {
+            return Err("measurement uncertainty overflowed")
+        }
+        return Ok(result)
+    }
+    mut total = 0.0
+    for source in sources {
         contribution = source.contribution * source.contribution
         if not is_finite(contribution) {
             return Err("measurement uncertainty overflowed")
@@ -1037,7 +1081,10 @@ pub fn div(a: Measurement<Float>, b: Measurement<Float>) -> Result<Measurement<F
         return Ok(unknown_from("div", result))
     }
     a_factor = 1.0 / b.value
-    b_factor = 0.0 - a.value / (b.value * b.value)
+    // -a / b^2. When b * b underflows to 0 or overflows to infinity the quotient is taken in two steps (1e-200 / 1e-200
+    // used to give an infinite partial, an error, and 1e200 / 1e200 a partial of 0, so a wrong uncertainty).
+    b_square = b.value * b.value
+    b_factor = if b_square == 0.0 or abs(b_square) > 1.7976931348623157e308 { (0.0 - a.value / b.value) / b.value } else { 0.0 - a.value / b_square }
     match combine_sources(a.sources, a_factor, b.sources, b_factor) {
         Ok(sources) => Ok(Measurement<Float> {
             value: result,
