@@ -144,6 +144,11 @@ fn rat(s: Store, n: Int, d: Int) -> Rat {
         fail(s, "division by zero in an exact number")
         return Rat { n: 0, d: 1, big: "" }
     }
+    // gcd_int negates its arguments, and so does the sign flip below: both wrap for Int::MIN (ab = -2^63 / -(10^18 + 49)
+    // came out with the numerator's sign lost). Such a value is built from decimal text instead.
+    if n == 0 - 9223372036854775807 - 1 or d == 0 - 9223372036854775807 - 1 {
+        return rat_big_result(s, bigint.rational_make(n.to_string(), d.to_string()))
+    }
     g = gcd_int(n, d)
     sign = if d < 0 { 0 - 1 } else { 1 }
     Rat { n: sign * (n / g), d: sign * (d / g), big: "" }
@@ -162,7 +167,12 @@ fn rat_text_of(r: Rat) -> String {
 /// A rational from reduced decimal text: two 64-bit integers when they fit, otherwise the text.
 fn rat_from_text(s: Store, text: String) -> Rat {
     if bigint.rational_fits_int(text) {
-        return rat(s, bigint.rational_numerator_int(text), bigint.rational_denominator_int(text))
+        // The text is already in lowest terms with a positive denominator. Int::MIN stays in text form: it cannot be
+        // negated, and gcd_int and the sign flip of `rat` used to turn it into a result of the wrong sign.
+        n = bigint.rational_numerator_int(text)
+        if n != 0 - 9223372036854775807 - 1 {
+            return Rat { n: n, d: bigint.rational_denominator_int(text), big: "" }
+        }
     }
     Rat { n: bigint.rational_sign(text), d: 0, big: text }
 }
@@ -653,6 +663,11 @@ fn diff_ids(s: Store, id: Int, v: Int) -> Int {
         exponent = arg_of(s, id, 1)
         base_d = diff_ids(s, base, v)
         if free_of(s, exponent, v) {
+            // A numeric zero base makes the whole power constant. The general rule below would build 0^(c-1), which for
+            // c <= 0 (0^0 stays unevaluated) failed the store, so every later evaluation in it returned an error.
+            if is_zero(s, base) {
+                return int_id(s, 0)
+            }
             reduced = add_ids(s, [exponent, int_id(s, 0 - 1)])
             return mul_ids(s, [exponent, pow_ids(s, base, reduced), base_d])
         }
