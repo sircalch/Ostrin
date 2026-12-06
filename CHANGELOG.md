@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (2026-12-05)
+## 0.3.0 (2026-12-06)
 
 This section collects everything merged since v0.2.0 (pull requests #186 to #299).
 `docs/releases/v0.3.0.md` is the body of the GitHub release.
