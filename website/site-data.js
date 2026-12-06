@@ -2,7 +2,7 @@
 globalThis.OSTRIN_SITE_FACTS = Object.freeze({
   "version": "0.3.0",
   "releaseStatus": "published",
-  "releaseDate": "2026-12-05",
+  "releaseDate": "2026-12-06",
   "releaseUrl": "https://github.com/sircalch/Ostrin/releases/tag/v0.3.0",
   "publishedVersion": "0.3.0",
   "publishedReleaseUrl": "https://github.com/sircalch/Ostrin/releases/tag/v0.3.0",
