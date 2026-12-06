@@ -142,7 +142,7 @@ fn handle_message<W: Write>(
                     writer,
                     id,
                     json!({
-                        "serverInfo": { "name": "ostrinc", "version": "0.2.0" },
+                        "serverInfo": { "name": "ostrinc", "version": env!("CARGO_PKG_VERSION") },
                         "capabilities": {
                             "textDocumentSync": { "openClose": true, "change": 1, "save": { "includeText": true } },
                             "hoverProvider": true,

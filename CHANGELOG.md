@@ -1,6 +1,48 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (unreleased)
+
+This section collects everything merged since v0.2.0 (pull requests #186 to #299). It has no
+release date: the version is dated here, and `docs/releases/v0.3.0.md` is published as the
+release body, only when the owner authorizes the `v0.3.0` tag.
+
+### Release summary
+
+- **Scientific platform core.** New standard-library modules for exact and symbolic work:
+  `std.bigint` (arbitrary-precision integers), `std.rational`, `std.polynomial` (exact
+  univariate polynomials), `std.mpolynomial` (multivariate polynomials over exact rationals),
+  `std.symbolic` (hash-consed expression store with expansion, substitution, differentiation,
+  assumptions and conditional rewrite rules that keep the conditions they need), `std.solve`
+  (exact polynomial, rational and linear-system solving), `std.autodiff` (forward and reverse
+  mode) and `std.linalg` (checked solves, unit-aware products, norms). Dimension-checked
+  quantities and measurements with source-tracked uncertainty carry through these modules.
+- **Notebooks and Workbench.** Six example notebooks run in the browser against the real WASM
+  compiler. The Playground gains a Workbench with multi-file projects, cancellation, structured
+  results and, from Horizon Epsilon, a persistent run history with comparison rules and portable
+  `ostrin.evidence-package/v1` exports. SHA-256 digests show consistency of the stored bytes;
+  they do not show authenticity or scientific reproducibility.
+- **Figures.** `std.viz` gains polished figures, figure examples for fits, quadratics, the
+  normal density, root plots, linear systems and automatic differentiation, safe SVG
+  identifiers and a refreshed gallery.
+- **Language and backends.** Exit status from `main`, big-integer operators, expression
+  operators, array operations, contextual typing of reassignments and recursive enums in the
+  native C and WASI backends; the IR keeps the value of a shadowed variable across nested
+  control flow; the C backend no longer emits a bare `return;` in functions that return a value.
+- **Numerical robustness.** Fixed-seed fuzzing and extreme-scale checks across `std.numeric`,
+  `std.linalg`, `std.symbolic`, `std.bigint`, `std.polynomial` and `std.measurements` fixed
+  hangs, silent wrong results and non-finite outputs (details under "Correctness" below and in
+  `docs/CAPABILITY-MATRIX.md`).
+- **Evidence.** 30 reproducible experiment bundles with a byte-identity determinism check;
+  Node oracles for algebra and numerics; a WASI matrix of 51 programs; the
+  `docs/CAPABILITY-MATRIX.md` table states, row by row, what is implemented, verified,
+  partial or not present. It makes no claim of parity with Wolfram, MATLAB or any other system.
+- **Release engineering.** The release workflow no longer hard-codes the number of WASI modules
+  (it was 29 and the matrix now builds 52 modules, so a tag would have failed the check).
+
+State measured on this version: 368 examples, 474 integration tests, 40 unit tests and 6
+differential tests. Known limits (no multivariate gcd, no partial fractions, no closed form
+above degree 2 except rational roots, no complex roots, dense linear algebra without BLAS) are
+listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 ### Examples
 
