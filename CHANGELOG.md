@@ -1,10 +1,9 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-06)
 
-This section collects everything merged since v0.2.0 (pull requests #186 to #299). It has no
-release date: the version is dated here, and `docs/releases/v0.3.0.md` is published as the
-release body, only when the owner authorizes the `v0.3.0` tag.
+This section collects everything merged since v0.2.0 (pull requests #186 to #299).
+`docs/releases/v0.3.0.md` is the body of the GitHub release.
 
 ### Release summary
 
