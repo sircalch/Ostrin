@@ -4,7 +4,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
     "effect_coverage": {
       "complete": true,
       "count_unit": "distinct_function_operation_edges",
-      "known_calls": 601,
+      "known_calls": 655,
       "symbolic_calls": 12,
       "unresolved_calls": 0
     },
@@ -950,7 +950,9 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "variables": []
       },
       "std.numeric::Spectrum.magnitude": {
-        "effects": [],
+        "effects": [
+          "state(local)"
+        ],
         "open_calls": [],
         "purity_proven": false,
         "row_closed": true,
@@ -1020,6 +1022,14 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "variables": [
           "ε_f"
         ]
+      },
+      "std.numeric::all_entries_finite": {
+        "effects": [],
+        "open_calls": [],
+        "purity_proven": false,
+        "row_closed": true,
+        "type_errors": 0,
+        "variables": []
       },
       "std.numeric::amplitude": {
         "effects": [
@@ -1127,6 +1137,14 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effects": [
           "state(local)"
         ],
+        "open_calls": [],
+        "purity_proven": false,
+        "row_closed": true,
+        "type_errors": 0,
+        "variables": []
+      },
+      "std.numeric::extreme_scale": {
+        "effects": [],
         "open_calls": [],
         "purity_proven": false,
         "row_closed": true,
@@ -1306,6 +1324,16 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
           "ε_f"
         ]
       },
+      "std.numeric::scaled_copy": {
+        "effects": [
+          "state(local)"
+        ],
+        "open_calls": [],
+        "purity_proven": false,
+        "row_closed": true,
+        "type_errors": 0,
+        "variables": []
+      },
       "std.numeric::secant": {
         "effects": [],
         "open_calls": [],
@@ -1373,6 +1401,16 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "variables": []
       },
       "std.numeric::symmetric_eigen": {
+        "effects": [
+          "state(local)"
+        ],
+        "open_calls": [],
+        "purity_proven": false,
+        "row_closed": true,
+        "type_errors": 0,
+        "variables": []
+      },
+      "std.numeric::times_scale": {
         "effects": [
           "state(local)"
         ],
@@ -1487,11 +1525,11 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
       "std.numeric::Solution.final_state",
       "std.numeric::Solution.length",
       "std.numeric::Spectrum.length",
-      "std.numeric::Spectrum.magnitude",
       "std.numeric::Spline.at",
       "std.numeric::Svd.condition_number",
       "std.numeric::Svd.rank",
       "std.numeric::adaptive_simpson",
+      "std.numeric::all_entries_finite",
       "std.numeric::bisect",
       "std.numeric::brent",
       "std.numeric::cis",
@@ -1499,6 +1537,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
       "std.numeric::complex_matrix",
       "std.numeric::complex_vector",
       "std.numeric::derivative",
+      "std.numeric::extreme_scale",
       "std.numeric::golden_min",
       "std.numeric::interp",
       "std.numeric::is_finite_value",
@@ -2012,7 +2051,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_reading_uncertainty",
-        "line": 632,
+        "line": 655,
         "operation": "std.measurements::quantity_uncertainty"
       },
       {
@@ -2020,7 +2059,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_reading_difference",
-        "line": 637,
+        "line": 660,
         "operation": "std.measurements::exact_quantity"
       },
       {
@@ -2028,7 +2067,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_reading_difference",
-        "line": 638,
+        "line": 661,
         "operation": "std.measurements::sub_quantity"
       },
       {
@@ -2036,7 +2075,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_reading_difference",
-        "line": 639,
+        "line": 662,
         "operation": "std.measurements::add_quantity"
       },
       {
@@ -2044,7 +2083,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_points_to",
-        "line": 653,
+        "line": 676,
         "operation": "output.push"
       },
       {
@@ -2052,7 +2091,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_points_span",
-        "line": 685,
+        "line": 708,
         "operation": "std.measurements::temperature_points_hottest"
       },
       {
@@ -2060,7 +2099,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::temperature_points_span",
-        "line": 686,
+        "line": 709,
         "operation": "std.measurements::temperature_points_coldest"
       },
       {
@@ -2068,7 +2107,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::values",
-        "line": 737,
+        "line": 760,
         "operation": "output.push"
       },
       {
@@ -2076,7 +2115,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::uncertainties",
-        "line": 747,
+        "line": 770,
         "operation": "std.measurements::uncertainty"
       },
       {
@@ -2084,7 +2123,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::uncertainties",
-        "line": 748,
+        "line": 771,
         "operation": "output.push"
       },
       {
@@ -2092,7 +2131,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::sum",
-        "line": 761,
+        "line": 784,
         "operation": "std.measurements::exact"
       },
       {
@@ -2100,7 +2139,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::sum",
-        "line": 763,
+        "line": 786,
         "operation": "std.measurements::add"
       },
       {
@@ -2108,7 +2147,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::mean",
-        "line": 778,
+        "line": 801,
         "operation": "std.measurements::sum"
       },
       {
@@ -2116,7 +2155,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::mean",
-        "line": 779,
+        "line": 802,
         "operation": "std.measurements::scale"
       },
       {
@@ -2124,7 +2163,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::uncertainty",
-        "line": 791,
+        "line": 814,
         "operation": "std.measurements::variance"
       },
       {
@@ -2132,7 +2171,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::summary",
-        "line": 798,
+        "line": 821,
         "operation": "std.measurements::uncertainty"
       },
       {
@@ -2140,7 +2179,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::merge_scaled",
-        "line": 848,
+        "line": 892,
         "operation": "merged.push"
       },
       {
@@ -2148,7 +2187,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::merge_scaled",
-        "line": 857,
+        "line": 901,
         "operation": "merged.push"
       },
       {
@@ -2156,7 +2195,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::merge_scaled",
-        "line": 861,
+        "line": 905,
         "operation": "merged.push"
       },
       {
@@ -2164,7 +2203,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::combine_sources",
-        "line": 899,
+        "line": 943,
         "operation": "std.measurements::merge_scaled"
       },
       {
@@ -2172,7 +2211,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::combine_sources",
-        "line": 901,
+        "line": 945,
         "operation": "std.measurements::merge_scaled"
       },
       {
@@ -2180,7 +2219,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::combine_sources",
-        "line": 925,
+        "line": 969,
         "operation": "output.push"
       },
       {
@@ -2188,7 +2227,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::combine_sources",
-        "line": 933,
+        "line": 977,
         "operation": "output.push"
       },
       {
@@ -2196,7 +2235,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::combine_sources",
-        "line": 945,
+        "line": 989,
         "operation": "output.push"
       },
       {
@@ -2204,7 +2243,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::combine_sources",
-        "line": 947,
+        "line": 991,
         "operation": "output.push"
       },
       {
@@ -2212,7 +2251,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::unknown_from",
-        "line": 961,
+        "line": 1005,
         "operation": "std.measurements::unknown"
       },
       {
@@ -2220,7 +2259,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::scale",
-        "line": 966,
+        "line": 1010,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2228,7 +2267,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::scale",
-        "line": 968,
+        "line": 1012,
         "operation": "std.measurements::combine_sources"
       },
       {
@@ -2236,7 +2275,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::scale",
-        "line": 975,
+        "line": 1019,
         "operation": "std.measurements::unknown"
       },
       {
@@ -2244,7 +2283,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::add",
-        "line": 981,
+        "line": 1025,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2252,7 +2291,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::add",
-        "line": 984,
+        "line": 1028,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2260,7 +2299,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::add",
-        "line": 986,
+        "line": 1030,
         "operation": "std.measurements::combine_sources"
       },
       {
@@ -2268,7 +2307,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::sub",
-        "line": 999,
+        "line": 1043,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2276,7 +2315,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::sub",
-        "line": 1002,
+        "line": 1046,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2284,7 +2323,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::sub",
-        "line": 1004,
+        "line": 1048,
         "operation": "std.measurements::combine_sources"
       },
       {
@@ -2292,7 +2331,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::mul",
-        "line": 1018,
+        "line": 1062,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2300,7 +2339,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::mul",
-        "line": 1020,
+        "line": 1064,
         "operation": "std.measurements::combine_sources"
       },
       {
@@ -2308,7 +2347,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::div",
-        "line": 1037,
+        "line": 1081,
         "operation": "std.measurements::unknown_from"
       },
       {
@@ -2316,7 +2355,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::div",
-        "line": 1041,
+        "line": 1088,
         "operation": "std.measurements::combine_sources"
       },
       {
@@ -2324,7 +2363,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_validation_error",
-        "line": 1114,
+        "line": 1161,
         "operation": "symmetric.set"
       },
       {
@@ -2332,7 +2371,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_validation_error",
-        "line": 1121,
+        "line": 1168,
         "operation": "std.measurements::covariance_midpoint"
       },
       {
@@ -2340,7 +2379,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_validation_error",
-        "line": 1122,
+        "line": 1169,
         "operation": "symmetric.set"
       },
       {
@@ -2348,7 +2387,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_validation_error",
-        "line": 1123,
+        "line": 1170,
         "operation": "symmetric.set"
       },
       {
@@ -2356,7 +2395,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance",
-        "line": 1154,
+        "line": 1201,
         "operation": "std.measurements::covariance_validation_error"
       },
       {
@@ -2364,7 +2403,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_canonical_matrix",
-        "line": 1169,
+        "line": 1216,
         "operation": "canonical.set"
       },
       {
@@ -2372,7 +2411,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_canonical_matrix",
-        "line": 1171,
+        "line": 1218,
         "operation": "std.measurements::covariance_midpoint"
       },
       {
@@ -2380,7 +2419,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_canonical_matrix",
-        "line": 1172,
+        "line": 1219,
         "operation": "canonical.set"
       },
       {
@@ -2388,7 +2427,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_canonical_matrix",
-        "line": 1173,
+        "line": 1220,
         "operation": "canonical.set"
       },
       {
@@ -2396,7 +2435,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_validation_error",
-        "line": 1184,
+        "line": 1231,
         "operation": "std.measurements::covariance_validation_error"
       },
       {
@@ -2404,7 +2443,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_validation_error",
-        "line": 1197,
+        "line": 1244,
         "operation": "std.measurements::covariance_midpoint"
       },
       {
@@ -2412,7 +2451,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_validation_error",
-        "line": 1209,
+        "line": 1256,
         "operation": "std.measurements::source_correlation_canonical_matrix"
       },
       {
@@ -2420,7 +2459,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation_validation_error",
-        "line": 1210,
+        "line": 1257,
         "operation": "std.measurements::covariance_validation_error"
       },
       {
@@ -2428,7 +2467,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation",
-        "line": 1226,
+        "line": 1273,
         "operation": "std.measurements::source_correlation_validation_error"
       },
       {
@@ -2436,7 +2475,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::source_correlation",
-        "line": 1230,
+        "line": 1277,
         "operation": "std.measurements::source_correlation_canonical_matrix"
       },
       {
@@ -2444,7 +2483,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_symmetric_entry",
-        "line": 1251,
+        "line": 1298,
         "operation": "std.measurements::covariance_midpoint"
       },
       {
@@ -2452,7 +2491,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1264,
+        "line": 1311,
         "operation": "std.measurements::covariance_symmetric_entry"
       },
       {
@@ -2460,7 +2499,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1269,
+        "line": 1316,
         "operation": "correlation.set"
       },
       {
@@ -2468,7 +2507,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1271,
+        "line": 1318,
         "operation": "correlation.set"
       },
       {
@@ -2476,7 +2515,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1274,
+        "line": 1321,
         "operation": "std.measurements::covariance_symmetric_entry"
       },
       {
@@ -2484,7 +2523,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1321,
+        "line": 1368,
         "operation": "std.measurements::covariance_midpoint"
       },
       {
@@ -2492,7 +2531,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1385,
+        "line": 1432,
         "operation": "correlation.set"
       },
       {
@@ -2500,7 +2539,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_correlation_matrix",
-        "line": 1386,
+        "line": 1433,
         "operation": "correlation.set"
       },
       {
@@ -2508,39 +2547,15 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_semidefinite_factor",
-        "line": 1431,
-        "operation": "std.measurements::covariance_symmetric_entry"
-      },
-      {
-        "col": 13,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/measurements.ostrin",
-        "function": "std.measurements::covariance_semidefinite_factor",
-        "line": 1447,
-        "operation": "lower.set"
-      },
-      {
-        "col": 25,
-        "effect": "measurement",
-        "file": "<ostrin-std>/measurements.ostrin",
-        "function": "std.measurements::covariance_semidefinite_factor",
-        "line": 1470,
-        "operation": "std.measurements::covariance_symmetric_entry"
-      },
-      {
-        "col": 17,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/measurements.ostrin",
-        "function": "std.measurements::covariance_semidefinite_factor",
         "line": 1478,
-        "operation": "lower.set"
+        "operation": "std.measurements::covariance_symmetric_entry"
       },
       {
         "col": 13,
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_semidefinite_factor",
-        "line": 1485,
+        "line": 1494,
         "operation": "lower.set"
       },
       {
@@ -2548,7 +2563,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_semidefinite_factor",
-        "line": 1506,
+        "line": 1517,
         "operation": "std.measurements::covariance_symmetric_entry"
       },
       {
@@ -2556,7 +2571,31 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::covariance_semidefinite_factor",
-        "line": 1515,
+        "line": 1525,
+        "operation": "lower.set"
+      },
+      {
+        "col": 13,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/measurements.ostrin",
+        "function": "std.measurements::covariance_semidefinite_factor",
+        "line": 1532,
+        "operation": "lower.set"
+      },
+      {
+        "col": 25,
+        "effect": "measurement",
+        "file": "<ostrin-std>/measurements.ostrin",
+        "function": "std.measurements::covariance_semidefinite_factor",
+        "line": 1553,
+        "operation": "std.measurements::covariance_symmetric_entry"
+      },
+      {
+        "col": 17,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/measurements.ostrin",
+        "function": "std.measurements::covariance_semidefinite_factor",
+        "line": 1562,
         "operation": "lower.set"
       },
       {
@@ -2564,7 +2603,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1536,
+        "line": 1583,
         "operation": "std.measurements::covariance_validation_error"
       },
       {
@@ -2572,7 +2611,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1561,
+        "line": 1608,
         "operation": "std.measurements::covariance_source_index"
       },
       {
@@ -2580,7 +2619,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1602,
+        "line": 1649,
         "operation": "standardized_contributions.set"
       },
       {
@@ -2588,7 +2627,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1604,
+        "line": 1651,
         "operation": "source_sigmas.set"
       },
       {
@@ -2596,7 +2635,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1614,
+        "line": 1661,
         "operation": "std.measurements::covariance_symmetric_entry"
       },
       {
@@ -2604,7 +2643,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1639,
+        "line": 1686,
         "operation": "contribution_adjustments.set"
       },
       {
@@ -2612,7 +2651,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1640,
+        "line": 1687,
         "operation": "contribution_adjustment_flags.set"
       },
       {
@@ -2620,7 +2659,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1666,
+        "line": 1713,
         "operation": "std.measurements::covariance_correlation_matrix"
       },
       {
@@ -2628,7 +2667,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::variance_with_covariance",
-        "line": 1672,
+        "line": 1719,
         "operation": "std.measurements::covariance_semidefinite_factor"
       },
       {
@@ -2636,7 +2675,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::uncertainty_with_covariance",
-        "line": 1783,
+        "line": 1830,
         "operation": "std.measurements::variance_with_covariance"
       },
       {
@@ -2644,7 +2683,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::quantity_uncertainty_with_correlation",
-        "line": 1804,
+        "line": 1851,
         "operation": "std.measurements::source_correlation_validation_error"
       },
       {
@@ -2652,7 +2691,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::quantity_uncertainty_with_correlation",
-        "line": 1818,
+        "line": 1865,
         "operation": "std.measurements::validate_quantity_source"
       },
       {
@@ -2660,7 +2699,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::quantity_uncertainty_with_correlation",
-        "line": 1848,
+        "line": 1895,
         "operation": "normalized_sources.push"
       },
       {
@@ -2668,7 +2707,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::quantity_uncertainty_with_correlation",
-        "line": 1862,
+        "line": 1909,
         "operation": "std.measurements::source_correlation_canonical_matrix"
       },
       {
@@ -2676,15 +2715,31 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "measurement",
         "file": "<ostrin-std>/measurements.ostrin",
         "function": "std.measurements::quantity_uncertainty_with_correlation",
-        "line": 1868,
+        "line": 1915,
         "operation": "std.measurements::variance_with_covariance"
+      },
+      {
+        "col": 13,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::scaled_copy",
+        "line": 96,
+        "operation": "out.set"
+      },
+      {
+        "col": 13,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::times_scale",
+        "line": 108,
+        "operation": "out.set"
       },
       {
         "col": 9,
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::interp_all",
-        "line": 337,
+        "line": 461,
         "operation": "out.push"
       },
       {
@@ -2692,7 +2747,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::spline",
-        "line": 357,
+        "line": 506,
         "operation": "c.push"
       },
       {
@@ -2700,7 +2755,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::spline",
-        "line": 358,
+        "line": 507,
         "operation": "d.push"
       },
       {
@@ -2708,7 +2763,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::spline",
-        "line": 364,
+        "line": 513,
         "operation": "c.push"
       },
       {
@@ -2716,7 +2771,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::spline",
-        "line": 365,
+        "line": 514,
         "operation": "d.push"
       },
       {
@@ -2724,7 +2779,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::spline",
-        "line": 369,
+        "line": 518,
         "operation": "m.set"
       },
       {
@@ -2732,7 +2787,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Spline.sample",
-        "line": 388,
+        "line": 540,
         "operation": "out.push"
       },
       {
@@ -2740,7 +2795,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::unit_cumtrapz",
-        "line": 415,
+        "line": 567,
         "operation": "out.push"
       },
       {
@@ -2748,7 +2803,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::unit_gradient",
-        "line": 427,
+        "line": 579,
         "operation": "out.push"
       },
       {
@@ -2756,7 +2811,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::qr",
-        "line": 517,
+        "line": 679,
         "operation": "r.set"
       },
       {
@@ -2764,7 +2819,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::qr",
-        "line": 524,
+        "line": 686,
         "operation": "r.set"
       },
       {
@@ -2772,7 +2827,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::qr",
-        "line": 526,
+        "line": 688,
         "operation": "q.set"
       },
       {
@@ -2780,7 +2835,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::polyfit",
-        "line": 592,
+        "line": 754,
         "operation": "a.set"
       },
       {
@@ -2788,7 +2843,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::polyfit",
-        "line": 606,
+        "line": 768,
         "operation": "c.set"
       },
       {
@@ -2796,7 +2851,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Cholesky.solve",
-        "line": 641,
+        "line": 803,
         "operation": "y.set"
       },
       {
@@ -2804,7 +2859,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Cholesky.solve",
-        "line": 650,
+        "line": 812,
         "operation": "x.set"
       },
       {
@@ -2812,7 +2867,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::cholesky",
-        "line": 685,
+        "line": 857,
         "operation": "l.set"
       },
       {
@@ -2820,7 +2875,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::cholesky",
-        "line": 687,
+        "line": 859,
         "operation": "l.set"
       },
       {
@@ -2828,7 +2883,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::mark_used",
-        "line": 704,
+        "line": 876,
         "operation": "out.push"
       },
       {
@@ -2836,7 +2891,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 717,
+        "line": 889,
         "operation": "matrix.set"
       },
       {
@@ -2844,7 +2899,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 738,
+        "line": 910,
         "operation": "matrix.set"
       },
       {
@@ -2852,7 +2907,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 739,
+        "line": 911,
         "operation": "matrix.set"
       },
       {
@@ -2860,7 +2915,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 744,
+        "line": 916,
         "operation": "matrix.set"
       },
       {
@@ -2868,7 +2923,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 745,
+        "line": 917,
         "operation": "matrix.set"
       },
       {
@@ -2876,7 +2931,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 750,
+        "line": 922,
         "operation": "vectors.set"
       },
       {
@@ -2884,7 +2939,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 751,
+        "line": 923,
         "operation": "vectors.set"
       },
       {
@@ -2892,7 +2947,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::symmetric_eigen",
-        "line": 761,
+        "line": 933,
         "operation": "values.set"
       },
       {
@@ -2900,7 +2955,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::eigen_order",
-        "line": 771,
+        "line": 943,
         "operation": "used.push"
       },
       {
@@ -2908,7 +2963,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::eigen_order",
-        "line": 784,
+        "line": 956,
         "operation": "order.push"
       },
       {
@@ -2916,7 +2971,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::eigen_order_ascending",
-        "line": 796,
+        "line": 968,
         "operation": "used.push"
       },
       {
@@ -2924,7 +2979,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::eigen_order_ascending",
-        "line": 809,
+        "line": 981,
         "operation": "order.push"
       },
       {
@@ -2932,7 +2987,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Eigen.reconstruct",
-        "line": 834,
+        "line": 1006,
         "operation": "out.set"
       },
       {
@@ -2940,7 +2995,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::eigen",
-        "line": 864,
+        "line": 1039,
         "operation": "values.set"
       },
       {
@@ -2948,7 +3003,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::eigen",
-        "line": 866,
+        "line": 1041,
         "operation": "vectors.set"
       },
       {
@@ -2956,7 +3011,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Svd.reconstruct",
-        "line": 896,
+        "line": 1071,
         "operation": "out.set"
       },
       {
@@ -2964,7 +3019,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Svd.solve",
-        "line": 941,
+        "line": 1116,
         "operation": "projected.set"
       },
       {
@@ -2972,7 +3027,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Svd.solve",
-        "line": 949,
+        "line": 1124,
         "operation": "solution.set"
       },
       {
@@ -2980,7 +3035,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::svd",
-        "line": 976,
+        "line": 1161,
         "operation": "gram.set"
       },
       {
@@ -2988,7 +3043,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::svd",
-        "line": 988,
+        "line": 1173,
         "operation": "singular.push"
       },
       {
@@ -2996,7 +3051,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::svd",
-        "line": 990,
+        "line": 1175,
         "operation": "vt.set"
       },
       {
@@ -3004,7 +3059,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::svd",
-        "line": 998,
+        "line": 1183,
         "operation": "u.set"
       },
       {
@@ -3012,7 +3067,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Lu.reconstruct",
-        "line": 1028,
+        "line": 1213,
         "operation": "out.set"
       },
       {
@@ -3020,7 +3075,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Lu.solve",
-        "line": 1043,
+        "line": 1228,
         "operation": "y.set"
       },
       {
@@ -3028,7 +3083,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::Lu.solve",
-        "line": 1052,
+        "line": 1237,
         "operation": "x.set"
       },
       {
@@ -3036,7 +3091,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1082,
+        "line": 1277,
         "operation": "u.set"
       },
       {
@@ -3044,7 +3099,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1088,
+        "line": 1283,
         "operation": "permutation.push"
       },
       {
@@ -3052,7 +3107,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1108,
+        "line": 1303,
         "operation": "u.set"
       },
       {
@@ -3060,7 +3115,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1109,
+        "line": 1304,
         "operation": "u.set"
       },
       {
@@ -3068,7 +3123,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1113,
+        "line": 1308,
         "operation": "l.set"
       },
       {
@@ -3076,7 +3131,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1114,
+        "line": 1309,
         "operation": "l.set"
       },
       {
@@ -3084,7 +3139,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1118,
+        "line": 1313,
         "operation": "reordered.push"
       },
       {
@@ -3092,7 +3147,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1123,
+        "line": 1318,
         "operation": "l.set"
       },
       {
@@ -3100,7 +3155,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1127,
+        "line": 1322,
         "operation": "l.set"
       },
       {
@@ -3108,7 +3163,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1128,
+        "line": 1323,
         "operation": "u.set"
       },
       {
@@ -3116,7 +3171,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::lu",
-        "line": 1130,
+        "line": 1325,
         "operation": "u.set"
       },
       {
@@ -3124,7 +3179,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::rk4",
-        "line": 1143,
+        "line": 1340,
         "operation": "states.push"
       },
       {
@@ -3132,7 +3187,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::rk4",
-        "line": 1154,
+        "line": 1354,
         "operation": "times.push"
       },
       {
@@ -3140,47 +3195,47 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::rk4",
-        "line": 1156,
-        "operation": "states.push"
-      },
-      {
-        "col": 9,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/numeric.ostrin",
-        "function": "std.numeric::rk45",
-        "line": 1168,
-        "operation": "states.push"
-      },
-      {
-        "col": 13,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/numeric.ostrin",
-        "function": "std.numeric::rk45",
-        "line": 1195,
-        "operation": "times.push"
-      },
-      {
-        "col": 17,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/numeric.ostrin",
-        "function": "std.numeric::rk45",
-        "line": 1197,
-        "operation": "states.push"
-      },
-      {
-        "col": 17,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/numeric.ostrin",
-        "function": "std.numeric::ComplexMatrix.conjugate_transpose",
-        "line": 1355,
-        "operation": "out_re.push"
-      },
-      {
-        "col": 17,
-        "effect": "state(local)",
-        "file": "<ostrin-std>/numeric.ostrin",
-        "function": "std.numeric::ComplexMatrix.conjugate_transpose",
         "line": 1356,
+        "operation": "states.push"
+      },
+      {
+        "col": 9,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::rk45",
+        "line": 1375,
+        "operation": "states.push"
+      },
+      {
+        "col": 13,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::rk45",
+        "line": 1406,
+        "operation": "times.push"
+      },
+      {
+        "col": 17,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::rk45",
+        "line": 1408,
+        "operation": "states.push"
+      },
+      {
+        "col": 17,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::ComplexMatrix.conjugate_transpose",
+        "line": 1584,
+        "operation": "out_re.push"
+      },
+      {
+        "col": 17,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::ComplexMatrix.conjugate_transpose",
+        "line": 1585,
         "operation": "out_im.push"
       },
       {
@@ -3188,7 +3243,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.matmul",
-        "line": 1379,
+        "line": 1608,
         "operation": "out_re.push"
       },
       {
@@ -3196,7 +3251,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.matmul",
-        "line": 1380,
+        "line": 1609,
         "operation": "out_im.push"
       },
       {
@@ -3204,7 +3259,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.mul_vector",
-        "line": 1402,
+        "line": 1631,
         "operation": "out_re.push"
       },
       {
@@ -3212,7 +3267,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.mul_vector",
-        "line": 1403,
+        "line": 1632,
         "operation": "out_im.push"
       },
       {
@@ -3220,7 +3275,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1439,
+        "line": 1668,
         "operation": "ar.set"
       },
       {
@@ -3228,7 +3283,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1440,
+        "line": 1669,
         "operation": "ai.set"
       },
       {
@@ -3236,7 +3291,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1441,
+        "line": 1670,
         "operation": "ar.set"
       },
       {
@@ -3244,7 +3299,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1442,
+        "line": 1671,
         "operation": "ai.set"
       },
       {
@@ -3252,7 +3307,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1446,
+        "line": 1675,
         "operation": "br.set"
       },
       {
@@ -3260,7 +3315,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1447,
+        "line": 1676,
         "operation": "bi.set"
       },
       {
@@ -3268,7 +3323,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1448,
+        "line": 1677,
         "operation": "br.set"
       },
       {
@@ -3276,7 +3331,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1449,
+        "line": 1678,
         "operation": "bi.set"
       },
       {
@@ -3284,7 +3339,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1455,
+        "line": 1684,
         "operation": "ar.set"
       },
       {
@@ -3292,7 +3347,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1456,
+        "line": 1685,
         "operation": "ai.set"
       },
       {
@@ -3300,7 +3355,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1459,
+        "line": 1688,
         "operation": "ar.set"
       },
       {
@@ -3308,7 +3363,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1460,
+        "line": 1689,
         "operation": "ai.set"
       },
       {
@@ -3316,7 +3371,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1463,
+        "line": 1692,
         "operation": "br.set"
       },
       {
@@ -3324,7 +3379,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1464,
+        "line": 1693,
         "operation": "bi.set"
       },
       {
@@ -3332,7 +3387,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1477,
+        "line": 1706,
         "operation": "xr.set"
       },
       {
@@ -3340,15 +3395,23 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::ComplexMatrix.solve",
-        "line": 1478,
+        "line": 1707,
         "operation": "xi.set"
+      },
+      {
+        "col": 17,
+        "effect": "state(local)",
+        "file": "<ostrin-std>/numeric.ostrin",
+        "function": "std.numeric::Spectrum.magnitude",
+        "line": 1743,
+        "operation": "out.set"
       },
       {
         "col": 13,
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1536,
+        "line": 1779,
         "operation": "out_re.set"
       },
       {
@@ -3356,7 +3419,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1537,
+        "line": 1780,
         "operation": "out_im.set"
       },
       {
@@ -3364,7 +3427,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1555,
+        "line": 1798,
         "operation": "ar.set"
       },
       {
@@ -3372,7 +3435,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1556,
+        "line": 1799,
         "operation": "ai.set"
       },
       {
@@ -3380,7 +3443,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1571,
+        "line": 1814,
         "operation": "ar.set"
       },
       {
@@ -3388,7 +3451,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1572,
+        "line": 1815,
         "operation": "ai.set"
       },
       {
@@ -3396,7 +3459,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1573,
+        "line": 1816,
         "operation": "ar.set"
       },
       {
@@ -3404,7 +3467,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::transform",
-        "line": 1574,
+        "line": 1817,
         "operation": "ai.set"
       },
       {
@@ -3412,7 +3475,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::frequencies",
-        "line": 1606,
+        "line": 1849,
         "operation": "out.push"
       },
       {
@@ -3420,7 +3483,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
         "effect": "state(local)",
         "file": "<ostrin-std>/numeric.ostrin",
         "function": "std.numeric::amplitude",
-        "line": 1617,
+        "line": 1861,
         "operation": "out.push"
       },
       {

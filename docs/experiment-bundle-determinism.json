@@ -1,8 +1,8 @@
 {
   "schema": "ostrin.experiment-determinism/v0",
-  "generated": "2026-11-18T04:26:39.303Z",
+  "generated": "2026-12-05T18:27:43.840Z",
   "node": "v24.19.0",
-  "platform": "win32 10.0.26200 x64",
+  "platform": "win32 10.0.26300 x64",
   "repetitions": 3,
   "directories": [
     "A",
@@ -215,8 +215,8 @@
     },
     {
       "fixture": "pendulum-calibration",
-      "bytes": 556193,
-      "sha256": "4c0929c34d05a1272076e83ba26578f39fb0dc9868a4ec16d0746930f2ab048e",
+      "bytes": 574907,
+      "sha256": "2b696784824006cabbcb3779117f06ff20cb0237a1a98399dccf512fe5de2eea",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
@@ -237,8 +237,8 @@
     },
     {
       "fixture": "bars",
-      "bytes": 488051,
-      "sha256": "434e6e7bcdad98bbf101b5c12e50fd3769ca79f8d57ff1089c2138903877d1a4",
+      "bytes": 506765,
+      "sha256": "20d864d0c567f912a2054b3647f3879efc6fde05753ce953a0ac45c2e2cfc8b2",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
@@ -248,8 +248,8 @@
     },
     {
       "fixture": "ode",
-      "bytes": 338438,
-      "sha256": "1ca2ada8ab441e333b5661151d69615bd896fea3f429480f8f536b273c1b0358",
+      "bytes": 356915,
+      "sha256": "5121ebdd29181a22ab8b83d24bdf734a2259a02887f85d107688595d1fd4b84f",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
@@ -259,8 +259,8 @@
     },
     {
       "fixture": "fft",
-      "bytes": 399615,
-      "sha256": "6b2740390117de8fc0bdab14a8ee66e9e04d4d510c633cb3b8ab4c1688f13989",
+      "bytes": 418092,
+      "sha256": "42dbedc5522f46844668d2cdb94e3fbf4c7e1d40a647a1536fae9dcddd12be33",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
@@ -270,8 +270,8 @@
     },
     {
       "fixture": "spline",
-      "bytes": 322296,
-      "sha256": "ea7a84e74750f72c1f57b7a4e0de26216beaf80e760932038d81b57905414606",
+      "bytes": 340773,
+      "sha256": "789f4b66db0280fcf0741f1feb4b461afadf0dd4ae247a01ca55ddfa11e5c38e",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
@@ -281,8 +281,8 @@
     },
     {
       "fixture": "double-pendulum",
-      "bytes": 384674,
-      "sha256": "271288b764f4ffc0d6f19942520bd81754568310d24b18ade99fbc977a56c074",
+      "bytes": 403151,
+      "sha256": "3b6ff310aa7474fb2c8a4e353cde03a7fe03e6e5d986456c7a90ee987874d4bd",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
@@ -292,8 +292,8 @@
     },
     {
       "fixture": "orbits",
-      "bytes": 416379,
-      "sha256": "0f3ff94adb1b0077af28d2369976ce7871bc03d4166a4bdcf22a0390b1d83c65",
+      "bytes": 434856,
+      "sha256": "329c640a98d8400a8fa5bdcdfa9a16ea4cb51e240422a41fdeaae97f76b2d102",
       "outputs": 6,
       "distinctHashes": 1,
       "byteIdentical": true,
