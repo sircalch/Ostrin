@@ -19,8 +19,12 @@ pub fn trapz(xs: Array<Float>, ys: Array<Float>) -> Float {
 }
 
 /// Integral of `f` over [a, b] by composite Simpson's rule with `n` panels
-/// (rounded up to an even number).
+/// (rounded up to an even number). `n` must be at least 1: a smaller value returns NaN, since
+/// there is no integral to report (it used to give infinity or a meaningless number).
 pub fn simpson(f: fn(Float) -> Float, a: Float, b: Float, n: Int = 200) -> Float {
+    if n < 1 {
+        return 0.0 / 0.0
+    }
     panels = if n % 2 == 0 { n } else { n + 1 }
     h = (b - a) / (panels as Float)
     mut total = f(a) + f(b)
@@ -44,6 +48,81 @@ pub record Quadrature {
 
 fn is_finite_value(x: Float) -> Bool {
     x == x and abs(x) <= 1.7976931348623157e308
+}
+
+/// A power of 4 that brings the largest entry of the matrix `a` into [1, 4), or 1.0 when that entry is
+/// already between 1e-6 and 1e6 (or the matrix is empty, zero, not two-dimensional or not finite).
+/// Multiplying by a power of two is exact, so a factorization of `a / s` rescaled by `s` is the
+/// factorization of `a` without the overflow of squaring 1e200 or the loss of 1e-20 below an absolute tolerance.
+fn extreme_scale(a: Array<Float>) -> Float {
+    shape = a.shape()
+    if shape.length() != 2 {
+        return 1.0
+    }
+    mut largest = 0.0
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            v = a.get(i, j)
+            if not is_finite_value(v) {
+                return 1.0
+            }
+            if abs(v) > largest {
+                largest = abs(v)
+            }
+        }
+    }
+    if largest == 0.0 or (largest >= 1.0e-6 and largest <= 1.0e6) {
+        return 1.0
+    }
+    mut t = largest
+    mut s = 1.0
+    while t >= 4.0 {
+        t = t / 4.0
+        s = s * 4.0
+    }
+    while t < 1.0 {
+        t = t * 4.0
+        s = s / 4.0
+    }
+    s
+}
+
+/// `a / s` entry by entry.
+fn scaled_copy(a: Array<Float>, s: Float) -> Array<Float> {
+    shape = a.shape()
+    mut out = zeros([shape[0], shape[1]])
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            out.set(i, j, a.get(i, j) / s)
+        }
+    }
+    out
+}
+
+/// `a * s` entry by entry.
+fn times_scale(a: Array<Float>, s: Float) -> Array<Float> {
+    shape = a.shape()
+    mut out = zeros([shape[0], shape[1]])
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            out.set(i, j, a.get(i, j) * s)
+        }
+    }
+    out
+}
+
+/// True when every entry of the two-dimensional array `a` is a finite number. NaN and the
+/// infinities fail it, so a factorization refuses them instead of returning NaN factors.
+fn all_entries_finite(a: Array<Float>) -> Bool {
+    shape = a.shape()
+    for i in 0 until shape[0] {
+        for j in 0 until shape[1] {
+            if not is_finite_value(a.get(i, j)) {
+                return false
+            }
+        }
+    }
+    true
 }
 
 fn simpson_refine(f: fn(Float) -> Float, a: Float, b: Float, fa: Float, fm: Float, fb: Float, whole: Float, tol: Float, floor: Float, depth: Int) -> Quadrature {
@@ -114,6 +193,9 @@ pub fn bisect(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max
     mut hi = b
     mut flo = f(lo)
     fhi = f(hi)
+    if not is_finite_value(a) or not is_finite_value(b) or not is_finite_value(flo) or not is_finite_value(fhi) {
+        return Err("bisect needs finite endpoints and a finite f(a) and f(b)")
+    }
     if flo == 0.0 {
         return Ok(lo)
     }
@@ -123,10 +205,19 @@ pub fn bisect(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max
     if (flo < 0.0) == (fhi < 0.0) {
         return Err("bisect needs f(a) and f(b) with opposite signs")
     }
+    if lo > hi {
+        swap = lo
+        lo = hi
+        hi = swap
+        flo = fhi
+    }
     mut i = 0
     while i < max_iter and hi - lo > tol {
         mid = (lo + hi) / 2.0
         fmid = f(mid)
+        if not is_finite_value(fmid) {
+            return Err("bisect: f returned a non-finite value")
+        }
         if fmid == 0.0 {
             return Ok(mid)
         }
@@ -149,6 +240,9 @@ pub fn brent(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max_
     mut xb = b
     mut fa = f(xa)
     mut fb = f(xb)
+    if not is_finite_value(a) or not is_finite_value(b) or not is_finite_value(fa) or not is_finite_value(fb) {
+        return Err("brent needs finite endpoints and a finite f(a) and f(b)")
+    }
     if fa == 0.0 {
         return Ok(xa)
     }
@@ -221,6 +315,9 @@ pub fn brent(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-12, max_
             xb = xb + (if xm > 0.0 { tol1 } else { -tol1 })
         }
         fb = f(xb)
+        if not is_finite_value(fb) {
+            return Err("brent: f returned a non-finite value")
+        }
         i = i + 1
     }
     Err("brent did not converge")
@@ -274,15 +371,27 @@ pub fn derivative(f: fn(Float) -> Float, x: Float, h: Float = 1e-5) -> Float {
 }
 
 /// The minimum of a unimodal `f` on [a, b] by golden-section search.
+///
+/// A reversed interval is searched as [b, a]. The result is NaN when an
+/// endpoint is NaN or infinite, `tol` is NaN, or `f` returns NaN (it used to
+/// drift to an end of the interval and return that as the minimum). A `tol`
+/// below what the interval's floating-point spacing can resolve (0, say) ends
+/// the search at that resolution; it used to loop forever.
 pub fn golden_min(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-10) -> Float {
     ratio = (sqrt(5.0) - 1.0) / 2.0
-    mut lo = a
-    mut hi = b
+    mut lo = if a > b { b } else { a }
+    mut hi = if a > b { a } else { b }
+    if not (hi - lo <= 1.7976931348623157e308) or tol != tol {
+        return 0.0 / 0.0
+    }
     mut c = hi - ratio * (hi - lo)
     mut d = lo + ratio * (hi - lo)
     mut fc = f(c)
     mut fd = f(d)
-    while hi - lo > tol {
+    if fc != fc or fd != fd {
+        return 0.0 / 0.0
+    }
+    while hi - lo > tol and c < d {
         if fc < fd {
             hi = d
             d = c
@@ -295,6 +404,9 @@ pub fn golden_min(f: fn(Float) -> Float, a: Float, b: Float, tol: Float = 1e-10)
             fc = fd
             d = lo + ratio * (hi - lo)
             fd = f(d)
+        }
+        if fc != fc or fd != fd {
+            return 0.0 / 0.0
         }
     }
     (lo + hi) / 2.0
@@ -324,11 +436,23 @@ fn segment(xs: Array<Float>, x: Float) -> Int {
 }
 
 /// Linear interpolation of (xs, ys) at x; xs increasing. Outside the data
-/// the end segments are extended.
+/// the end segments are extended. The result is NaN, not a runtime error, for
+/// fewer than two points or `xs` and `ys` of different lengths. A span or a
+/// step between ys beyond the float range (xs at ±1e308, say) is interpolated
+/// in halves instead of overflowing.
 pub fn interp(xs: Array<Float>, ys: Array<Float>, x: Float) -> Float {
+    n = xs.length()
+    if n < 2 or ys.length() != n {
+        return 0.0 / 0.0
+    }
     i = segment(xs, x)
-    t = (x - xs[i]) / (xs[i + 1] - xs[i])
-    ys[i] + t * (ys[i + 1] - ys[i])
+    width = xs[i + 1] - xs[i]
+    t = if abs(width) <= 1.7976931348623157e308 { (x - xs[i]) / width } else { (x / 2.0 - xs[i] / 2.0) / (xs[i + 1] / 2.0 - xs[i] / 2.0) }
+    value = ys[i] + t * (ys[i + 1] - ys[i])
+    if abs(value) > 1.7976931348623157e308 and t >= 0.0 and t <= 1.0 and abs(ys[i]) <= 1.7976931348623157e308 and abs(ys[i + 1]) <= 1.7976931348623157e308 {
+        return ys[i] * (1.0 - t) + ys[i + 1] * t
+    }
+    value
 }
 
 pub fn interp_all(xs: Array<Float>, ys: Array<Float>, at: Array<Float>) -> Array<Float> {
@@ -344,21 +468,46 @@ pub record Spline {
     xs: Array<Float>
     ys: Array<Float>
     m: Array<Float>
+    scale: Float
 }
 
 /// Second derivatives from the tridiagonal system (Thomas algorithm), zero at
-/// both ends.
+/// both ends. `xs` must be strictly increasing; fewer than two points or `xs`
+/// and `ys` of different lengths give a spline whose `at` is NaN (it used to
+/// stop with an index error).
+///
+/// `m` is the second derivative with respect to x / `scale`. `scale` is 1 for
+/// ordinary spacings; when the largest spacing is beyond 1e100 or below 1e-100
+/// it is an exact power of 4 near that spacing, so the second derivatives and
+/// h² no longer overflow or underflow.
 pub fn spline(xs: Array<Float>, ys: Array<Float>) -> Spline {
     n = xs.length()
     mut m = zeros([n])
-    if n > 2 {
+    mut scale = 1.0
+    if n > 2 and ys.length() == n {
+        mut widest = 0.0
+        for i in 1 until n {
+            gap = abs(xs[i] - xs[i - 1])
+            if gap > widest {
+                widest = gap
+            }
+        }
+        if widest > 1e100 and widest <= 1.7976931348623157e308 {
+            while widest / scale >= 4.0 {
+                scale = scale * 4.0
+            }
+        } else if widest < 1e-100 and widest > 0.0 {
+            while widest / scale < 1.0 {
+                scale = scale / 4.0
+            }
+        }
         mut c: List<Float> = []
         mut d: List<Float> = []
         c.push(0.0)
         d.push(0.0)
         for i in 1 until n - 1 {
-            h0 = xs[i] - xs[i - 1]
-            h1 = xs[i + 1] - xs[i]
+            h0 = (xs[i] - xs[i - 1]) / scale
+            h1 = (xs[i + 1] - xs[i]) / scale
             rhs = 6.0 * ((ys[i + 1] - ys[i]) / h1 - (ys[i] - ys[i - 1]) / h0)
             denom = 2.0 * (h0 + h1) - h0 * c[i - 1]
             c.push(h1 / denom)
@@ -370,15 +519,18 @@ pub fn spline(xs: Array<Float>, ys: Array<Float>) -> Spline {
             i = i - 1
         }
     }
-    Spline { xs: xs, ys: ys, m: m }
+    Spline { xs: xs, ys: ys, m: m, scale: scale }
 }
 
 impl Spline {
     fn at(self, x: Float) -> Float {
+        if self.xs.length() < 2 or self.ys.length() != self.xs.length() {
+            return 0.0 / 0.0
+        }
         i = segment(self.xs, x)
-        h = self.xs[i + 1] - self.xs[i]
-        a = (self.xs[i + 1] - x) / h
-        b = (x - self.xs[i]) / h
+        h = (self.xs[i + 1] - self.xs[i]) / self.scale
+        a = ((self.xs[i + 1] - x) / self.scale) / h
+        b = ((x - self.xs[i]) / self.scale) / h
         a * self.ys[i] + b * self.ys[i + 1] + ((a * a * a - a) * self.m[i] + (b * b * b - b) * self.m[i + 1]) * h * h / 6.0
     }
 
@@ -498,6 +650,13 @@ impl Qr {
 /// many rows as columns. A `Result` makes rank and shape failures explicit to
 /// callers instead of returning a silently unstable factorization.
 pub fn qr(a: Array<Float>, tol: Float = 1e-12) -> Result<Qr, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match qr(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Qr { q: f.q, r: times_scale(f.r, scale) }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 {
         return Err("qr needs a two-dimensional matrix")
@@ -506,6 +665,9 @@ pub fn qr(a: Array<Float>, tol: Float = 1e-12) -> Result<Qr, String> {
     n = shape[1]
     if m < n {
         return Err("qr needs at least as many rows as columns")
+    }
+    if not all_entries_finite(a) {
+        return Err("qr needs finite entries")
     }
     mut q = zeros([m, n])
     mut r = zeros([n, n])
@@ -659,11 +821,21 @@ impl Cholesky {
 /// Shape, symmetry and non-positive pivots return a diagnostic instead of
 /// producing an invalid factor.
 pub fn cholesky(a: Array<Float>, tol: Float = 1e-12) -> Result<Cholesky, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match cholesky(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Cholesky { l: times_scale(f.l, sqrt(scale)) }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 or shape[0] != shape[1] {
         return Err("cholesky needs a square matrix")
     }
     n = shape[0]
+    if not all_entries_finite(a) {
+        return Err("cholesky needs finite entries")
+    }
     for i in 0 until n {
         for j in i + 1 until n {
             if abs(a.get(i, j) - a.get(j, i)) > tol {
@@ -848,6 +1020,9 @@ pub fn eigen(a: Array<Float>, tol: Float = 1e-12) -> Result<Eigen, String> {
     if n < 1 {
         return Err("eigen needs a non-empty matrix")
     }
+    if not all_entries_finite(a) {
+        return Err("eigen needs finite entries")
+    }
     for i in 0 until n {
         for j in i + 1 until n {
             if abs(a.get(i, j) - a.get(j, i)) > tol {
@@ -954,6 +1129,13 @@ impl Svd {
 
 /// Dense real thin SVD. Singular values are returned in descending order.
 pub fn svd(a: Array<Float>, tol: Float = 1e-12) -> Result<Svd, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match svd(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Svd { u: f.u, s: f.s * scale, vt: f.vt }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 {
         return Err("svd needs a two-dimensional matrix")
@@ -962,6 +1144,9 @@ pub fn svd(a: Array<Float>, tol: Float = 1e-12) -> Result<Svd, String> {
     n = shape[1]
     if m < 1 or n < 1 {
         return Err("svd needs a non-empty matrix")
+    }
+    if not all_entries_finite(a) {
+        return Err("svd needs finite entries")
     }
     r = if m < n { m } else { n }
     // Form AᵀA with scalar reads so this routine does not consume the input
@@ -1071,11 +1256,21 @@ impl Lu {
 /// reported as singular instead of allowing a divide-by-zero to escape into
 /// a later solve.
 pub fn lu(a: Array<Float>, tol: Float = 1e-12) -> Result<Lu, String> {
+    scale = extreme_scale(a)
+    if scale != 1.0 {
+        return match lu(scaled_copy(a, scale), tol) {
+            Ok(f) => Ok(Lu { l: f.l, u: times_scale(f.u, scale), p: f.p, swaps: f.swaps }),
+            Err(m) => Err(m),
+        }
+    }
     shape = a.shape()
     if shape.length() != 2 or shape[0] != shape[1] {
         return Err("lu needs a square matrix")
     }
     n = shape[0]
+    if not all_entries_finite(a) {
+        return Err("lu needs finite entries")
+    }
     mut u = zeros([n, n])
     for i in 0 until n {
         for j in 0 until n {
@@ -1135,12 +1330,17 @@ pub fn lu(a: Array<Float>, tol: Float = 1e-12) -> Result<Lu, String> {
 }
 
 /// dy/dt = f(t, y) from t0 to t1 with `steps` classic Runge–Kutta steps.
+/// `t1 < t0` integrates backwards. With `steps < 1` no step is taken: only the
+/// initial state comes back, and `evaluations` is 0.
 pub fn rk4(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Float, t1: Float, steps: Int = 1000) -> Solution {
     h = (t1 - t0) / (steps as Float)
     mut times: List<Float> = [t0]
     mut states: List<Float> = []
     for i in 0 until y0.length() {
         states.push(y0[i])
+    }
+    if steps < 1 {
+        return solution(times, states, y0.length(), 0)
     }
     mut y = y0
     mut t = t0
@@ -1161,6 +1361,13 @@ pub fn rk4(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Flo
 
 /// dy/dt = f(t, y) from t0 to t1 with the adaptive Dormand–Prince 5(4) pair:
 /// each step keeps the local error below `tol` (relative to the state).
+/// `t1 < t0` integrates backwards.
+///
+/// The solution ends early, at the last accepted time, when the step cannot be
+/// made small enough to meet `tol` (a NaN or infinite value from `f`, a pole,
+/// `tol = 0` with a nonzero error) or after `max_steps` accepted steps; compare
+/// the last time with `t1` to tell. A NaN or infinite endpoint, or a `tol` that
+/// is NaN or negative, accepts no step and returns only the initial state.
 pub fn rk45(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Float, t1: Float, tol: Float = 1e-8, max_steps: Int = 100000) -> Solution {
     mut times: List<Float> = [t0]
     mut states: List<Float> = []
@@ -1169,11 +1376,15 @@ pub fn rk45(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Fl
     }
     mut y = y0
     mut t = t0
-    mut h = (t1 - t0) / 100.0
+    span = t1 - t0
+    dir = if span < 0.0 { 0.0 - 1.0 } else { 1.0 }
+    usable = span == span and abs(span) <= 1.7976931348623157e308 and tol >= 0.0
+    mut h = span / 100.0
     mut evaluations = 0
     mut accepted = 0
-    while t < t1 and accepted < max_steps {
-        if t + h > t1 {
+    mut stalled = false
+    while usable and not stalled and (t1 - t) * dir > 0.0 and accepted < max_steps {
+        if (t + h - t1) * dir > 0.0 {
             h = t1 - t
         }
         k1 = f(t, y)
@@ -1198,8 +1409,13 @@ pub fn rk45(f: fn(Float, Array<Float>) -> Array<Float>, y0: Array<Float>, t0: Fl
             }
             accepted = accepted + 1
         }
-        factor = if err == 0.0 { 5.0 } else { 0.9 * exp(ln(tol / err) / 5.0) }
+        // A NaN or infinite error means the step overshot: shrink it. (A NaN factor used to leave h unchanged or NaN.)
+        factor = if err != err or abs(err) > 1.7976931348623157e308 { 0.2 } else if err == 0.0 { 5.0 } else { 0.9 * exp(ln(tol / err) / 5.0) }
         h = h * (if factor < 0.2 { 0.2 } else if factor > 5.0 { 5.0 } else { factor })
+        // Rejected steps do not count towards max_steps, so stop once h can no longer move t.
+        if t + h == t {
+            stalled = true
+        }
     }
     solution(times, states, y0.length(), evaluations)
 }
@@ -1226,8 +1442,21 @@ impl Complex {
     /// The complex conjugate.
     fn conjugate(self) -> Complex { Complex { re: self.re, im: 0.0 - self.im } }
 
-    /// The Euclidean magnitude, computed without a complex backend.
-    fn magnitude(self) -> Float { sqrt(self.re * self.re + self.im * self.im) }
+    /// The Euclidean magnitude, computed without a complex backend. Beyond
+    /// 1e100 or below 1e-100 the parts are divided by the larger one first, so
+    /// 3e200 + 4e200i gives 5e200 (not infinity) and 3e-200 + 4e-200i gives
+    /// 5e-200 (not 0); inside that range the plain formula is unchanged.
+    fn magnitude(self) -> Float {
+        a = abs(self.re)
+        b = abs(self.im)
+        big = if a > b { a } else { b }
+        if big == big and big <= 1.7976931348623157e308 and (big > 1e100 or (big < 1e-100 and big > 0.0)) {
+            r = a / big
+            q = b / big
+            return big * sqrt(r * r + q * q)
+        }
+        sqrt(self.re * self.re + self.im * self.im)
+    }
 
     /// `-self`.
     fn neg(self) -> Complex { Complex { re: 0.0 - self.re, im: 0.0 - self.im } }
@@ -1500,7 +1729,21 @@ pub record Spectrum {
 }
 
 impl Spectrum {
+    /// The magnitude of every bin. When the largest part is beyond 1e100 or
+    /// below 1e-100 each bin goes through `Complex.magnitude`, so squares no
+    /// longer overflow to infinity or sink to 0; otherwise the plain
+    /// vectorized formula is unchanged.
     fn magnitude(self) -> Array<Float> {
+        largest = abs(self.re).max()
+        other = abs(self.im).max()
+        peak = if largest > other { largest } else { other }
+        if peak == peak and peak <= 1.7976931348623157e308 and (peak > 1e100 or (peak < 1e-100 and peak > 0.0)) {
+            mut out = zeros([self.re.length()])
+            for k in 0 until self.re.length() {
+                out.set(k, complex(self.re[k], self.im[k]).magnitude())
+            }
+            return out
+        }
         sqrt(self.re * self.re + self.im * self.im)
     }
 
@@ -1614,7 +1857,8 @@ pub fn amplitude(spectrum: Spectrum) -> Array<Float> {
     mags = spectrum.magnitude()
     mut out: List<Float> = []
     for k in 0 to n / 2 {
-        out.push(mags[k] * (if k == 0 or k * 2 == n { 1.0 } else { 2.0 }) / (n as Float))
+        // mags[k] / (n / weight) equals mags[k] * weight / n bit for bit (n / weight is exact) but cannot overflow.
+        out.push(mags[k] / ((n as Float) / (if k == 0 or k * 2 == n { 1.0 } else { 2.0 })))
     }
     array(out)
 }

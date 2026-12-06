@@ -360,6 +360,44 @@ pub fn to_float(a: BigInt) -> Float {
     value
 }
 
+/// n / d as a Float. When both fit a Float this is to_float(n) / to_float(d). When either is beyond the Float range
+/// (that division used to be infinity / infinity = NaN, even for 10^400 / 10^399), the leading limbs are divided and the
+/// result is scaled by the difference in limb count, so it is accurate to a few ulps instead of NaN.
+fn ratio_float(n: BigInt, d: BigInt) -> Float {
+    top = to_float(n)
+    bottom = to_float(d)
+    if top - top == 0.0 and bottom - bottom == 0.0 {
+        return top / bottom
+    }
+    if n.limbs.length() == 0 {
+        return 0.0
+    }
+    if d.limbs.length() == 0 {
+        return top / bottom
+    }
+    steps = (lead_shift(n.limbs) - lead_shift(d.limbs)) * 9
+    // 10^|steps| by squaring, in two halves so neither factor overflows before the other brings it back in range.
+    mut value = lead_value(n.limbs) / lead_value(d.limbs)
+    for part in 0 until 2 {
+        mut k = if steps < 0 { 0 - steps } else { steps }
+        k = if part == 0 { k / 2 } else { k - k / 2 }
+        mut factor = 1.0
+        mut ten = 10.0
+        while k > 0 {
+            if k % 2 == 1 {
+                factor = factor * ten
+            }
+            ten = ten * ten
+            k = k / 2
+        }
+        value = if steps < 0 { value / factor } else { value * factor }
+    }
+    if n.negative != d.negative {
+        return 0.0 - value
+    }
+    value
+}
+
 /// The value as an Int, or an error when it does not fit in 64 bits.
 pub fn to_int(a: BigInt) -> Result<Int, String> {
     if a.limbs.length() > 3 {
@@ -368,14 +406,22 @@ pub fn to_int(a: BigInt) -> Result<Int, String> {
     if a.limbs.length() == 3 and a.limbs[2] > 9 {
         return Err("bigint does not fit in Int")
     }
+    // Int::MAX is 9 223372036 854775807 in limbs, and Int::MIN has one more in the lowest limb. Values between
+    // 2^63 and 10^28 used to pass the checks above and wrap to a wrong Int.
+    if a.limbs.length() == 3 and a.limbs[2] == 9 {
+        if a.limbs[1] > 223372036 {
+            return Err("bigint does not fit in Int")
+        }
+        if a.limbs[1] == 223372036 and a.limbs[0] > (if a.negative { 854775808 } else { 854775807 }) {
+            return Err("bigint does not fit in Int")
+        }
+    }
+    // A negative value is built by subtracting, so Int::MIN never passes through an overflowing positive.
     mut value = 0
     mut i = a.limbs.length() - 1
     while i >= 0 {
-        value = value * 1000000000 + a.limbs[i]
+        value = if a.negative { value * 1000000000 - a.limbs[i] } else { value * 1000000000 + a.limbs[i] }
         i = i - 1
-    }
-    if a.negative {
-        return Ok(0 - value)
     }
     Ok(value)
 }
@@ -425,10 +471,18 @@ pub fn divmod(a: BigInt, b: BigInt) -> Result<DivMod, String> {
     })
 }
 
-/// a raised to the non-negative Int power `exponent` by repeated squaring.
+/// a raised to the non-negative Int power `exponent` by repeated squaring. A result of more than 10^6 digits is an error.
 pub fn pow(a: BigInt, exponent: Int) -> Result<BigInt, String> {
     if exponent < 0 {
         return Err("bigint power needs a non-negative exponent")
+    }
+    // The result has about exponent * log10(|a|) digits. pow(2, 10^12) used to run until memory ran out; schoolbook
+    // multiplication cannot finish a power beyond a million digits anyway, so it is refused up front.
+    if exponent > 1 and a.limbs.length() > 0 {
+        digits_per_factor = ln(lead_value(a.limbs)) / ln(10.0) + ((lead_shift(a.limbs) * 9) as Float)
+        if digits_per_factor * (exponent as Float) > 1000000.0 {
+            return Err("bigint power result would exceed 10^6 digits")
+        }
     }
     mut result = from_int(1)
     mut square = a
@@ -457,10 +511,15 @@ pub fn gcd(a: BigInt, b: BigInt) -> BigInt {
     x
 }
 
-/// n! for a non-negative Int.
+/// n! for an Int from 0 to 100000.
 pub fn factorial(n: Int) -> Result<BigInt, String> {
     if n < 0 {
         return Err("factorial needs a non-negative number")
+    }
+    // mul_small multiplies a limb by k, which overflows for k near 9 * 10^9, and n! has n log10(n) digits: 10^5! already
+    // has 456574 digits. Beyond that the loop would run for hours (or overflow) instead of failing.
+    if n > 100000 {
+        return Err("factorial is limited to n <= 100000")
     }
     mut result = from_int(1)
     for k in 2 to n {
@@ -562,7 +621,7 @@ pub fn rational_sign(a: String) -> Int {
 /// The nearest Float to a rational text (NaN when the text is not a rational).
 pub fn rational_to_float(a: String) -> Float {
     match split_rational(a) {
-        Ok(x) => to_float(x.quotient) / to_float(x.remainder),
+        Ok(x) => ratio_float(x.quotient, x.remainder),
         Err(message) => sqrt(0.0 - 1.0),
     }
 }
@@ -722,7 +781,7 @@ pub fn fraction_to_string(r: Rational) -> String {
 }
 
 pub fn fraction_to_float(r: Rational) -> Float {
-    to_float(r.numerator) / to_float(r.denominator)
+    ratio_float(r.numerator, r.denominator)
 }
 
 pub fn fraction_add(a: Rational, b: Rational) -> Rational {
