@@ -187,7 +187,9 @@ jobs:
           (
             cd release-wasi
             sha256sum ./*.wasm > SHA256SUMS
-            test "$(wc -l < SHA256SUMS)" -eq 29
+            # One checksum per module: every program built by wasi-program-check.mjs plus the compiler.
+            test "$(wc -l < SHA256SUMS)" -eq "$(ls ./*.wasm | wc -l)"
+            test "$(ls ./*.wasm | wc -l)" -eq "$(($(ls ../dist/*.wasm | wc -l) + 1))"
             sha256sum --check SHA256SUMS
             tar -czf "../${name}.tar.gz" ./*.wasm SHA256SUMS README.txt
           )
@@ -196,7 +198,7 @@ jobs:
           sha256sum --check "$archive.sha256"
           verify_dir="$(mktemp -d)"
           tar -xzf "$archive" -C "$verify_dir"
-          (cd "$verify_dir" && sha256sum --check SHA256SUMS && test "$(wc -l < SHA256SUMS)" -eq 29)
+          (cd "$verify_dir" && sha256sum --check SHA256SUMS && test "$(wc -l < SHA256SUMS)" -eq "$(ls ./*.wasm | wc -l)")
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
@@ -231,7 +233,7 @@ jobs:
           test "$(ls dist | wc -l)" -eq 8
           verify_dir="$(mktemp -d)"
           tar -xzf "dist/ostrinc-${GITHUB_REF_NAME}-wasm32-wasip1.tar.gz" -C "$verify_dir"
-          (cd "$verify_dir" && sha256sum --check SHA256SUMS && test "$(wc -l < SHA256SUMS)" -eq 29)
+          (cd "$verify_dir" && sha256sum --check SHA256SUMS && test -f ostrinc.wasm && test "$(wc -l < SHA256SUMS)" -eq "$(ls ./*.wasm | wc -l)")
       # Not marked as a prerelease: the installers resolve `releases/latest`, which
       # ignores prereleases. The notes themselves state that the release is experimental.
       - name: Create release

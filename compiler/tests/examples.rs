@@ -12500,7 +12500,7 @@ fn native_backend_monomorphizes_one_list_struct_per_element_type() {
 fn cli_exposes_help_and_version() {
     let version = run(&["--version"]);
     assert!(version.status.success());
-    assert!(stdout(&version).contains("ostrinc 0.2.0"));
+    assert!(stdout(&version).contains(concat!("ostrinc ", env!("CARGO_PKG_VERSION"))));
 
     let help = run(&["--help"]);
     assert!(help.status.success());

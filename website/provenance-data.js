@@ -4216,7 +4216,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
     "commit": "unknown",
     "name": "ostrinc",
     "target": "wasm32-wasi",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "experimental": true,
   "inputs": [],
@@ -4284,7 +4284,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
   "runtime": {
     "compiler_lockfile": {
       "path": "compiler/Cargo.lock",
-      "sha256": "sha256:957a647603df96e4dc3f63cf2a1c3628877c39a9e5e1277fc9e73254673ed311"
+      "sha256": "sha256:b1af157bc02fb83919a08012461992d26d30cf63a38407e9fead983c56cdfbf2"
     },
     "missing": [
       "input snapshots",
