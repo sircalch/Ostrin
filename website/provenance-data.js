@@ -4284,7 +4284,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
   "runtime": {
     "compiler_lockfile": {
       "path": "compiler/Cargo.lock",
-      "sha256": "sha256:b1af157bc02fb83919a08012461992d26d30cf63a38407e9fead983c56cdfbf2"
+      "sha256": "sha256:e8377a397ee42493d968603fa7669672f2fc2e6007902de351527cabf2617a29"
     },
     "missing": [
       "input snapshots",
