@@ -398,6 +398,7 @@ impl Checker {
                 _ => {}
             }
         }
+        self.validate_declared_type_names(items);
         for item in items {
             if let Item::Trait(trait_decl) = item {
                 self.validate_trait_decl(trait_decl);
@@ -927,6 +928,10 @@ impl Checker {
                 ty,
                 value,
             } => {
+                if let Some(annotation) = ty {
+                    let generics = self.current_generic_bounds.keys().cloned().collect();
+                    self.validate_type_name(annotation, &generics);
+                }
                 let declared_early = ty.as_ref().map(|t| self.resolve_type_in_context(t));
                 let value_ty = self.infer_expr_with_expected(
                     value,
@@ -4870,6 +4875,131 @@ impl Checker {
         }
     }
 
+    /// Every type written in a declaration must exist. Without this an unknown
+    /// name in a record field accepted any value.
+    fn validate_declared_type_names(&mut self, items: &[Item]) {
+        fn names(generics: &[GenericParam]) -> HashSet<String> {
+            generics
+                .iter()
+                .map(|generic| generic.name.clone())
+                .collect()
+        }
+        for item in items {
+            let (span, source_file, generics) = match item {
+                Item::Record(r) => (r.span, &r.source_file, names(&r.generics)),
+                Item::Enum(e) => (e.span, &e.source_file, names(&e.generics)),
+                Item::Trait(t) => (t.span, &t.source_file, names(&t.generics)),
+                Item::Impl(i) => (i.span, &i.source_file, names(&i.generics)),
+                Item::Function(f) => (f.span, &f.source_file, names(&f.generics)),
+                Item::Import(_) => continue,
+            };
+            self.current_span = Some(span);
+            self.current_source_file = source_file.clone();
+            match item {
+                Item::Record(record) => {
+                    for field in &record.fields {
+                        self.validate_type_name(&field.ty, &generics);
+                    }
+                }
+                Item::Enum(enumeration) => {
+                    for field in enumeration.variants.iter().flat_map(|v| &v.fields) {
+                        self.validate_type_name(&field.ty, &generics);
+                    }
+                }
+                Item::Trait(trait_decl) => {
+                    for method in &trait_decl.methods {
+                        let mut scope = generics.clone();
+                        scope.extend(names(&method.generics));
+                        for param in &method.params {
+                            self.validate_type_name(&param.ty, &scope);
+                        }
+                        self.validate_type_name(&method.return_type, &scope);
+                    }
+                }
+                Item::Impl(implementation) => {
+                    for method in &implementation.methods {
+                        let mut scope = generics.clone();
+                        scope.extend(names(&method.generics));
+                        self.current_span = Some(method.span);
+                        for param in &method.params {
+                            self.validate_type_name(&param.ty, &scope);
+                        }
+                        self.validate_type_name(&method.return_type, &scope);
+                    }
+                }
+                Item::Function(function) => {
+                    for param in &function.params {
+                        self.validate_type_name(&param.ty, &generics);
+                    }
+                    self.validate_type_name(&function.return_type, &generics);
+                }
+                Item::Import(_) => {}
+            }
+        }
+        self.current_span = None;
+        self.current_source_file = None;
+    }
+
+    fn validate_type_name(&mut self, ty: &Type, generics: &HashSet<String>) {
+        match ty {
+            Type::Named(name, args) => {
+                let builtin = matches!(
+                    name.as_str(),
+                    "Int"
+                        | "Int64"
+                        | "Float"
+                        | "Float64"
+                        | "Float32"
+                        | "Bool"
+                        | "Char"
+                        | "String"
+                        | "Void"
+                        | "TemperaturePoint"
+                        | "Quantity"
+                        | "List"
+                        | "Map"
+                        | "Set"
+                        | "Array"
+                        | "Option"
+                        | "Result"
+                        | "Channel"
+                        | "Task"
+                        | "Measurement"
+                        | "Rng"
+                        | "Self"
+                ) || IntKind::from_name(name).is_some();
+                let declared = generics.contains(name)
+                    || self.record_fields.contains_key(name)
+                    || self.enum_variants.contains_key(name)
+                    || self.traits.contains_key(name)
+                    || is_dimension_name(name);
+                if !builtin && !declared {
+                    self.push("E1048", format!("Unknown type '{name}'."));
+                }
+                // The argument of `Quantity` is a dimension expression.
+                if name != "Quantity" {
+                    for arg in args {
+                        self.validate_type_name(arg, generics);
+                    }
+                }
+            }
+            Type::Fn(params, return_type) => {
+                for param in params {
+                    self.validate_type_name(param, generics);
+                }
+                self.validate_type_name(return_type, generics);
+            }
+            Type::Dyn(traits) => {
+                for name in traits {
+                    if !self.traits.contains_key(name) && !is_builtin_trait(name) {
+                        self.push("E1048", format!("Unknown trait '{name}' in 'dyn'."));
+                    }
+                }
+            }
+            Type::Mul(..) | Type::Div(..) | Type::Pow(..) => {}
+        }
+    }
+
     fn validate_declared_collection_type(&mut self, ty: &Type, generics: &[GenericParam]) {
         let substitutions: HashMap<String, Ty> = generics
             .iter()
@@ -5460,7 +5590,7 @@ pub(crate) fn expr_always_returns(expr: &Expr) -> bool {
 
 fn collection_method_requires_mut(receiver_ty: &Ty, method: &str) -> bool {
     match receiver_ty {
-        Ty::List(_) => matches!(method, "push" | "remove_at"),
+        Ty::List(_) => matches!(method, "push" | "remove_at" | "set"),
         Ty::Map(_, _) => matches!(method, "set" | "remove"),
         Ty::Set(_) => matches!(method, "add" | "remove"),
         _ => false,
@@ -5603,6 +5733,7 @@ fn collection_method_expected_args(
         (Ty::List(_), "length" | "count") => Some(Vec::new()),
         (Ty::List(element), "push") => Some(vec![(**element).clone()]),
         (Ty::List(_), "remove_at") => Some(vec![Ty::Int]),
+        (Ty::List(element), "set") => Some(vec![Ty::Int, (**element).clone()]),
         (Ty::List(element), "join") if **element == Ty::String => Some(vec![Ty::String]),
         (Ty::List(element), "map") => Some(vec![Ty::Fn(
             vec![(**element).clone()],
@@ -6134,7 +6265,7 @@ fn collection_method_return_type(receiver_ty: &Ty, method: &str, arg_types: &[Ty
         },
         (Ty::List(elem), "filter") => Ty::List(elem.clone()),
         (Ty::List(elem), "remove_at") => (**elem).clone(),
-        (Ty::List(_), "push") => Ty::Void,
+        (Ty::List(_), "push" | "set") => Ty::Void,
         (Ty::List(_), "join") => Ty::String,
         (Ty::List(_), "fold") => arg_types.first().cloned().unwrap_or(Ty::Unknown),
         (Ty::List(elem), "find") => Ty::Applied("Option".to_string(), vec![(**elem).clone()]),

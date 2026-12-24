@@ -3124,7 +3124,7 @@ fn is_known_local_mutation_call(callee: &Expr, report: &EffectReport) -> bool {
     };
     match owner.as_str() {
         "@Array" => method == "set",
-        "@List" => matches!(method.as_str(), "push" | "remove_at"),
+        "@List" => matches!(method.as_str(), "push" | "remove_at" | "set"),
         "@Map" => matches!(method.as_str(), "set" | "remove"),
         "@Set" => matches!(method.as_str(), "add" | "remove"),
         _ => false,

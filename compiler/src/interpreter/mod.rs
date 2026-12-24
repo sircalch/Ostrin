@@ -2515,7 +2515,7 @@ impl Interpreter {
             Expr::Unary(op, e) => {
                 let v = self.eval_expr(e, env)?;
                 match (op, &v) {
-                    (UnaryOp::Neg, Value::Int(n)) => Ok(Value::Int(-n)),
+                    (UnaryOp::Neg, Value::Int(n)) => int_result(n.checked_neg(), 0, "-", *n),
                     (UnaryOp::Neg, Value::Sized(n, kind)) if kind.is_signed() && kind.fits(-n) => {
                         Ok(Value::Sized(-n, *kind))
                     }
@@ -3442,6 +3442,19 @@ impl Interpreter {
                         state.borrow_mut().push(item);
                         return Ok(Value::Void);
                     }
+                    "set" => {
+                        let index = as_i64(&self.eval_arg(&args[0], env)?)?;
+                        let item = self.eval_arg(&args[1], env)?;
+                        let mut items = state.borrow_mut();
+                        let slot = usize::try_from(index)
+                            .ok()
+                            .and_then(|index| items.get_mut(index))
+                            .ok_or_else(|| {
+                                RuntimeError::Error(format!("index out of bounds: {index}"))
+                            })?;
+                        *slot = item;
+                        return Ok(Value::Void);
+                    }
                     "remove_at" => {
                         let index = as_i64(&self.eval_arg(&args[0], env)?)?;
                         let index = usize::try_from(index).map_err(|_| {
@@ -4135,6 +4148,16 @@ fn err_value(v: Value) -> Value {
     )
 }
 
+/// `Int` arithmetic is checked: a result that does not fit in 64 bits stops the
+/// program instead of wrapping (design note 19).
+fn int_result(value: Option<i64>, a: i64, op: &str, b: i64) -> Result<Value, RuntimeError> {
+    value.map(Value::Int).ok_or_else(|| {
+        RuntimeError::Error(format!(
+            "integer overflow: {a} {op} {b} does not fit in Int"
+        ))
+    })
+}
+
 fn sum_values(items: &[Value]) -> EvalResult {
     let mut acc: Option<Value> = None;
     for item in items {
@@ -4368,7 +4391,13 @@ fn eval_binary_builtin(op: BinOp, lv: Value, rv: Value) -> EvalResult {
                 "cannot combine a Quantity with a plain scalar without an explicit unit ('as <unit>')".to_string(),
             )),
             (Value::String(a), Value::String(b)) if op == Add => Ok(Value::String(format!("{a}{b}"))),
-            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(if op == Add { a + b } else { a - b })),
+            (Value::Int(a), Value::Int(b)) => {
+                if op == Add {
+                    int_result(a.checked_add(*b), *a, "+", *b)
+                } else {
+                    int_result(a.checked_sub(*b), *a, "-", *b)
+                }
+            }
             _ => {
                 let a = as_f64(&lv)?;
                 let b = as_f64(&rv)?;
@@ -4409,11 +4438,11 @@ fn eval_binary_builtin(op: BinOp, lv: Value, rv: Value) -> EvalResult {
             // `Float` here, contradicting the static type.
             (Value::Int(a), Value::Int(b)) => {
                 if op == Mul {
-                    Ok(Value::Int(a * b))
+                    int_result(a.checked_mul(*b), *a, "*", *b)
                 } else if *b == 0 {
                     Err(RuntimeError::Error("division by zero".to_string()))
                 } else {
-                    Ok(Value::Int(a.wrapping_div(*b)))
+                    int_result(a.checked_div(*b), *a, "/", *b)
                 }
             }
             _ => {

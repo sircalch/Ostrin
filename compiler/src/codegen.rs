@@ -1429,8 +1429,31 @@ static int64_t ostrin_abs_i64(int64_t x) {\n\
     return x < 0 ? -x : x;\n\
 }\n\
 \n\
+static int64_t ostrin_iadd(int64_t a, int64_t b) {\n\
+    int64_t r;\n\
+    if (__builtin_add_overflow(a, b, &r)) { fprintf(stderr, \"runtime error: integer overflow\\n\"); exit(1); }\n\
+    return r;\n\
+}\n\
+\n\
+static int64_t ostrin_isub(int64_t a, int64_t b) {\n\
+    int64_t r;\n\
+    if (__builtin_sub_overflow(a, b, &r)) { fprintf(stderr, \"runtime error: integer overflow\\n\"); exit(1); }\n\
+    return r;\n\
+}\n\
+\n\
+static int64_t ostrin_imul(int64_t a, int64_t b) {\n\
+    int64_t r;\n\
+    if (__builtin_mul_overflow(a, b, &r)) { fprintf(stderr, \"runtime error: integer overflow\\n\"); exit(1); }\n\
+    return r;\n\
+}\n\
+\n\
+static int64_t ostrin_ineg(int64_t a) {\n\
+    return ostrin_isub(0, a);\n\
+}\n\
+\n\
 static int64_t ostrin_idiv(int64_t a, int64_t b) {\n\
     if (b == 0) { fprintf(stderr, \"runtime error: division by zero\\n\"); exit(1); }\n\
+    if (b == -1) return ostrin_ineg(a);\n\
     return a / b;\n\
 }\n\
 \n\
@@ -5159,6 +5182,7 @@ impl<'a> Codegen<'a> {
                             ty,
                         ))
                     }
+                    UnaryOp::Neg if ty == CType::Int => Ok((format!("ostrin_ineg({code})"), ty)),
                     UnaryOp::Neg => Ok((format!("(-{code})"), ty)),
                     UnaryOp::Not => Ok((format!("(!{code})"), CType::Bool)),
                 }
@@ -7315,6 +7339,17 @@ impl<'a> Codegen<'a> {
         if op == BinOp::Div && lt == CType::Int && rt == CType::Int {
             return Ok((format!("ostrin_idiv({lc}, {rc})"), CType::Int));
         }
+        if lt == CType::Int && rt == CType::Int {
+            let helper = match op {
+                BinOp::Add => Some("ostrin_iadd"),
+                BinOp::Sub => Some("ostrin_isub"),
+                BinOp::Mul => Some("ostrin_imul"),
+                _ => None,
+            };
+            if let Some(helper) = helper {
+                return Ok((format!("{helper}({lc}, {rc})"), CType::Int));
+            }
+        }
         Ok((format!("({lc} {c_op} {rc})"), result_ty))
     }
 
@@ -8733,6 +8768,26 @@ impl<'a> Codegen<'a> {
                         }
                         Ok((format!("{struct_name}_push({obj_code}, {coerced})"), CType::Void))
                     }
+                    "set" => {
+                        if arg_codes.len() != 2 {
+                            return Err("'set' expects an index and a value".to_string());
+                        }
+                        let coerced = self.coerce(&arg_codes[1], &arg_types[1], &elem_ty)?;
+                        let index = &arg_codes[0];
+                        // Like `push`, `set` retains its value: a fresh one drops the caller's reference.
+                        let fresh = matches!(&args[1], Arg::Positional(e) if owned_call_argument(e, &elem_ty));
+                        if fresh {
+                            let t = self.next_temp();
+                            let release = release_owned_managed_value(&t, &elem_ty)
+                                .map(|release| format!("{release}; "))
+                                .unwrap_or_default();
+                            return Ok((
+                                format!("({{ {} {t} = {coerced}; {struct_name}_set({obj_code}, {index}, {t}); {release}}})", c_type_name(&elem_ty)),
+                                CType::Void,
+                            ));
+                        }
+                        Ok((format!("{struct_name}_set({obj_code}, {index}, {coerced})"), CType::Void))
+                    }
                     "remove_at" => {
                         if arg_codes.len() != 1 {
                             return Err("'remove_at' expects exactly one argument".to_string());
@@ -9626,7 +9681,7 @@ impl<'a> Codegen<'a> {
                 let list = format!("{struct_name}* {r} = {};", codes[0]);
                 match &**elem {
                     CType::Int => Ok(Some((
-                        format!("({{ {list} int64_t {a} = 0; for (int64_t {b} = 0; {b} < {r}->length; {b}++) {{ {a} += {r}->items[{b}]; }} {a}; }})"),
+                        format!("({{ {list} int64_t {a} = 0; for (int64_t {b} = 0; {b} < {r}->length; {b}++) {{ {a} = ostrin_iadd({a}, {r}->items[{b}]); }} {a}; }})"),
                         CType::Int,
                     ))),
                     CType::Float => Ok(Some((
@@ -10959,6 +11014,20 @@ fn generate_impl(
                 format!("static {elem_c} {struct_name}_get({struct_name}* list, int64_t index)");
             let get_body = format!("{bounds_check}    return list->items[index];\n");
 
+            let set_sig = format!(
+                "static void {struct_name}_set({struct_name}* list, int64_t index, {elem_c} value)"
+            );
+            // Retain before releasing: the new value may be the old one.
+            let retain_set_item = retain_list_item("value", &elem_ty)
+                .map(|body| format!("    {body};\n"))
+                .unwrap_or_default();
+            let release_set_item = release_list_item("list->items[index]", &elem_ty)
+                .map(|body| format!("    {body};\n"))
+                .unwrap_or_default();
+            let set_body = format!(
+                "{bounds_check}{retain_set_item}{release_set_item}    list->items[index] = value;\n"
+            );
+
             let remove_sig = format!(
                 "static {elem_c} {struct_name}_remove_at({struct_name}* list, int64_t index)"
             );
@@ -10977,6 +11046,7 @@ fn generate_impl(
                 (length_sig, length_body),
                 (get_sig, get_body),
                 (remove_sig, remove_body),
+                (set_sig, set_body),
             ] {
                 list_helper_prototypes.push(format!("{signature};"));
                 bodies.push((signature, body));
@@ -11040,9 +11110,9 @@ fn generate_impl(
                 let show_elem = codegen.show_expr("a->data[off]", elem)?;
                 let (add, sub, mul, div, lt_macro) = match **elem {
                     CType::Int => (
-                        "((a) + (b))",
-                        "((a) - (b))",
-                        "((a) * (b))",
+                        "ostrin_iadd((a), (b))",
+                        "ostrin_isub((a), (b))",
+                        "ostrin_imul((a), (b))",
                         "ostrin_idiv((a), (b))",
                         "((a) < (b))",
                     ),

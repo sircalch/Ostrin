@@ -255,7 +255,10 @@ pub fn negate(value: &Value) -> Res<Value> {
         .data
         .iter()
         .map(|x| match x {
-            Value::Int(n) => Ok(Value::Int(-n)),
+            Value::Int(n) => n
+                .checked_neg()
+                .map(Value::Int)
+                .map_or_else(|| fail("integer overflow"), Ok),
             Value::Float(f) => Ok(Value::Float(-f)),
             Value::F32(f) => Ok(Value::F32(-f)),
             Value::Sized(n, k) if k.is_signed() && k.fits(-n) => Ok(Value::Sized(-n, *k)),

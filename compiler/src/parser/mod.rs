@@ -787,7 +787,16 @@ impl Parser {
                 other => other,
             };
             let value = self.parse_expr()?;
-            return Ok(self.located(Stmt::FieldAssign { target, value }, span));
+            // `xs[i] = v` is `xs.set(i, v)`, so lists, arrays and maps share the
+            // checks and the lowering of that method.
+            let stmt = match target {
+                Expr::Index(object, index) => Stmt::Expr(Expr::Call(
+                    Box::new(Expr::FieldAccess(object, "set".to_string())),
+                    vec![Arg::Positional(*index), Arg::Positional(value)],
+                )),
+                target => Stmt::FieldAssign { target, value },
+            };
+            return Ok(self.located(stmt, span));
         }
         Ok(self.located(Stmt::Expr(expr), span))
     }

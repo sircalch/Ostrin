@@ -1296,7 +1296,8 @@ fn integer_conversion_code(source: &str, source_ty: &Ty, target: &Ty) -> Bail<St
 
 fn unary_code(op: UnaryOp, operand: &str, ty: &Ty) -> Bail<String> {
     match (op, ty) {
-        (UnaryOp::Neg, Ty::Int | Ty::Float | Ty::Float32) => Ok(format!("(-{operand})")),
+        (UnaryOp::Neg, Ty::Int) => Ok(format!("ostrin_ineg({operand})")),
+        (UnaryOp::Neg, Ty::Float | Ty::Float32) => Ok(format!("(-{operand})")),
         (UnaryOp::Neg, Ty::Quantity(_)) => {
             Ok(format!("ostrin_qty_scale_mul({operand}, -1.0)"))
         }
@@ -1558,6 +1559,17 @@ fn binary_code(
         } else {
             format!("fmod({left}, {right})")
         });
+    }
+    if *left_ty == Ty::Int && *right_ty == Ty::Int {
+        let helper = match op {
+            BinOp::Add => Some("ostrin_iadd"),
+            BinOp::Sub => Some("ostrin_isub"),
+            BinOp::Mul => Some("ostrin_imul"),
+            _ => None,
+        };
+        if let Some(helper) = helper {
+            return Ok(format!("{helper}({left}, {right})"));
+        }
     }
     let symbol = match op {
         BinOp::Add => "+",
@@ -3154,6 +3166,18 @@ fn emit_instruction(
                                     value_code(values, args[0])?
                                 )
                             }
+                            "set"
+                                if args.len() == 2
+                                    && *ty == Ty::Void
+                                    && value_ty(values, args[0])? == Ty::Int
+                                    && value_ty(values, args[1])? == *element =>
+                            {
+                                format!(
+                                    "{list_name}_set({receiver}, {}, {})",
+                                    value_code(values, args[0])?,
+                                    value_code(values, args[1])?
+                                )
+                            }
                             "remove_at"
                                 if args.len() == 1
                                     && *ty == *element
@@ -3980,7 +4004,7 @@ fn emit_instruction(
                 let list = format!("{list_name}* __ostrin_sum_list = {}", codes[0]);
                 match *element {
                     Ty::Int => format!(
-                        "({{ {list}; int64_t __ostrin_sum_value = 0; for (int64_t __ostrin_sum_i = 0; __ostrin_sum_i < __ostrin_sum_list->length; __ostrin_sum_i++) __ostrin_sum_value += __ostrin_sum_list->items[__ostrin_sum_i]; __ostrin_sum_value; }})"
+                        "({{ {list}; int64_t __ostrin_sum_value = 0; for (int64_t __ostrin_sum_i = 0; __ostrin_sum_i < __ostrin_sum_list->length; __ostrin_sum_i++) __ostrin_sum_value = ostrin_iadd(__ostrin_sum_value, __ostrin_sum_list->items[__ostrin_sum_i]); __ostrin_sum_value; }})"
                     ),
                     Ty::Float => format!(
                         "({{ {list}; double __ostrin_sum_value = 0.0; for (int64_t __ostrin_sum_i = 0; __ostrin_sum_i < __ostrin_sum_list->length; __ostrin_sum_i++) __ostrin_sum_value += __ostrin_sum_list->items[__ostrin_sum_i]; __ostrin_sum_value; }})"
