@@ -2271,17 +2271,23 @@ fn native_backend_emits_centralized_memory_cleanup() {
 
 #[test]
 fn native_backend_rejects_constructs_it_does_not_support_yet() {
-    // `advanced.ostrin` is a syntax showcase that names a type (`Trajectory`)
-    // the backend has no representation for: it must fail with a clear
-    // message rather than silently emit something wrong.
-    let out = run(&["--emit-c", &example_path("advanced.ostrin")]);
+    // `advanced.ostrin` is a syntax showcase with constructs the backend does
+    // not cover (a method call on the error of a `catch`). Given a `main`, it
+    // must fail with a clear message rather than silently emit something wrong.
+    let mut source = std::fs::read_to_string(example_path("advanced.ostrin")).unwrap();
+    source.push_str("\nfn main() -> Void {\n    print(1)\n}\n");
+    let path =
+        std::env::temp_dir().join(format!("ostrin_unsupported_{}.ostrin", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let out = run(&["--emit-c", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
     assert!(
         !out.status.success(),
         "the native backend should refuse a program it can't fully compile"
     );
     let error = stderr(&out);
     assert!(
-        error.contains("supported by the native backend"),
+        error.contains("native backend support"),
         "unexpected error: {error}"
     );
 }
@@ -23490,4 +23496,111 @@ fn std_data_reader_checks_hold_in_both_backends() {
     assert!(!output.contains("FAIL"), "{output}");
     assert!(output.ends_with("all data checks passed\n"), "{output}");
     assert_eq!(output.matches("ok: ").count(), 22, "{output}");
+}
+
+/// Runs `source` in the interpreter and, compiled, natively with leak checking.
+fn run_both(name: &str, source: &str) -> (std::process::Output, std::process::Output) {
+    let dir = std::env::temp_dir().join(format!("ostrin_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ostrin");
+    let binary = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+    std::fs::write(&file, source).unwrap();
+    let interpreted = run(&["--run", file.to_str().unwrap()]);
+    let compiled = run(&[
+        "--compile",
+        "--leak-check",
+        file.to_str().unwrap(),
+        "--out",
+        binary.to_str().unwrap(),
+    ]);
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+    let native = std::process::Command::new(&binary).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (interpreted, native)
+}
+
+#[test]
+fn int_overflow_stops_the_program_on_both_backends() {
+    let cases = [
+        "print(big + 1)",
+        "print(-big - 2)",
+        "print(big * 2)",
+        "print((-big - 1) / -1)",
+        "print(-(-big - 1))",
+        "print([big, 1].fold(0, fn(a, x) { a + x }))",
+        "print(sum([big, 1]))",
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        let source =
+            format!("fn main() -> Void {{\n    big = 9223372036854775807\n    {case}\n}}\n");
+        let (interpreted, native) = run_both(&format!("overflow{index}"), &source);
+        for out in [interpreted, native] {
+            assert!(!out.status.success(), "{case} did not stop");
+            assert!(
+                stderr(&out).contains("integer overflow"),
+                "{case}: {}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_type_names_are_rejected() {
+    let sources = [
+        "record R {\n    p: Missing\n}\nfn main() -> Void {\n    print(1)\n}\n",
+        "enum E {\n    A(List<Missing>)\n}\nfn main() -> Void {\n    print(1)\n}\n",
+        "fn f(x: Missing) -> Int {\n    1\n}\nfn main() -> Void {\n    print(1)\n}\n",
+        "fn main() -> Void {\n    xs: List<Missing> = []\n    print(xs)\n}\n",
+    ];
+    for (index, source) in sources.iter().enumerate() {
+        let path = std::env::temp_dir().join(format!(
+            "ostrin_unknown_type_{index}_{}.ostrin",
+            std::process::id()
+        ));
+        std::fs::write(&path, source).unwrap();
+        let out = run(&["--check", path.to_str().unwrap()]);
+        let _ = std::fs::remove_file(&path);
+        assert!(!out.status.success(), "accepted: {source}");
+        assert!(stderr(&out).contains("E1048"), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn elements_can_be_assigned_by_index_on_both_backends() {
+    let source = r#"
+record Holder {
+    mut items: List<String>
+}
+fn main() -> Void {
+    mut xs = [1, 2, 3]
+    xs[0] = 9
+    print(xs)
+    mut words = ["a", "b"]
+    words[1] = words[0] + "c"
+    words[0] = words[0]
+    print(words)
+    mut grid = [[0, 0], [0, 0]]
+    grid[1][0] = 5
+    print(grid)
+    mut holder = Holder { items: ["z"] }
+    holder.items[0] = "w" + "!"
+    print(holder.items)
+    mut m = ["k": 1]
+    m["k"] = 2
+    print(m)
+    mut a = zeros([3])
+    a[1] = 2.5
+    print(a)
+}
+"#;
+    let expected = "[9, 2, 3]\n[a, ac]\n[[0, 0], [5, 0]]\n[w!]\n[k: 2]\n[0, 2.5, 0]\n";
+    let (interpreted, native) = run_both("index_assign", source);
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
 }

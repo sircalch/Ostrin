@@ -228,6 +228,13 @@ fn core_members() -> Vec<MemberSymbol> {
         ("List", "push", "push(value: T) -> Void", "Void", &["T"]),
         (
             "List",
+            "set",
+            "set(index: Int, value: T) -> Void",
+            "Void",
+            &["T"],
+        ),
+        (
+            "List",
             "remove_at",
             "remove_at(index: Int) -> T",
             "T",

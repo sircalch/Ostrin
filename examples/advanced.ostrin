@@ -24,3 +24,7 @@ fn simulate(temperature: Quantity<Temperature>, pressure: Quantity<Pressure>, st
 
     Ok(result)
 }
+
+record Trajectory {
+    steps: Int
+}

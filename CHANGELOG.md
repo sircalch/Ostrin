@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Correctness
+
+- `Int` arithmetic is checked on every backend: a result that does not fit in 64 bits stops the
+  program with `integer overflow` instead of wrapping (design note 19).
+- A type or trait name that does not exist is rejected with `OSTRIN-E1048`. Unknown names in
+  record fields used to accept any value.
+- `xs[i] = v` works on lists, arrays and maps; it is `xs.set(i, v)`, and `List.set` is new. It
+  needs a `mut` binding.
+
 ## 0.3.0 (2026-12-06)
 
 This section collects everything merged since v0.2.0 (pull requests #186 to #299).
@@ -194,7 +205,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 474-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 477-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

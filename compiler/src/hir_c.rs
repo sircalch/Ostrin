@@ -1592,7 +1592,8 @@ impl Emitter<'_> {
                 }
                 let code = self.expr(inner)?;
                 match op {
-                    UnaryOp::Neg if matches!(inner.ty, Ty::Int | Ty::Float | Ty::Float32) => {
+                    UnaryOp::Neg if inner.ty == Ty::Int => Ok(format!("ostrin_ineg({code})")),
+                    UnaryOp::Neg if matches!(inner.ty, Ty::Float | Ty::Float32) => {
                         Ok(format!("(-{code})"))
                     }
                     UnaryOp::Neg if matches!(inner.ty, Ty::Sized(kind) if kind.is_signed()) => {
@@ -1661,6 +1662,17 @@ impl Emitter<'_> {
                     } else {
                         format!("fmod({lc}, {rc})")
                     });
+                }
+                if l.ty == Ty::Int && r.ty == Ty::Int {
+                    let helper = match op {
+                        BinOp::Add => Some("ostrin_iadd"),
+                        BinOp::Sub => Some("ostrin_isub"),
+                        BinOp::Mul => Some("ostrin_imul"),
+                        _ => None,
+                    };
+                    if let Some(helper) = helper {
+                        return Ok(format!("{helper}({lc}, {rc})"));
+                    }
                 }
                 let c_op = match op {
                     BinOp::Add => "+",
@@ -2356,6 +2368,24 @@ impl Emitter<'_> {
                     ))
                 } else {
                     Ok(format!("{name}_push({recv_code}, {value})"))
+                }
+            }
+            "set" if args.len() == 2 && e.ty == Ty::Void => {
+                if args[0].value.ty != Ty::Int
+                    || !c_compatible(&self.c_type(&args[1].value.ty)?, &elem_c)
+                {
+                    return Err(());
+                }
+                let index = self.expr(&args[0].value)?;
+                let value = self.expr(&args[1].value)?;
+                if self.managed(elem) && !Self::borrowed_expr(&args[1].value) {
+                    let temp = self.next_temp();
+                    let release = self.release_managed_value(&temp, elem).ok_or(())?;
+                    Ok(format!(
+                        "({{ {elem_c} {temp} = {value}; {name}_set({recv_code}, {index}, {temp}); {release}; }})"
+                    ))
+                } else {
+                    Ok(format!("{name}_set({recv_code}, {index}, {value})"))
                 }
             }
             "remove_at" if args.len() == 1 && e.ty == **elem => {
