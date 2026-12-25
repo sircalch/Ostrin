@@ -23604,3 +23604,34 @@ fn main() -> Void {
         stderr(&native)
     );
 }
+
+#[test]
+fn large_maps_and_sets_stay_correct_as_they_grow() {
+    // Inserting used to rebuild the whole index, so these sizes took minutes.
+    let source = r#"fn main() -> Void {
+    mut scores = Map<String, Int>()
+    mut seen = Set<Int>()
+    for i in 0 until 20000 {
+        scores.set("key " + i.to_string(), i)
+        seen.add(i)
+        seen.add(i)
+    }
+    for i in 0 until 20000 {
+        scores.set("key " + i.to_string(), i * 2)
+    }
+    scores.remove("key 7")
+    seen.remove(7)
+    print(scores.count())
+    print(seen.count())
+    print(scores.get("key 19999"))
+    print(scores.contains_key("key 7"))
+    print(scores.contains_key("missing"))
+    print(seen.contains(8))
+}
+"#;
+    let (interpreted, native) = run_both("large_maps", source);
+    let expected = "19999\n19999\nSome(39998)\nfalse\nfalse\ntrue";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+}
