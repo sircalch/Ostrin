@@ -20,6 +20,10 @@ jobs:
   dependencies:
     name: Rust dependency advisories
     runs-on: ubuntu-latest
+    # audit-check publishes its warnings as a check run on pushes and schedules.
+    permissions:
+      contents: read
+      checks: write
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
