@@ -7589,41 +7589,10 @@ impl<'a> Codegen<'a> {
             return self.gen_generic_variant(name, type_args, args, hint);
         }
         if let Some(variant) = self.variants.get(name).cloned() {
-            let mut arg_codes = self.gen_variant_args(&variant, args)?;
-            let mut owned_temporaries = Vec::new();
-            for (index, arg) in args.iter().enumerate() {
-                let Some((_, field_ty)) = variant.fields.get(index) else {
-                    continue;
-                };
-                let expr = match arg {
-                    Arg::Positional(expr) | Arg::Named(_, expr) => expr,
-                };
-                if owned_call_argument(expr, field_ty) {
-                    let temp = self.next_temp();
-                    owned_temporaries.push((
-                        temp.clone(),
-                        field_ty.clone(),
-                        arg_codes[index].clone(),
-                    ));
-                    arg_codes[index] = temp;
-                }
-            }
-            let (constructed, ty) = self.gen_variant_construct(&variant, &arg_codes)?;
-            if owned_temporaries.is_empty() {
-                return Ok((constructed, ty));
-            }
-            let result = self.next_temp();
-            let mut body = String::new();
-            for (temp, field_ty, code) in &owned_temporaries {
-                body.push_str(&format!("{} {temp} = {code}; ", c_type_name(field_ty)));
-            }
-            body.push_str(&format!("{} {result} = {constructed}; ", c_type_name(&ty)));
-            for (temp, field_ty, _) in &owned_temporaries {
-                if let Some(release) = release_managed_value(temp, field_ty) {
-                    body.push_str(&format!("{release}; "));
-                }
-            }
-            return Ok((format!("({{ {body} {result}; }})"), ty));
+            // The variant takes over a temporary argument's reference; releasing it here
+            // left the variant pointing at freed memory.
+            let arg_codes = self.gen_variant_args(&variant, args)?;
+            return self.gen_variant_construct(&variant, &arg_codes);
         }
         if (name == "Map" || name == "Set") && args.is_empty() {
             if let Some(types) = type_args {
@@ -8213,7 +8182,21 @@ impl<'a> Codegen<'a> {
                 | CType::Option(_)
                 | CType::Result(..)
                 | CType::Record(_)
-                | CType::Enum(_) => self.show_expr(&obj_code, &obj_ty).ok(),
+                | CType::Enum(_) => {
+                    // The text is a new string: a temporary receiver is done once it is built.
+                    let release = owned_call_argument(obj, &obj_ty)
+                        .then(|| release_owned_managed_value("__shown", &obj_ty))
+                        .flatten();
+                    match release {
+                        Some(release) => self.show_expr("__shown", &obj_ty).ok().map(|shown| {
+                            format!(
+                                "({{ {} __shown = {obj_code}; const char* __text = {shown}; {release}; __text; }})",
+                                c_type_name(&obj_ty)
+                            )
+                        }),
+                        None => self.show_expr(&obj_code, &obj_ty).ok(),
+                    }
+                }
                 _ => None,
             };
             if let Some(text) = text {

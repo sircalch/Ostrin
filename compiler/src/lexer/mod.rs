@@ -124,30 +124,42 @@ impl<'a> Lexer<'a> {
                 break;
             };
 
-            let kind = if c.is_ascii_digit() {
-                self.lex_number()?
-            } else if c == '"' {
-                self.lex_string()?
-            } else if c == '\'' {
-                self.lex_char()?
-            } else if is_ident_start(c) {
-                self.lex_ident_or_keyword()
-            } else {
-                self.lex_operator_or_punct()?
-            };
-
-            let lexeme: String = self.chars[self.token_start(line, col)..self.pos]
-                .iter()
-                .collect();
-            tokens.push(Token {
-                kind,
-                lexeme,
-                line,
-                col,
-                newline_before,
-            });
+            self.lex_token(c, newline_before, &mut tokens)?;
         }
         Ok(tokens)
+    }
+
+    /// Lexes what starts at `c`: one token, or the several an interpolated string expands to.
+    fn lex_token(
+        &mut self,
+        c: char,
+        newline_before: bool,
+        tokens: &mut Vec<Token>,
+    ) -> Result<(), LexError> {
+        let (line, col) = (self.line, self.col);
+        let kind = if c.is_ascii_digit() {
+            self.lex_number()?
+        } else if c == '"' {
+            return self.lex_string(newline_before, tokens);
+        } else if c == '\'' {
+            self.lex_char()?
+        } else if is_ident_start(c) {
+            self.lex_ident_or_keyword()
+        } else {
+            self.lex_operator_or_punct()?
+        };
+
+        let lexeme: String = self.chars[self.token_start(line, col)..self.pos]
+            .iter()
+            .collect();
+        tokens.push(Token {
+            kind,
+            lexeme,
+            line,
+            col,
+            newline_before,
+        });
+        Ok(())
     }
 
     fn token_start(&self, _line: usize, _col: usize) -> usize {
@@ -339,11 +351,20 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_string(&mut self) -> Result<TokenKind, LexError> {
+    /// A string without `${` is one token. `"a ${x} b"` becomes the tokens of
+    /// `("a " + (x).to_string() + " b")`, so later stages need no special case.
+    fn lex_string(
+        &mut self,
+        newline_before: bool,
+        tokens: &mut Vec<Token>,
+    ) -> Result<(), LexError> {
         let start = self.pos;
-        self.last_token_start = start;
+        let (line, col) = (self.line, self.col);
+        let first = tokens.len();
         self.advance();
         let mut value = String::new();
+        let mut interpolated = false;
+        let mut piece_at = (start, line, col);
         loop {
             match self.peek() {
                 None => return Err(self.error("unterminated string literal")),
@@ -355,13 +376,100 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     value.push(self.lex_escape()?);
                 }
+                Some('$') if self.peek_at(1) == Some('{') => {
+                    let (at_line, at_col) = (self.line, self.col);
+                    let synthetic = |kind, lexeme: &str| Token {
+                        kind,
+                        lexeme: lexeme.to_string(),
+                        line: at_line,
+                        col: at_col,
+                        newline_before: false,
+                    };
+                    if !interpolated {
+                        interpolated = true;
+                        tokens.push(Token {
+                            newline_before,
+                            line,
+                            col,
+                            ..synthetic(TokenKind::LParen, "(")
+                        });
+                    }
+                    let text = self.chars[piece_at.0..self.pos].iter().collect();
+                    tokens.push(Token {
+                        kind: TokenKind::StringLiteral(std::mem::take(&mut value)),
+                        lexeme: text,
+                        line: piece_at.1,
+                        col: piece_at.2,
+                        newline_before: false,
+                    });
+                    tokens.push(synthetic(TokenKind::Plus, "+"));
+                    tokens.push(synthetic(TokenKind::LParen, "("));
+                    self.advance();
+                    self.advance();
+                    self.lex_interpolation(tokens)?;
+                    for (kind, lexeme) in [
+                        (TokenKind::RParen, ")"),
+                        (TokenKind::Dot, "."),
+                        (TokenKind::Ident("to_string".to_string()), "to_string"),
+                        (TokenKind::LParen, "("),
+                        (TokenKind::RParen, ")"),
+                        (TokenKind::Plus, "+"),
+                    ] {
+                        tokens.push(synthetic(kind, lexeme));
+                    }
+                    piece_at = (self.pos, self.line, self.col);
+                }
                 Some(c) => {
                     value.push(c);
                     self.advance();
                 }
             }
         }
-        Ok(TokenKind::StringLiteral(value))
+        self.last_token_start = start;
+        tokens.push(Token {
+            kind: TokenKind::StringLiteral(value),
+            lexeme: self.chars[piece_at.0..self.pos].iter().collect(),
+            line: piece_at.1,
+            col: piece_at.2,
+            newline_before: newline_before && tokens.len() == first,
+        });
+        if interpolated {
+            tokens.push(Token {
+                kind: TokenKind::RParen,
+                lexeme: ")".to_string(),
+                line: self.line,
+                col: self.col,
+                newline_before: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// The tokens of one `${...}`, up to and including its closing brace.
+    fn lex_interpolation(&mut self, tokens: &mut Vec<Token>) -> Result<(), LexError> {
+        let mut depth = 0usize;
+        let before = tokens.len();
+        loop {
+            let newline_before = self.skip_whitespace_and_comments();
+            match self.peek() {
+                None => return Err(self.error("unterminated '${' in string literal")),
+                Some('}') if depth == 0 => {
+                    if tokens.len() == before {
+                        return Err(self.error("empty '${}' in string literal"));
+                    }
+                    self.advance();
+                    return Ok(());
+                }
+                Some(c) => {
+                    if c == '{' {
+                        depth += 1;
+                    } else if c == '}' {
+                        depth -= 1;
+                    }
+                    self.lex_token(c, newline_before, tokens)?;
+                }
+            }
+        }
     }
 
     fn lex_char(&mut self) -> Result<TokenKind, LexError> {
@@ -393,6 +501,7 @@ impl<'a> Lexer<'a> {
             Some('r') => Ok('\r'),
             Some('\\') => Ok('\\'),
             Some('"') => Ok('"'),
+            Some('$') => Ok('$'),
             Some('\'') => Ok('\''),
             Some('u') => {
                 if self.peek() != Some('{') {

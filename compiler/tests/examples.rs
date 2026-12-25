@@ -23679,3 +23679,50 @@ fn integer_arrays_compile_without_any_float_array() {
     assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
     assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
 }
+
+#[test]
+fn strings_interpolate_expressions_on_both_backends() {
+    let source = r#"fn main() -> Void {
+    name = "Ana"
+    n = 3
+    xs = [1, 2]
+    print("hola ${name}, ${n} y ${n * 2 + 1}")
+    print("${xs} ${xs.map(fn(v) { v * 10 })} ${true}")
+    print("${"anidado ${n}"}!")
+    print("literal \${n} {n} $n $")
+    print("${if n > 2 { "si" } else { "no" }}".length())
+}
+"#;
+    let (interpreted, native) = run_both("interpolation", source);
+    let expected = "hola Ana, 3 y 7\n[1, 2] [10, 20] true\nanidado 3!\nliteral ${n} {n} $n $\n2";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+}
+
+#[test]
+fn native_variants_keep_the_temporary_values_they_are_built_from() {
+    // The payload used to be released right after construction.
+    let source = r#"enum E { W(xs: List<Int>) N }
+fn main() -> Void {
+    x = W([1])
+    print("${x} ${x}")
+    print(W([2]).to_string())
+    for i in 0 until 100 {
+        y = W([i])
+        s = "${y} ${W([i])}"
+    }
+    print(x)
+}
+"#;
+    let (interpreted, native) = run_both("variant_temporaries", source);
+    let expected = "W(xs: [1]) W(xs: [1])\nW(xs: [2])\nW(xs: [1])";
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
