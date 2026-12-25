@@ -62,11 +62,19 @@ impl MapState {
         self.refresh_before_lookup = self.entries.iter().any(|(key, _)| value_may_mutate(key));
     }
 
-    fn candidates_with_hash(&self, hash: Option<u64>) -> Vec<usize> {
-        match hash.and_then(|hash| self.index.get(&hash)) {
-            Some(indexes) => indexes.clone(),
-            None => (0..self.entries.len()).collect(),
+    /// Positions that may hold the looked-up key. `exact` says that a missing
+    /// bucket proves the key is absent (see `hash_is_exact`).
+    fn candidates_with_hash(&self, hash: Option<u64>, exact: bool) -> Vec<usize> {
+        candidate_positions(&self.index, self.entries.len(), hash, exact)
+    }
+
+    /// Appends a new key and indexes only it, so inserting stays O(1).
+    fn append(&mut self, key: Value, value: Value, hash: Option<u64>) {
+        if let Some(hash) = hash {
+            self.index.entry(hash).or_default().push(self.entries.len());
         }
+        self.refresh_before_lookup |= value_may_mutate(&key);
+        self.entries.push((key, value));
     }
 }
 
@@ -128,11 +136,16 @@ impl SetState {
         self.refresh_before_lookup = self.entries.iter().any(value_may_mutate);
     }
 
-    fn candidates_with_hash(&self, hash: Option<u64>) -> Vec<usize> {
-        match hash.and_then(|hash| self.index.get(&hash)) {
-            Some(indexes) => indexes.clone(),
-            None => (0..self.entries.len()).collect(),
+    fn candidates_with_hash(&self, hash: Option<u64>, exact: bool) -> Vec<usize> {
+        candidate_positions(&self.index, self.entries.len(), hash, exact)
+    }
+
+    fn append(&mut self, value: Value, hash: Option<u64>) {
+        if let Some(hash) = hash {
+            self.index.entry(hash).or_default().push(self.entries.len());
         }
+        self.refresh_before_lookup |= value_may_mutate(&value);
+        self.entries.push(value);
     }
 }
 
@@ -192,6 +205,29 @@ pub enum Value {
     Map(Rc<RefCell<MapState>>),
     Set(Rc<RefCell<SetState>>),
     Void,
+}
+
+fn candidate_positions(
+    index: &HashMap<u64, Vec<usize>>,
+    len: usize,
+    hash: Option<u64>,
+    exact: bool,
+) -> Vec<usize> {
+    match hash.map(|hash| index.get(&hash)) {
+        Some(Some(positions)) => positions.clone(),
+        Some(None) if exact => Vec::new(),
+        _ => (0..len).collect(),
+    }
+}
+
+/// Keys whose equality is the equality of their contents, so equal keys always
+/// share a hash. Others (floats, quantities in different units, records with
+/// their own `equals`) still fall back to comparing every entry.
+fn hash_is_exact(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::Sized(..) | Value::Bool(_) | Value::String(_)
+    )
 }
 
 fn map_key_hash(value: &Value) -> Option<u64> {
@@ -1344,7 +1380,9 @@ impl Interpreter {
         if state.borrow().refresh_before_lookup {
             self.reindex_map(state);
         }
-        let candidates = state.borrow().candidates_with_hash(self.index_hash(key));
+        let candidates = state
+            .borrow()
+            .candidates_with_hash(self.index_hash(key), hash_is_exact(key));
         for index in candidates {
             let existing = state.borrow().entries[index].0.clone();
             if truthy(&self.eval_binary(BinOp::Eq, existing, key.clone(), env)?) {
@@ -1363,7 +1401,9 @@ impl Interpreter {
         if state.borrow().refresh_before_lookup {
             self.reindex_set(state);
         }
-        let candidates = state.borrow().candidates_with_hash(self.index_hash(value));
+        let candidates = state
+            .borrow()
+            .candidates_with_hash(self.index_hash(value), hash_is_exact(value));
         for index in candidates {
             let existing = state.borrow().entries[index].clone();
             if truthy(&self.eval_binary(BinOp::Eq, existing, value.clone(), env)?) {
@@ -3554,11 +3594,21 @@ impl Interpreter {
                     "set" => {
                         let k = self.eval_arg(&args[0], env)?;
                         let v = self.eval_arg(&args[1], env)?;
-                        match self.map_find(state, &k, env)? {
-                            Some(i) => state.borrow_mut().entries[i] = (k, v),
-                            None => state.borrow_mut().entries.push((k, v)),
+                        let found = self.map_find(state, &k, env)?;
+                        let hash = self.index_hash(&k);
+                        match found {
+                            Some(i) => {
+                                // An equal key usually hashes the same, so the
+                                // index stays valid.
+                                let previous = state.borrow().entries[i].0.clone();
+                                let moved = self.index_hash(&previous) != hash;
+                                state.borrow_mut().entries[i] = (k, v);
+                                if moved {
+                                    self.reindex_map(state);
+                                }
+                            }
+                            None => state.borrow_mut().append(k, v, hash),
                         }
-                        self.reindex_map(state);
                         return Ok(Value::Void);
                     }
                     "remove" => {
@@ -3613,8 +3663,8 @@ impl Interpreter {
                     "add" => {
                         let x = self.eval_arg(&args[0], env)?;
                         if self.set_find(state, &x, env)?.is_none() {
-                            state.borrow_mut().entries.push(x);
-                            self.reindex_set(state);
+                            let hash = self.index_hash(&x);
+                            state.borrow_mut().append(x, hash);
                         }
                         return Ok(Value::Void);
                     }

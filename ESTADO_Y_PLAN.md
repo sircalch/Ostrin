@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-25: el intérprete inserta en `Map` y `Set` en tiempo constante con claves enteras, `Bool` y `String`. Cuentas: 368 ejemplos, 478 pruebas de integración.*
+
 *Actualización 2026-12-24: el desbordamiento de `Int` detiene el programa, los tipos inexistentes se rechazan (`OSTRIN-E1048`) y `xs[i] = v` funciona. Cuentas: 368 ejemplos, 477 pruebas de integración.*
 
 *Actualización 2026-11-20 (2): se añade la prueba `shadowing_nested_control_flow_agrees_in_every_backend_path` (sombras con control de flujo anidado en la ruta IR nativa). Cuentas: 368 ejemplos, 474 pruebas de integración.*
@@ -630,7 +632,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 477 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 478 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
