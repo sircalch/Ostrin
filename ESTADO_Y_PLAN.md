@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-25: el verificador rechaza métodos inexistentes en los tipos del lenguaje. Cuentas: 368 ejemplos, 480 pruebas de integración.*
+
 *Actualización 2026-12-25: el verificador rechaza nombres no definidos (`OSTRIN-E1049`). Cuentas: 368 ejemplos, 479 pruebas de integración.*
 
 *Actualización 2026-12-25: el intérprete inserta en `Map` y `Set` en tiempo constante con claves enteras, `Bool` y `String`. Cuentas: 368 ejemplos, 478 pruebas de integración.*
@@ -634,7 +636,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 479 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 480 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

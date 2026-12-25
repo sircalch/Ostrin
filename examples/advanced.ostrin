@@ -7,7 +7,7 @@ fn average<D: Dimension>(values: List<Quantity<D>>) -> Quantity<D> {
 }
 
 fn simulate(temperature: Quantity<Temperature>, pressure: Quantity<Pressure>, steps: Int = 100) -> Result<Trajectory, String> {
-    text = try read_file("config.toml") catch fn(e) { "IO error: " + e.message() }
+    text = try read_file("config.toml") catch fn(e) { "IO error: " + e }
     concentration = 5 mmol/L
 
     if concentration approximately 5 mmol/L tolerance 0.2 mmol/L {
