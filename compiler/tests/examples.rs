@@ -23659,3 +23659,23 @@ fn missing_methods_on_built_in_types_are_rejected() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn integer_arrays_compile_without_any_float_array() {
+    let source = r#"fn main() -> Void {
+    a = array([1, 2, 3, 4])
+    print(a + a)
+    print(a * 2)
+    print(a.sum())
+    print(a.mean())
+    print(a.dot(a))
+    print(a > 2)
+    print(arange(0, 3))
+}
+"#;
+    let (interpreted, native) = run_both("int_arrays", source);
+    let expected = "[2, 4, 6, 8]\n[2, 4, 6, 8]\n10\n2.5\n30\n[false, false, true, true]\n[0, 1, 2]";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+}
