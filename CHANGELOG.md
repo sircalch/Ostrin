@@ -9,6 +9,9 @@
 
 ### Performance
 
+- Interpreted function calls reuse the frames of finished calls, and blocks that define nothing no
+  longer create a scope: a recursive benchmark (`fib(33)`) takes a little over half the time.
+
 - The interpreter inserts into `Map` and `Set` in constant time for `Int`, fixed-width integer,
   `Bool` and `String` keys. Each insert used to rebuild the whole index, and each missing key
   compared every entry: 40,000 inserts took about five minutes and now take under a second.
@@ -226,7 +229,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 483-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 484-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

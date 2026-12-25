@@ -559,12 +559,31 @@ impl Frame {
     }
 }
 
+/// Finished call frames kept for reuse; deeper recursion than this allocates as before.
+const FRAME_POOL_LIMIT: usize = 256;
+
 #[derive(Clone)]
 pub struct Env(Rc<RefCell<Frame>>);
 
 impl Env {
     fn root() -> Self {
         Env(Rc::new(RefCell::new(Frame::new(None))))
+    }
+
+    /// Empties a finished call's frame for the next call, keeping its buffers. Returns false, and leaves it alone,
+    /// when something else (a closure) still refers to it.
+    fn reset_if_unshared(&self) -> bool {
+        if Rc::strong_count(&self.0) != 1 {
+            return false;
+        }
+        let mut frame = self.0.borrow_mut();
+        for slot in &mut frame.vars {
+            slot.1 = Value::Void;
+        }
+        frame.live = 0;
+        frame.index = None;
+        frame.parent = None;
+        true
     }
 
     fn child(&self) -> Self {
@@ -770,6 +789,8 @@ pub struct Interpreter {
     moved: HashMap<usize, Weak<RefCell<Vec<(String, Value)>>>>,
     moved_sweep_at: usize,
     call_stack: Vec<CallFrame>,
+    /// Frames of finished calls, reused so that a call does not allocate its scope again.
+    frame_pool: Vec<Env>,
     debugger: Option<Debugger>,
     terminated: bool,
     /// Cooperative tasks created by `spawn`. The interpreter owns the queue;
@@ -872,6 +893,7 @@ impl Interpreter {
             moved: HashMap::new(),
             moved_sweep_at: 256,
             call_stack: Vec::new(),
+            frame_pool: Vec::new(),
             debugger: None,
             literal_kinds: HashMap::new(),
             terminated: false,
@@ -1830,7 +1852,14 @@ impl Interpreter {
             other => other,
         };
         self.call_stack.pop();
+        if self.frame_pool.len() < FRAME_POOL_LIMIT && call_env.reset_if_unshared() {
+            self.frame_pool.push(call_env.clone());
+        }
         result
+    }
+
+    fn call_frame(&mut self) -> Env {
+        self.frame_pool.pop().unwrap_or_else(Env::root)
     }
 
     /// A named function runs in a fresh scope: its body never sees (nor, via
@@ -1842,7 +1871,7 @@ impl Interpreter {
         args: Vec<Value>,
         _caller_env: Env,
     ) -> EvalResult {
-        let call_env = Env::root();
+        let call_env = self.call_frame();
         for (param, arg) in f.params.iter().zip(args.into_iter()) {
             call_env.define(&param.name, arg);
         }
@@ -1873,7 +1902,7 @@ impl Interpreter {
             && args.len() == f.params.len()
             && args.iter().all(|arg| matches!(arg, Arg::Positional(_)))
         {
-            let call_env = Env::root();
+            let call_env = self.call_frame();
             for (param, arg) in f.params.iter().zip(args.iter()) {
                 let value = self.eval_arg(arg, &closure_env)?;
                 call_env.define(&param.name, value);
@@ -1928,7 +1957,7 @@ impl Interpreter {
             }
         }
 
-        let call_env = Env::root();
+        let call_env = self.call_frame();
         for (index, param) in f.params.iter().enumerate() {
             let value = match values[index].take() {
                 Some(value) => value,
@@ -1949,6 +1978,14 @@ impl Interpreter {
     }
 
     fn eval_block(&mut self, block: &Block, env: &Env) -> EvalResult {
+        // Only a binding or an assignment can add a name to the block's own scope; without one, no scope is needed.
+        if !block
+            .stmts
+            .iter()
+            .any(|s| matches!(s.stmt, Stmt::Binding { .. } | Stmt::Assign { .. }))
+        {
+            return self.eval_block_in(block, env);
+        }
         let inner = env.child();
         self.eval_block_in(block, &inner)
     }
