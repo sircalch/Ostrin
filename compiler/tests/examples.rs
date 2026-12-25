@@ -23726,3 +23726,37 @@ fn main() -> Void {
         stderr(&native)
     );
 }
+
+#[test]
+fn reused_call_frames_do_not_leak_values_between_calls() {
+    // A finished call's frame is reused by the next one, unless a closure still holds it.
+    let source = r#"fn adder(n: Int) -> fn(Int) -> Int {
+    fn(x) { x + n }
+}
+fn twice(n: Int) -> Int {
+    if n > 0 {
+        doubled = n * 2
+        return doubled
+    }
+    0
+}
+fn fib(n: Int) -> Int {
+    if n < 2 { return n }
+    fib(n - 1) + fib(n - 2)
+}
+fn main() -> Void {
+    one = adder(1)
+    ten = adder(10)
+    print(twice(4))
+    print(twice(0))
+    print(one(5))
+    print(ten(5))
+    print(fib(15))
+}
+"#;
+    let (interpreted, native) = run_both("frame_reuse", source);
+    let expected = "8\n0\n6\n15\n610";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+}

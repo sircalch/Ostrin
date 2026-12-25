@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-25: las llamadas del intérprete reutilizan sus marcos (`fib(33)`: 7,5 s → 4,0 s). Cuentas: 368 ejemplos, 484 pruebas de integración.*
+
 *Actualización 2026-12-25: las cadenas interpolan `${expr}` y las variantes nativas ya no liberan sus temporales. Cuentas: 368 ejemplos, 483 pruebas de integración.*
 
 *Actualización 2026-12-25: los arrays de enteros compilan en nativo sin necesidad de arrays de decimales. Cuentas: 368 ejemplos, 481 pruebas de integración.*
@@ -640,7 +642,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 483 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 484 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
