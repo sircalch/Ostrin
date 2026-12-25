@@ -3953,6 +3953,17 @@ impl Checker {
                         .to_string(),
                 );
             }
+            if is_unknown_builtin_method(&receiver_ty, method) {
+                self.push(
+                    "E1042",
+                    format!(
+                        "Type '{}' has no method '{}'.",
+                        receiver_ty.describe(),
+                        method
+                    ),
+                );
+                return Ty::Unknown;
+            }
             return collection_method_return_type(&receiver_ty, method, &arg_types);
         }
 
@@ -6293,6 +6304,35 @@ fn collection_method_return_type(receiver_ty: &Ty, method: &str, arg_types: &[Ty
         (Ty::Set(_), "contains") => Ty::Bool,
         (Ty::Set(_), "add" | "remove") => Ty::Void,
         _ => Ty::Unknown,
+    }
+}
+
+/// Whether `method` is certainly absent from a built-in type. It is only asked
+/// after user methods and trait implementations were ruled out.
+fn is_unknown_builtin_method(receiver_ty: &Ty, method: &str) -> bool {
+    match receiver_ty {
+        Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_) | Ty::Bool | Ty::Char | Ty::String => true,
+        Ty::List(_) => !matches!(
+            method,
+            "length"
+                | "count"
+                | "map"
+                | "filter"
+                | "remove_at"
+                | "push"
+                | "set"
+                | "join"
+                | "fold"
+                | "find"
+                | "any"
+                | "all"
+        ),
+        Ty::Map(_, _) => !matches!(
+            method,
+            "count" | "keys" | "values" | "get" | "remove" | "contains_key" | "set"
+        ),
+        Ty::Set(_) => !matches!(method, "count" | "contains" | "add" | "remove"),
+        _ => false,
     }
 }
 

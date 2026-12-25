@@ -2270,26 +2270,13 @@ fn native_backend_emits_centralized_memory_cleanup() {
 }
 
 #[test]
-fn native_backend_rejects_constructs_it_does_not_support_yet() {
-    // `advanced.ostrin` is a syntax showcase with constructs the backend does
-    // not cover (a method call on the error of a `catch`). Given a `main`, it
-    // must fail with a clear message rather than silently emit something wrong.
+fn advanced_compiles_natively_once_it_has_a_main() {
+    // `advanced.ostrin` is a syntax showcase without a `main`.
     let mut source = std::fs::read_to_string(example_path("advanced.ostrin")).unwrap();
     source.push_str("\nfn main() -> Void {\n    print(1)\n}\n");
-    let path =
-        std::env::temp_dir().join(format!("ostrin_unsupported_{}.ostrin", std::process::id()));
-    std::fs::write(&path, source).unwrap();
-    let out = run(&["--emit-c", path.to_str().unwrap()]);
-    let _ = std::fs::remove_file(&path);
-    assert!(
-        !out.status.success(),
-        "the native backend should refuse a program it can't fully compile"
-    );
-    let error = stderr(&out);
-    assert!(
-        error.contains("native backend support"),
-        "unexpected error: {error}"
-    );
+    let (interpreted, native) = run_both("advanced_main", &source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&native).trim(), "1");
 }
 
 #[test]
@@ -23653,6 +23640,22 @@ fn undefined_names_are_rejected() {
         assert!(!out.status.success(), "{all}");
         assert!(all.contains("OSTRIN-E1049"), "{all}");
         assert!(all.contains(&format!("Undefined name '{name}'")), "{all}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_methods_on_built_in_types_are_rejected() {
+    let dir = std::env::temp_dir().join(format!("ostrin_methods_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ostrin");
+    for receiver in ["1", "1.5", "true", "\"a\"", "[1]", "[\"a\": 1]", "{1}"] {
+        let source = format!("fn main() -> Void {{\n    x = {receiver}\n    x.nope()\n}}\n");
+        std::fs::write(&file, source).unwrap();
+        let out = run(&["--check", file.to_str().unwrap()]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{receiver}: {all}");
+        assert!(all.contains("OSTRIN-E1042"), "{receiver}: {all}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
