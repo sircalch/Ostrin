@@ -346,7 +346,13 @@ fn real_main() -> ExitCode {
             .values()
             .map(std::collections::BTreeSet::len)
             .sum();
-        let type_error_count = typed.errors.len();
+        // An undefined callee already shows up as an open effect in the report;
+        // `--require-closed-effects` still counts it as a type error.
+        let type_error_count = typed
+            .errors
+            .iter()
+            .filter(|e| require_closed_effects || e.code != "E1049")
+            .count();
         let effects_closed = type_error_count == 0
             && unresolved_call_count == 0
             && open_call_count == 0
@@ -656,7 +662,12 @@ fn real_main() -> ExitCode {
     }
 
     let typed_program = typeck::Checker::new().check_program_typed(&items);
-    let errors = typed_program.errors.clone();
+    let mut errors = typed_program.errors.clone();
+    // The inspection views describe calls to names the program does not define
+    // as unresolved (open) effects; running or compiling rejects them.
+    if hir_mode || ir_mode {
+        errors.retain(|e| e.code != "E1049");
+    }
     if !errors.is_empty() {
         for e in &errors {
             if json {

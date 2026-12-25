@@ -286,6 +286,7 @@ De mayor a menor precedencia (documento 08, §6, ya corregida tras la segunda re
 | E1042 | 02 / 03 | Argumento genérico incompatible o que incumple un trait bound |
 | E1043 | 01 | Acceso a un campo inexistente |
 | E1048 | 01 | Tipo o trait desconocido en una anotación |
+| E1049 | 01 | Nombre no definido |
 | E1050 | 12 | `impl` de un trait sin su supertrait implementado |
 | E1051 | 12 | `derive` sobre un tipo con un campo que no cumple el trait |
 | E1052 | 12 | `derive` y `impl` manual compitiendo por el mismo trait |

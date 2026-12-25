@@ -28,3 +28,11 @@ fn simulate(temperature: Quantity<Temperature>, pressure: Quantity<Pressure>, st
 record Trajectory {
     steps: Int
 }
+
+fn process(file: String) -> Trajectory {
+    Trajectory { steps: file.length() }
+}
+
+fn with_file(path: String, body: fn(String) -> Trajectory) -> Trajectory {
+    body(path)
+}
