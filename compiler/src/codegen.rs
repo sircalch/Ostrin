@@ -11174,11 +11174,6 @@ fn generate_impl(
                 if matches!(**elem, CType::Float | CType::Float32) {
                     text.push_str(&ARRAY_STATS.replace("@N@", &name).replace("@T@", &tc));
                 }
-                if **elem == CType::Int {
-                    late_array_blocks.push(
-                        "static Array_Float* Array_Int_to_float(Array_Int* a) {\n    Array_Float* r = Array_Float_alloc(a->rank, a->shape);\n    for (int64_t i = 0; i < a->size; i++) r->data[i] = (double)a->data[i];\n    return r;\n}\n\n".to_string(),
-                    );
-                }
                 match **elem {
                     CType::Int => text.push_str(&format!(
                         "static double {name}_mean({name}* a) {{ return (double){name}_sum(a) / (double)a->size; }}\n\
@@ -12163,6 +12158,16 @@ fn generate_impl(
         || bodies.iter().any(|(_, body)| body.contains("ostrin_qa_"))
     {
         late_array_blocks.push(QUANTITY_ARRAY_RUNTIME.to_string());
+    }
+    // The conversion needs both types; a program with only integer arrays
+    // declares no `Array_Float`.
+    let array_of = |elem| mangle_ctype(&CType::Array(Box::new(elem)));
+    if codegen.coll_done.contains(&array_of(CType::Int))
+        && codegen.coll_done.contains(&array_of(CType::Float))
+    {
+        late_array_blocks.push(
+            "static Array_Float* Array_Int_to_float(Array_Int* a) {\n    Array_Float* r = Array_Float_alloc(a->rank, a->shape);\n    for (int64_t i = 0; i < a->size; i++) r->data[i] = (double)a->data[i];\n    return r;\n}\n\n".to_string(),
+        );
     }
     // Array runtimes: full definitions, after every prototype they call.
     for block in array_blocks.iter().chain(&late_array_blocks) {
