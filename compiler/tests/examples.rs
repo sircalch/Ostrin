@@ -12380,16 +12380,16 @@ fn main() -> Void {
 #[test]
 fn native_codegen_rejects_unknown_spawn_result_without_panicking() {
     // An unknown call at the end of a spawn body makes its result Unknown.
-    // The checker currently permits that incomplete type, so native lowering
-    // must return a diagnostic instead of panicking while naming Task<T>.
+    // The checker rejects the name, and native lowering must do the same
+    // instead of panicking while naming Task<T>.
     let file = temp_source(
         "native-unknown-spawn-result.ostrin",
         "fn main() -> Void {\n    task = spawn { rint(\"x\") }\n}\n",
     );
     let checked = run(&["--check", &file]);
     assert!(
-        checked.status.success(),
-        "fixture should reach native lowering: {}",
+        stderr(&checked).contains("OSTRIN-E1049"),
+        "{}",
         stderr(&checked)
     );
 
@@ -12402,7 +12402,8 @@ fn native_codegen_rejects_unknown_spawn_result_without_panicking() {
             "{mode} panicked on an unknown task payload: {diagnostic}"
         );
         assert!(
-            diagnostic.contains("unknown function 'rint'"),
+            diagnostic.contains("Undefined name 'rint'")
+                || diagnostic.contains("unknown function 'rint'"),
             "{mode} omitted the native diagnostic: {diagnostic}"
         );
     }
@@ -23634,4 +23635,24 @@ fn large_maps_and_sets_stay_correct_as_they_grow() {
     assert!(interpreted.status.success(), "{}", stderr(&interpreted));
     assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
     assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+}
+
+#[test]
+fn undefined_names_are_rejected() {
+    let dir = std::env::temp_dir().join(format!("ostrin_undefined_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ostrin");
+    for (body, name) in [
+        ("print(missing)", "missing"),
+        ("let x: Int = 1\n    print(x)", "let"),
+        ("y = var\n    print(y)", "var"),
+    ] {
+        std::fs::write(&file, format!("fn main() -> Void {{\n    {body}\n}}\n")).unwrap();
+        let out = run(&["--check", file.to_str().unwrap()]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{all}");
+        assert!(all.contains("OSTRIN-E1049"), "{all}");
+        assert!(all.contains(&format!("Undefined name '{name}'")), "{all}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

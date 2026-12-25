@@ -2207,6 +2207,12 @@ impl Checker {
                 } else if let Some(enum_name) = self.variant_owners.get(name) {
                     self.variant_type(enum_name, &[])
                 } else {
+                    let hint = if matches!(name.as_str(), "let" | "var" | "const" | "val") {
+                        format!(" Ostrin has no '{name}': write 'x = ...' or 'mut x = ...'.")
+                    } else {
+                        String::new()
+                    };
+                    self.push("E1049", format!("Undefined name '{name}'.{hint}"));
                     Ty::Unknown
                 }
             }
@@ -3089,6 +3095,11 @@ impl Checker {
                 let Some((field_names, field_types)) =
                     self.constructor_fields(expected, constructor)
                 else {
+                    // The mismatch is already reported; bind the names so it
+                    // does not cascade into "undefined name".
+                    for (_, subpattern) in fields {
+                        self.bind_pattern_vars_typed(subpattern, &Ty::Unknown, scope);
+                    }
                     return;
                 };
                 let indices = pattern_field_indices(&field_names, fields);

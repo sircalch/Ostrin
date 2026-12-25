@@ -1,4 +1,5 @@
 fn main() -> Void {
+    items = [1, 2, 3]
     a = 5
     b = 10
     total = a
@@ -10,4 +11,12 @@ fn main() -> Void {
     result = items
         .filter(is_valid)
         .map(square)
+}
+
+fn is_valid(x: Int) -> Bool {
+    x > 1
+}
+
+fn square(x: Int) -> Int {
+    x * x
 }

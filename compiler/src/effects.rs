@@ -520,7 +520,9 @@ fn analyze_with_types_internal(
                         .get(function)
                         .cloned()
                         .unwrap_or_default(),
-                    type_errors: typed.errors.len(),
+                    // Undefined callees are tracked per function as open calls, so
+                    // they do not invalidate the rows of unrelated functions.
+                    type_errors: typed.errors.iter().filter(|e| e.code != "E1049").count(),
                 },
             )
         })
