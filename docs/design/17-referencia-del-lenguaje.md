@@ -47,7 +47,9 @@ CHAR_LITERAL   := "'" carácter_unicode_o_escape "'"
 STRING_LITERAL := '"' (carácter_unicode_o_escape)* '"'
 ```
 
-Escapes estándar dentro de `CHAR_LITERAL`/`STRING_LITERAL`: `\n`, `\t`, `\\`, `\"`, `\'`, `\u{XXXX}` (Unicode por código de punto).
+Escapes estándar dentro de `CHAR_LITERAL`/`STRING_LITERAL`: `\n`, `\t`, `\\`, `\"`, `\'`, `\$`, `\u{XXXX}` (Unicode por código de punto).
+
+Interpolación: dentro de una cadena, `${expr}` inserta `(expr).to_string()`; `"hola ${nombre}, ${n + 1}"` equivale a `"hola " + nombre.to_string() + ", " + (n + 1).to_string()`. La expresión puede contener otras cadenas. Las llaves solas (`{}`) y un `$` sin llave son texto; `\${` escribe `${` literal. No se admite en patrones de `match`.
 
 ### 1.5 Literal con unidad (documento 01, §3.2)
 

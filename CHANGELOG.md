@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Language
+
+- Strings interpolate expressions: `"hola ${name}, ${n + 1}"`. Plain braces and a `$` without a
+  brace stay literal, and `\${` writes a literal `${`.
+
 ### Performance
 
 - The interpreter inserts into `Map` and `Set` in constant time for `Int`, fixed-width integer,
@@ -10,6 +15,9 @@
 
 ### Correctness
 
+- Native code no longer frees the temporary value an enum variant is built from (`W([1])`); the
+  variant then read freed memory, which could print garbage or crash. Converting a temporary
+  collection or record to a string no longer leaks it.
 - A program with integer arrays and no float array compiles natively again; it failed with
   `unknown type name 'Array_Float'`.
 - A method that does not exist on `Int`, `Float`, `Bool`, `Char`, `String`, `List`, `Map`, `Set`,
@@ -218,7 +226,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 481-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 483-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

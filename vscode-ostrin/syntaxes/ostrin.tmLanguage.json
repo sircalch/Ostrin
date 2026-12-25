@@ -30,6 +30,12 @@
           "begin": "\"",
           "end": "\"",
           "patterns": [
+            {
+              "name": "meta.interpolation.ostrin",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "patterns": [ { "include": "$self" } ]
+            },
             { "name": "constant.character.escape.ostrin", "match": "\\\\." }
           ]
         },
