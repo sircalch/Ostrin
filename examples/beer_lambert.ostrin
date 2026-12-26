@@ -1,0 +1,94 @@
+// A complete laboratory case: the concentration of an NADH sample from its absorbance at 340 nm.
+//
+// Six standards read in triplicate give a calibration line (Beer-Lambert: A = epsilon * path * c). The line gives the
+// molar absorptivity, the detection limit and the unknown concentration, each with its uncertainty, and two figures.
+// The readings are synthetic, built around the published absorptivity of NADH (6220 L / (mol cm)).
+//
+// Run from the examples directory:  cd examples && ostrinc --run beer_lambert.ostrin
+import std.data
+import std.viz
+
+fn column(path: String, names: List<String>, name: String) -> Result<Array<Float>, String> {
+    text = match read_file(path) {
+        Ok(t) => t,
+        Err(_) => { return Err("cannot read " + path + " (run from the examples directory)") },
+    }
+    kinds = names.map(fn(n) { "float" })
+    table = match data.read_table(text, ",", names, kinds) {
+        Ok(t) => t,
+        Err(message) => { return Err(path + ": " + message) },
+    }
+    data.floats(table, name)
+}
+
+fn places(value: Float, digits: Int) -> Float {
+    mut scale = 1.0
+    for i in 0 until digits {
+        scale = scale * 10.0
+    }
+    round(value * scale) / scale
+}
+
+fn report() -> Result<Bool, String> {
+    names = ["concentration_mmol_per_l", "absorbance"]
+    concentration = try column("data/nadh_standards.csv", names, "concentration_mmol_per_l")
+    absorbance = try column("data/nadh_standards.csv", names, "absorbance")
+    readings = try column("data/nadh_unknown.csv", ["absorbance"], "absorbance")
+
+    line = try data.fit_line(concentration, absorbance)
+    print("standards: ${line.count} readings, R^2 = ${places(line.r_squared, 5)}")
+    print("slope = ${places(line.slope, 3)} +/- ${places(line.slope_error, 3)} per mmol/L")
+    print("intercept = ${places(line.intercept, 4)} +/- ${places(line.intercept_error, 4)}")
+
+    // The slope is absorbance per concentration, so dividing by the cuvette length gives epsilon with its units.
+    path_length = 1.0 cm
+    epsilon = line.slope / (1.0 mmol / 1.0 L) / path_length
+    reference = 6220.0 L / (1.0 mol) / (1.0 cm)
+    deviation = (epsilon - reference) / reference
+    print("molar absorptivity = ${round(epsilon / (1.0 L / (1.0 mol) / (1.0 cm)))} L/(mol cm)")
+    print("difference from the reference = ${places(deviation * 100.0, 2)} %")
+
+    detection = 3.3 * line.residual_sd / line.slope
+    print("detection limit = ${places(detection * 1000.0, 2)} umol/L")
+
+    signal = readings.sum() / (readings.length() as Float)
+    estimate = try data.invert_line(line, signal, readings.length())
+    millimolar = 1.0 mmol / 1.0 L
+    sample = estimate.value * millimolar
+    uncertainty = estimate.standard_error * millimolar
+    print("sample = ${places(sample / millimolar, 5)} +/- ${places(uncertainty / millimolar, 5)} mmol/L")
+
+    mass = sample * (0.25 L) * (663.43 g / (1.0 mol))
+    print("NADH in 250 mL = ${places(mass / (1.0 mg), 3)} mg")
+
+    grid = linspace(0.0, 0.1, 51)
+    fitted = line.intercept + line.slope * grid
+    calibration = viz.figure("NADH calibration at 340 nm")
+        .describe("Six standards in triplicate, the least-squares line and the unknown sample")
+        .labels("concentration / (mmol/L)", "absorbance")
+        .line(grid, fitted, label: "least squares")
+        .scatter(concentration, absorbance, label: "standards")
+        .scatter(array([estimate.value]), array([signal]), label: "sample", size: 6.0)
+    residuals = absorbance - (line.intercept + line.slope * concentration)
+    zero = 0.0 * grid
+    scatter = viz.figure("Residuals of the calibration line")
+        .describe("Each reading minus the fitted line")
+        .labels("concentration / (mmol/L)", "residual")
+        .line(grid, zero, dash: "6 4")
+        .scatter(concentration, residuals, label: "readings")
+    for written in [calibration.save("data/figures/nadh_calibration.svg"), scatter.save("data/figures/nadh_residuals.svg")] {
+        match written {
+            Ok(_) => {},
+            Err(message) => { return Err(message) },
+        }
+    }
+    print("figures written to data/figures/")
+    Ok(true)
+}
+
+fn main() -> Void {
+    match report() {
+        Ok(_) => print("done"),
+        Err(message) => print("error: " + message),
+    }
+}
