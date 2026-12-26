@@ -2648,15 +2648,12 @@ impl Emitter<'_> {
         if handler.is_some() {
             return Err(());
         }
-        // Leaving early has to release the managed locals and keep the error's reference; the AST route does both.
-        let mut pending = String::new();
-        self.cleanup(&mut pending, None);
-        if !pending.is_empty() {
-            return Err(());
-        }
         let container = self.c_type(&inner.ty)?;
         let value = self.expr(inner)?;
         let temp = self.next_temp();
+        // Leaving early releases the function's managed locals, as `return` does.
+        let mut cleanup = String::new();
+        self.cleanup(&mut cleanup, None);
         match (&inner.ty, &self.ret) {
             (Ty::Applied(n, args), Ty::Applied(ret_n, ret_args))
                 if n == "Option" && ret_n == "Option" && args.len() == 1 && ret_args.len() == 1 =>
@@ -2665,7 +2662,7 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let ret_c = self.c_type(&self.ret)?;
-                Ok(format!("({{ {container} {temp} = {value}; if (!{temp}.has) {{ return (({ret_c}){{ .has = false }}); }} {temp}.value; }})"))
+                Ok(format!("({{ {container} {temp} = {value}; if (!{temp}.has) {{ {cleanup} return (({ret_c}){{ .has = false }}); }} {temp}.value; }})"))
             }
             (Ty::Applied(n, args), Ty::Applied(ret_n, ret_args))
                 if n == "Result" && ret_n == "Result" && args.len() == 2 && ret_args.len() == 2 =>
@@ -2674,7 +2671,15 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let ret_c = self.c_type(&self.ret)?;
-                Ok(format!("({{ {container} {temp} = {value}; if (!{temp}.ok) {{ return (({ret_c}){{ .ok = false, .error = {temp}.error }}); }} {temp}.value; }})"))
+                // An error borrowed from a local needs its own reference before that local is released.
+                let access = format!("{temp}.error");
+                let retain = self
+                    .retain_managed_value(&access, &args[1])
+                    .filter(|_| Self::borrowed_expr(inner) && !cleanup.is_empty());
+                if let Some(retain) = retain {
+                    cleanup = format!("{retain}; {cleanup}");
+                }
+                Ok(format!("({{ {container} {temp} = {value}; if (!{temp}.ok) {{ {cleanup} return (({ret_c}){{ .ok = false, .error = {temp}.error }}); }} {temp}.value; }})"))
             }
             _ => Err(()),
         }
