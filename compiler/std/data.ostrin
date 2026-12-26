@@ -962,6 +962,11 @@ pub fn fit_line(xs: Array<Float>, ys: Array<Float>) -> Result<Line, String> {
     if n < 3 {
         return Err("fit_line needs at least 3 points to estimate its errors")
     }
+    for i in 0 until n {
+        if not is_finite_value(xs[i]) or not is_finite_value(ys[i]) {
+            return Err("fit_line needs finite samples; point ${i} is not")
+        }
+    }
     count = n as Float
     mean_x = xs.sum() / count
     mean_y = ys.sum() / count
@@ -1007,6 +1012,9 @@ pub fn fit_line(xs: Array<Float>, ys: Array<Float>) -> Result<Line, String> {
 pub fn invert_line(line: Line, signal: Float, replicates: Int) -> Result<InverseEstimate, String> {
     if replicates < 1 {
         return Err("invert_line needs at least one reading")
+    }
+    if not is_finite_value(signal) {
+        return Err("invert_line needs a finite signal")
     }
     if line.slope == 0.0 {
         return Err("invert_line cannot read a value off a flat line")

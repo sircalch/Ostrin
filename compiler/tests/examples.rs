@@ -23889,10 +23889,18 @@ fn main() -> Void {
     show(array([1.0, 1.0, 1.0]), array([1.0, 2.0, 3.0]))
     show(array([1.0, 2.0, 3.0]), array([1.0, 2.0]))
     show(array([0.0, 1.0, 2.0]), array([1.0, 3.0, 5.0]))
+    zero = 0.0
+    show(array([0.0, 1.0, 2.0]), array([1.0, zero / zero, 3.0]))
+    show(array([0.0, 1.0 / zero, 2.0]), array([1.0, 2.0, 3.0]))
+    line = data.fit_line(array([0.0, 1.0, 2.0]), array([1.0, 3.0, 5.0])).unwrap()
+    match data.invert_line(line, zero / zero, 1) {
+        Ok(estimate) => print(estimate.value),
+        Err(message) => print(message),
+    }
 }
 "#;
     let (interpreted, native) = run_both("line_fit", source);
-    let expected = "fit_line needs at least 3 points to estimate its errors\nfit_line needs at least two different x values\nfit_line needs as many y values as x values\nslope 2, error 0";
+    let expected = "fit_line needs at least 3 points to estimate its errors\nfit_line needs at least two different x values\nfit_line needs as many y values as x values\nslope 2, error 0\nfit_line needs finite samples; point 1 is not\nfit_line needs finite samples; point 1 is not\ninvert_line needs a finite signal";
     assert!(interpreted.status.success(), "{}", stderr(&interpreted));
     assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
     assert!(native.status.success(), "{}", stderr(&native));
