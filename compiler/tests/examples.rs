@@ -23760,3 +23760,97 @@ fn main() -> Void {
     assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
     assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
 }
+
+#[test]
+fn weak_references_break_cycles_on_both_backends() {
+    let source = r#"record Node {
+    name: String
+    mut children: List<Node>
+    mut parent: Option<Weak<Node>>
+}
+fn parent_name(n: Node) -> String {
+    match n.parent.then(fn(w) { w.upgrade() }) {
+        Some(p) => p.name,
+        None => "none",
+    }
+}
+fn build() -> Node {
+    root = Node { name: "r", children: [], parent: None }
+    child = Node { name: "c", children: [], parent: Some(Weak(root)) }
+    root.children.push(child)
+    print(parent_name(child))
+    child
+}
+fn bad(n: Int) -> Result<Int, String> {
+    Err("bad ${n}")
+}
+fn main() -> Void {
+    orphan = build()
+    print(parent_name(orphan))
+    for i in 0 until 50 {
+        a = Node { name: "a", children: [], parent: None }
+        b = Node { name: "b", children: [], parent: Some(Weak(a)) }
+        a.children.push(b)
+    }
+    keep = Node { name: "k", children: [], parent: None }
+    w = Weak(keep)
+    print("${w} ${w.upgrade().is_some()}")
+    gone = Weak(Node { name: "t", children: [], parent: None })
+    print(gone.upgrade().is_some())
+    mut last = Weak(keep)
+    for i in 0 until 3 {
+        inner = Node { name: "i", children: [], parent: None }
+        print(last.upgrade().is_some())
+        last = Weak(inner)
+    }
+    print(w.upgrade().map(fn(n) { n.name }))
+    f = fn(x) { x + 1 }
+    print(f(1))
+    print(f)
+    failed = bad(1)
+    for i in 0 until 2 {
+        x = failed.map(fn(v) { v + 1 })
+        print(x)
+    }
+    print(bad(2).then(fn(v) { bad(v) }))
+}
+"#;
+    let (interpreted, native) = run_both("weak_refs", source);
+    let expected = "r\nnone\nWeak<Node> true\nfalse\ntrue\nfalse\nfalse\nSome(k)\n2\n<function>\nErr(bad 1)\nErr(bad 1)\nErr(bad 2)";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
+fn weak_references_reject_misuse() {
+    let source = "record N { id: Int }\nfn main() -> Void {\n    n = N { id: 1 }\n    a = Weak(1)\n    print(Weak(n) == Weak(n))\n    c = channel<Weak<N>>()\n    w = Weak(n)\n    spawn { w.upgrade() }\n    w.get()\n}\n";
+    let path =
+        std::env::temp_dir().join(format!("ostrin_weak_errors_{}.ostrin", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+        .args(["--check", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!out.status.success(), "{text}");
+    assert_eq!(text.matches("E1058").count(), 4, "{text}");
+    assert!(text.contains("no method 'get'"), "{text}");
+    // Showing a weak element still reads it, so an index past the end fails on both backends.
+    let source = "record N {\n    id: Int\n}\nfn main() -> Void {\n    n = N { id: 1 }\n    ws = [Weak(n)]\n    print(ws[5])\n}\n";
+    let (interpreted, native) = run_both("weak_index", source);
+    assert!(!interpreted.status.success());
+    assert!(!native.status.success());
+    assert!(
+        stderr(&native).contains("index out of bounds"),
+        "{}",
+        stderr(&native)
+    );
+}

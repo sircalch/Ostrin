@@ -118,5 +118,5 @@ escapes complejos y payloads todavía no cubiertos por
 ## 7. Preguntas abiertas
 
 - Los `enum` que contienen records copian el puntero y hacen `retain` al copiar (lo resuelve el RC).
-- ¿`Weak<T>` como tipo del lenguaje o de la biblioteca? Recomendado: biblioteca.
+- `Weak<T>` es un tipo del lenguaje (documento 11 §3): el runtime guarda en cada objeto su caja débil y la vacía al liberarlo.
 - ¿Modo sin RC (arena única) para scripts de vida corta? Recomendado como bandera `--arena`.

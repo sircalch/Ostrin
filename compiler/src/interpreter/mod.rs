@@ -199,6 +199,8 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Closure(Rc<Vec<String>>, Rc<Block>, Env),
     Record(String, Rc<RefCell<Vec<(String, Value)>>>),
+    /// `Weak(record)`: does not keep the record alive. The name is the record's type.
+    Weak(std::rc::Weak<RefCell<Vec<(String, Value)>>>, String),
     EnumInstance(String, String, HashMap<String, Value>, Vec<Type>),
     Task(Rc<RefCell<TaskState>>),
     Channel(Rc<RefCell<ChannelState>>),
@@ -390,6 +392,7 @@ impl fmt::Display for Value {
                 }
             }
             Value::Channel(state) => write!(f, "Channel({} pending)", state.borrow().queue.len()),
+            Value::Weak(_, name) => write!(f, "Weak<{name}>"),
             Value::Map(state) => {
                 write!(f, "[")?;
                 for (i, (k, v)) in state.borrow().iter().enumerate() {
@@ -555,6 +558,10 @@ impl Frame {
 
     /// Makes the frame hold only its first `len` variables, as a fresh frame would at that point.
     fn truncate_to(&mut self, len: usize) {
+        // The values go out of scope now, not when the slot is reused, so a weak reference to one sees it die.
+        for slot in self.vars.iter_mut().take(self.live).skip(len) {
+            slot.1 = Value::Void;
+        }
         self.live = self.live.min(len);
     }
 }
@@ -1797,6 +1804,7 @@ impl Interpreter {
             Value::Closure(..) => Type::Named("Function".to_string(), Vec::new()),
             Value::Task(_) => Type::Named("Task".to_string(), Vec::new()),
             Value::Channel(_) => Type::Named("Channel".to_string(), Vec::new()),
+            Value::Weak(..) => Type::Named("Weak".to_string(), Vec::new()),
             Value::Void => Type::Named("Void".to_string(), Vec::new()),
         }
     }
@@ -3384,6 +3392,16 @@ impl Interpreter {
                         Err(error) => err_value(Value::String(error.to_string())),
                     });
                 }
+                "Weak" if !self.functions.contains_key("Weak") => {
+                    return match self.eval_arg(&args[0], env)? {
+                        Value::Record(type_name, data) => {
+                            Ok(Value::Weak(Rc::downgrade(&data), type_name))
+                        }
+                        other => Err(RuntimeError::Error(format!(
+                            "'Weak' only refers to records, not '{other}'"
+                        ))),
+                    };
+                }
                 "panic" => {
                     let message = self.eval_arg(&args[0], env)?;
                     return Err(RuntimeError::Error(format!("panic: {message}")));
@@ -3842,6 +3860,14 @@ impl Interpreter {
                     _ => {}
                 }
             }
+            if let Value::Weak(target, name) = &receiver {
+                if method == "upgrade" && args.is_empty() {
+                    return Ok(match target.upgrade() {
+                        Some(data) => some_value(Value::Record(name.clone(), data)),
+                        None => none_value(),
+                    });
+                }
+            }
             if let Value::Channel(state) = &receiver {
                 match method.as_str() {
                     "send" => {
@@ -4035,6 +4061,7 @@ fn value_type_name(v: &Value) -> String {
         Value::Closure(..) => "Function".to_string(),
         Value::Task(_) => "Task".to_string(),
         Value::Channel(_) => "Channel".to_string(),
+        Value::Weak(..) => "Weak".to_string(),
         Value::Map(_) => "Map".to_string(),
         Value::Set(_) => "Set".to_string(),
         Value::Void => "Void".to_string(),
