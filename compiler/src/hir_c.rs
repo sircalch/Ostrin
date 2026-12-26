@@ -2648,6 +2648,12 @@ impl Emitter<'_> {
         if handler.is_some() {
             return Err(());
         }
+        // Leaving early has to release the managed locals and keep the error's reference; the AST route does both.
+        let mut pending = String::new();
+        self.cleanup(&mut pending, None);
+        if !pending.is_empty() {
+            return Err(());
+        }
         let container = self.c_type(&inner.ty)?;
         let value = self.expr(inner)?;
         let temp = self.next_temp();
