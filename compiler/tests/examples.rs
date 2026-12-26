@@ -23961,6 +23961,20 @@ fn local_wrap(tag: String) -> Result<Int, String> {
     try kept catch fn(e) { "w " + e }
     Ok(words.length())
 }
+fn absent(tag: String) -> Result<Void, Option<String>> { Err(Some(tag + "-boom")) }
+fn unwrapped(tag: String) -> Result<Int, String> {
+    try absent(tag) catch fn(e) { e.unwrap() }
+    Ok(1)
+}
+fn defaulted(tag: String) -> Result<Int, String> {
+    kept = absent(tag)
+    try kept catch fn(e) { e.unwrap_or("none") }
+    Ok(1)
+}
+fn branched(tag: String) -> Result<Int, String> {
+    try absent(tag) catch fn(e) { if e.is_some() { e.unwrap() } else { "none" } }
+    Ok(1)
+}
 fn main() -> Void {
     for i in 0 until 3 {
         print(keep("a"))
@@ -23971,6 +23985,9 @@ fn main() -> Void {
         print(first("f"))
         print(local_forward("g"))
         print(local_wrap("h"))
+        print(unwrapped("i"))
+        print(defaulted("j"))
+        print(branched("k"))
     }
     match read_file("no/such/file") {
         Ok(text) => print(text),
@@ -23983,6 +24000,10 @@ fn main() -> Void {
     assert!(native.status.success(), "{}", stderr(&native));
     let expected = stdout(&interpreted).replace('\r', "");
     assert_eq!(stdout(&native).replace('\r', ""), expected);
+    assert!(
+        expected.contains("Err(i-boom)\nErr(j-boom)\nErr(k-boom)"),
+        "{expected}"
+    );
     assert!(
         expected.contains("Err(wrapped No such file or directory)"),
         "{expected}"

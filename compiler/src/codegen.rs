@@ -2309,6 +2309,19 @@ fn borrowed_reference_expr(expr: &Expr) -> bool {
     }
 }
 
+/// Whether a block's tail reads a reference someone else holds, so the block's value needs its own. Besides a
+/// local, field or element, that is the payload unwrapped from a borrowed `Option` or `Result`.
+fn borrows_as_block_value(expr: &Expr) -> bool {
+    if borrowed_reference_expr(expr) {
+        return true;
+    }
+    let Expr::Call(callee, _) = expr.unlocated() else {
+        return false;
+    };
+    matches!(callee.unlocated(), Expr::FieldAccess(receiver, method)
+        if (method == "unwrap" || method == "unwrap_or") && borrows_as_block_value(receiver))
+}
+
 /// A call argument is borrowed by the callee, so a fresh native reference
 /// produced at the call site must be released by the caller afterwards. A
 /// local/field/index is already owned elsewhere and must stay borrowed.
@@ -3996,7 +4009,7 @@ impl<'a> Codegen<'a> {
             && block
                 .tail
                 .as_ref()
-                .is_some_and(|value| borrowed_reference_expr(value))
+                .is_some_and(|value| borrows_as_block_value(value))
         {
             if let Some(retain) = retain_managed_value(&result, &tail_ty) {
                 code.push_str(&format!("    {retain};\n"));
