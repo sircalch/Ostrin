@@ -928,3 +928,94 @@ pub fn table_from_columns(names: List<String>, columns: List<Array<Float>>) -> R
     }
     Ok(Table { names: names, kinds: kinds, numbers: numbers, texts: texts, missing: missing, rows: rows })
 }
+
+// ---------------------------------------------------------------- calibration lines
+
+/// A least-squares straight line with the standard errors a calibration report needs. `residual_sd` is the
+/// standard deviation of the points about the line (n - 2 degrees of freedom); `covariance` is that of the
+/// intercept with the slope.
+pub record Line {
+    slope: Float
+    intercept: Float
+    slope_error: Float
+    intercept_error: Float
+    covariance: Float
+    residual_sd: Float
+    r_squared: Float
+    count: Int
+    mean_x: Float
+    mean_y: Float
+    sxx: Float
+}
+
+/// The x that a new signal corresponds to on a calibration line, with its standard error.
+pub record InverseEstimate {
+    value: Float
+    standard_error: Float
+}
+
+pub fn fit_line(xs: Array<Float>, ys: Array<Float>) -> Result<Line, String> {
+    n = xs.length()
+    if n != ys.length() {
+        return Err("fit_line needs as many y values as x values")
+    }
+    if n < 3 {
+        return Err("fit_line needs at least 3 points to estimate its errors")
+    }
+    count = n as Float
+    mean_x = xs.sum() / count
+    mean_y = ys.sum() / count
+    mut sxx = 0.0
+    mut sxy = 0.0
+    mut syy = 0.0
+    for i in 0 until n {
+        dx = xs[i] - mean_x
+        dy = ys[i] - mean_y
+        sxx = sxx + dx * dx
+        sxy = sxy + dx * dy
+        syy = syy + dy * dy
+    }
+    if sxx <= 0.0 {
+        return Err("fit_line needs at least two different x values")
+    }
+    slope = sxy / sxx
+    intercept = mean_y - slope * mean_x
+    mut sse = 0.0
+    for i in 0 until n {
+        residual = ys[i] - (intercept + slope * xs[i])
+        sse = sse + residual * residual
+    }
+    variance = sse / (count - 2.0)
+    r_squared = if syy > 0.0 { 1.0 - sse / syy } else { 0.0 }
+    Ok(Line {
+        slope: slope,
+        intercept: intercept,
+        slope_error: sqrt(variance / sxx),
+        intercept_error: sqrt(variance * (1.0 / count + mean_x * mean_x / sxx)),
+        covariance: 0.0 - mean_x * variance / sxx,
+        residual_sd: sqrt(variance),
+        r_squared: r_squared,
+        count: n,
+        mean_x: mean_x,
+        mean_y: mean_y,
+        sxx: sxx,
+    })
+}
+
+/// Reads an unknown off a calibration line from the mean of `replicates` signals. The standard error includes the
+/// scatter of the unknown's own readings and the uncertainty of the line.
+pub fn invert_line(line: Line, signal: Float, replicates: Int) -> Result<InverseEstimate, String> {
+    if replicates < 1 {
+        return Err("invert_line needs at least one reading")
+    }
+    if line.slope == 0.0 {
+        return Err("invert_line cannot read a value off a flat line")
+    }
+    offset = signal - line.mean_y
+    spread = 1.0 / (replicates as Float) + 1.0 / (line.count as Float) + offset * offset / (line.slope * line.slope * line.sxx)
+    Ok(InverseEstimate {
+        value: (signal - line.intercept) / line.slope,
+        standard_error: line.residual_sd / abs(line.slope) * sqrt(spread),
+    })
+}
+

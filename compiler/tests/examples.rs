@@ -23854,3 +23854,47 @@ fn weak_references_reject_misuse() {
         stderr(&native)
     );
 }
+
+#[test]
+fn std_data_calibration_case_reports_its_uncertainties() {
+    // The reference numbers were computed independently from the same readings.
+    let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("examples");
+    let output = interpreter_and_native_agree_from("beer_lambert.ostrin", &examples_dir);
+    for line in [
+        "slope = 6.216 +/- 0.01 per mmol/L",
+        "intercept = 0.0021 +/- 0.0006",
+        "molar absorptivity = 6216 L/(mol cm)",
+        "detection limit = 0.78 umol/L",
+        "sample = 0.04959 +/- 0.00015 mmol/L",
+        "NADH in 250 mL = 8.225 mg",
+    ] {
+        assert!(output.contains(line), "missing '{line}' in {output}");
+    }
+}
+
+#[test]
+fn std_data_line_fit_rejects_data_it_cannot_judge() {
+    let source = r#"import std.data
+
+fn show(xs: Array<Float>, ys: Array<Float>) -> Void {
+    match data.fit_line(xs, ys) {
+        Ok(line) => print("slope ${line.slope}, error ${line.slope_error}"),
+        Err(message) => print(message),
+    }
+}
+fn main() -> Void {
+    show(array([1.0, 2.0]), array([1.0, 2.0]))
+    show(array([1.0, 1.0, 1.0]), array([1.0, 2.0, 3.0]))
+    show(array([1.0, 2.0, 3.0]), array([1.0, 2.0]))
+    show(array([0.0, 1.0, 2.0]), array([1.0, 3.0, 5.0]))
+}
+"#;
+    let (interpreted, native) = run_both("line_fit", source);
+    let expected = "fit_line needs at least 3 points to estimate its errors\nfit_line needs at least two different x values\nfit_line needs as many y values as x values\nslope 2, error 0";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+}
