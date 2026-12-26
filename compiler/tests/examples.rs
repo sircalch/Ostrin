@@ -23781,6 +23781,9 @@ fn build() -> Node {
     print(parent_name(child))
     child
 }
+fn bad(n: Int) -> Result<Int, String> {
+    Err("bad ${n}")
+}
 fn main() -> Void {
     orphan = build()
     print(parent_name(orphan))
@@ -23804,10 +23807,16 @@ fn main() -> Void {
     f = fn(x) { x + 1 }
     print(f(1))
     print(f)
+    failed = bad(1)
+    for i in 0 until 2 {
+        x = failed.map(fn(v) { v + 1 })
+        print(x)
+    }
+    print(bad(2).then(fn(v) { bad(v) }))
 }
 "#;
     let (interpreted, native) = run_both("weak_refs", source);
-    let expected = "r\nnone\nWeak<Node> true\nfalse\ntrue\nfalse\nfalse\nSome(k)\n2\n<function>";
+    let expected = "r\nnone\nWeak<Node> true\nfalse\ntrue\nfalse\nfalse\nSome(k)\n2\n<function>\nErr(bad 1)\nErr(bad 1)\nErr(bad 2)";
     assert!(interpreted.status.success(), "{}", stderr(&interpreted));
     assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
     assert!(native.status.success(), "{}", stderr(&native));
@@ -23834,4 +23843,14 @@ fn weak_references_reject_misuse() {
     assert!(!out.status.success(), "{text}");
     assert_eq!(text.matches("E1058").count(), 4, "{text}");
     assert!(text.contains("no method 'get'"), "{text}");
+    // Showing a weak element still reads it, so an index past the end fails on both backends.
+    let source = "record N {\n    id: Int\n}\nfn main() -> Void {\n    n = N { id: 1 }\n    ws = [Weak(n)]\n    print(ws[5])\n}\n";
+    let (interpreted, native) = run_both("weak_index", source);
+    assert!(!interpreted.status.success());
+    assert!(!native.status.success());
+    assert!(
+        stderr(&native).contains("index out of bounds"),
+        "{}",
+        stderr(&native)
+    );
 }

@@ -8926,6 +8926,13 @@ impl<'a> Codegen<'a> {
         let (names, body) = Self::lambda_of(arg, method)?;
         let temp = self.next_temp();
         let oc = c_type_name(obj_ty);
+        // A branch that does not call the lambda copies the receiver's payload into the result, which its owner
+        // releases, so the copy needs a reference of its own.
+        let forwarded = |access: &str, ty: &CType| {
+            retain_managed_value(access, ty)
+                .map(|retain| format!("{retain}; "))
+                .unwrap_or_default()
+        };
         match (obj_ty, method) {
             (CType::Option(inner), "map") => {
                 let (code, ty) = self.inline_lambda(names, &[(**inner).clone()], body)?;
@@ -8953,8 +8960,9 @@ impl<'a> Codegen<'a> {
                 let out_ty = CType::Result(Box::new(ty), err.clone());
                 self.register_list_types(&out_ty);
                 let name = &names[0];
+                let keep = forwarded("__r.error", err);
                 Ok((
-                    format!("({{ {oc} {temp} = {obj_code}; {} __r; memset(&__r, 0, sizeof __r); __r.ok = {temp}.ok; if ({temp}.ok) {{ {} {name} = {temp}.value; __r.value = {code}; }} else {{ __r.error = {temp}.error; }} __r; }})", c_type_name(&out_ty), c_type_name(ok)),
+                    format!("({{ {oc} {temp} = {obj_code}; {} __r; memset(&__r, 0, sizeof __r); __r.ok = {temp}.ok; if ({temp}.ok) {{ {} {name} = {temp}.value; __r.value = {code}; }} else {{ __r.error = {temp}.error; {keep}}} __r; }})", c_type_name(&out_ty), c_type_name(ok)),
                     out_ty,
                 ))
             }
@@ -8963,8 +8971,9 @@ impl<'a> Codegen<'a> {
                 let out_ty = CType::Result(ok.clone(), Box::new(ty));
                 self.register_list_types(&out_ty);
                 let name = &names[0];
+                let keep = forwarded("__r.value", ok);
                 Ok((
-                    format!("({{ {oc} {temp} = {obj_code}; {} __r; memset(&__r, 0, sizeof __r); __r.ok = {temp}.ok; if ({temp}.ok) {{ __r.value = {temp}.value; }} else {{ {} {name} = {temp}.error; __r.error = {code}; }} __r; }})", c_type_name(&out_ty), c_type_name(err)),
+                    format!("({{ {oc} {temp} = {obj_code}; {} __r; memset(&__r, 0, sizeof __r); __r.ok = {temp}.ok; if ({temp}.ok) {{ __r.value = {temp}.value; {keep}}} else {{ {} {name} = {temp}.error; __r.error = {code}; }} __r; }})", c_type_name(&out_ty), c_type_name(err)),
                     out_ty,
                 ))
             }
@@ -8974,9 +8983,9 @@ impl<'a> Codegen<'a> {
                     return Err("'then' needs a lambda that returns a Result".to_string());
                 };
                 let name = &names[0];
-                let _ = err;
+                let keep = forwarded("__r.error", err);
                 Ok((
-                    format!("({{ {oc} {temp} = {obj_code}; {} __r; memset(&__r, 0, sizeof __r); if ({temp}.ok) {{ {} {name} = {temp}.value; __r = {code}; }} else {{ __r.ok = false; __r.error = {temp}.error; }} __r; }})", c_type_name(&ty), c_type_name(ok)),
+                    format!("({{ {oc} {temp} = {obj_code}; {} __r; memset(&__r, 0, sizeof __r); if ({temp}.ok) {{ {} {name} = {temp}.value; __r = {code}; }} else {{ __r.ok = false; __r.error = {temp}.error; {keep}}} __r; }})", c_type_name(&ty), c_type_name(ok)),
                     ty,
                 ))
             }
@@ -9153,7 +9162,10 @@ impl<'a> Codegen<'a> {
             CType::Bool => Ok(format!("(({code}) ? \"true\" : \"false\")")),
             CType::Str => Ok(code.to_string()),
             // A literal: releasing it is a no-op, as for the text of a Bool.
-            CType::Weak(target) => Ok(format!("\"Weak<{}>\"", mangle_ctype(target))),
+            CType::Weak(target) => Ok(format!(
+                "((void)({code}), \"Weak<{}>\")",
+                mangle_ctype(target)
+            )),
             CType::Quantity(_) => Ok(format!("ostrin_qty_to_string({code})")),
             CType::Array(e) if matches!(**e, CType::Quantity(_)) => {
                 let shown = self.show_expr("__qa_shown", &CType::Array(Box::new(CType::Float)))?;
@@ -9870,7 +9882,14 @@ impl<'a> Codegen<'a> {
                 return Err("cannot infer the enum instance to print here".to_string())
             }
             CType::Fn(..) => ("%s\\n", "\"<function>\"".to_string()),
-            CType::Weak(target) => ("%s\\n", format!("\"Weak<{}>\"", mangle_ctype(target))),
+            CType::Weak(target) => (
+                "%s\\n",
+                format!(
+                    "((void)({}), \"Weak<{}>\")",
+                    arg_codes[0],
+                    mangle_ctype(target)
+                ),
+            ),
             CType::Channel(_) | CType::Task(_) | CType::Rng => {
                 return Err("cannot 'print' a Task, Channel or Rng value".to_string())
             }
