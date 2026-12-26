@@ -2309,6 +2309,19 @@ fn borrowed_reference_expr(expr: &Expr) -> bool {
     }
 }
 
+/// Whether a block's tail reads a reference someone else holds, so the block's value needs its own. Besides a
+/// local, field or element, that is the payload unwrapped from a borrowed `Option` or `Result`.
+fn borrows_as_block_value(expr: &Expr) -> bool {
+    if borrowed_reference_expr(expr) {
+        return true;
+    }
+    let Expr::Call(callee, _) = expr.unlocated() else {
+        return false;
+    };
+    matches!(callee.unlocated(), Expr::FieldAccess(receiver, method)
+        if (method == "unwrap" || method == "unwrap_or") && borrows_as_block_value(receiver))
+}
+
 /// A call argument is borrowed by the callee, so a fresh native reference
 /// produced at the call site must be released by the caller afterwards. A
 /// local/field/index is already owned elsewhere and must stay borrowed.
@@ -3996,7 +4009,7 @@ impl<'a> Codegen<'a> {
             && block
                 .tail
                 .as_ref()
-                .is_some_and(|value| borrowed_reference_expr(value))
+                .is_some_and(|value| borrows_as_block_value(value))
         {
             if let Some(retain) = retain_managed_value(&result, &tail_ty) {
                 code.push_str(&format!("    {retain};\n"));
@@ -5595,17 +5608,31 @@ impl<'a> Codegen<'a> {
         let temp = self.next_temp();
         let tc = c_type_name(&ty);
         match (&ty, &fn_ret) {
-            (CType::Option(t), CType::Option(_)) => Ok((
-                format!("({{ {tc} {temp} = {code}; if (!{temp}.has) {{ return (({}){{ .has = false }}); }} {temp}.value; }})", c_type_name(&fn_ret)),
-                (**t).clone(),
-            )),
+            (CType::Option(t), CType::Option(_)) => {
+                // Leaving early releases the function's managed locals, as `return` does.
+                let mut cleanup = String::new();
+                self.emit_owned_cleanup(&mut cleanup, None);
+                Ok((
+                    format!("({{ {tc} {temp} = {code}; if (!{temp}.has) {{ {cleanup} return (({}){{ .has = false }}); }} {temp}.value; }})", c_type_name(&fn_ret)),
+                    (**t).clone(),
+                ))
+            }
             (CType::Result(t, e), CType::Result(_, fe)) => {
+                // The error leaving the function needs its own reference when it is borrowed from a local that the
+                // cleanup releases; an error a handler replaced is released when the Result was a temporary.
+                let borrowed_inner = borrowed_reference_expr(inner);
+                let retain_error;
+                let mut drop_error = false;
                 let err_code = match handler {
                     Some(h) => {
                         let Expr::Lambda(names, body) = h.unlocated() else {
                             return Err("the '?' error handler must be an inline lambda in the native backend".to_string());
                         };
                         let (hc, ht) = self.inline_lambda(names, &[(**e).clone()], body)?;
+                        // The handler's block already returns its own reference, also for a borrowed tail, so only the
+                        // error of a temporary Result is left to release.
+                        retain_error = false;
+                        drop_error = !borrowed_inner;
                         // The handler's parameter is bound by name in scope; bind it in C too.
                         let bound = format!("({{ {} {} = {temp}.error; {hc}; }})", c_type_name(e), names[0]);
                         self.coerce(&bound, &ht, fe)?
@@ -5614,11 +5641,25 @@ impl<'a> Codegen<'a> {
                         if **e != **fe {
                             return Err("'?' needs the same error type as the function's Result (or an error handler)".to_string());
                         }
+                        retain_error = borrowed_inner;
                         format!("{temp}.error")
                     }
                 };
+                let error = self.next_temp();
+                let mut leave = format!("{} {error} = {err_code}; ", c_type_name(fe));
+                if self.ownership_active {
+                    if let Some(retain) = retain_managed_value(&error, fe).filter(|_| retain_error) {
+                        leave.push_str(&format!("{retain}; "));
+                    }
+                    if let Some(release) =
+                        release_owned_managed_value(&format!("{temp}.error"), e).filter(|_| drop_error)
+                    {
+                        leave.push_str(&format!("{release}; "));
+                    }
+                }
+                self.emit_owned_cleanup(&mut leave, None);
                 Ok((
-                    format!("({{ {tc} {temp} = {code}; if (!{temp}.ok) {{ return (({}){{ .ok = false, .error = {err_code} }}); }} {temp}.value; }})", c_type_name(&fn_ret)),
+                    format!("({{ {tc} {temp} = {code}; if (!{temp}.ok) {{ {leave} return (({}){{ .ok = false, .error = {error} }}); }} {temp}.value; }})", c_type_name(&fn_ret)),
                     (**t).clone(),
                 ))
             }

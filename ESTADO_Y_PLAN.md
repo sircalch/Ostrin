@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-26: `try` libera las variables de la función al salir antes de tiempo y los errores de archivo dicen lo mismo en ambos backends. Cuentas: 369 ejemplos, 489 pruebas de integración.*
+
 *Actualización 2026-12-25: `std.data` ajusta rectas de calibración con sus errores y `examples/beer_lambert.ostrin` recorre un caso de laboratorio completo. Cuentas: 369 ejemplos, 488 pruebas de integración.*
 
 *Actualización 2026-12-25: `Weak<T>` rompe los ciclos de referencias en ambos backends. Cuentas: 368 ejemplos, 486 pruebas de integración.*
@@ -646,7 +648,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 488 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 489 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

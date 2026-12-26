@@ -3355,7 +3355,7 @@ impl Interpreter {
                     };
                     return Ok(match fs::read_to_string(&path) {
                         Ok(contents) => ok_value(Value::String(contents)),
-                        Err(error) => err_value(Value::String(error.to_string())),
+                        Err(error) => err_value(Value::String(file_error_text(&error))),
                     });
                 }
                 "write_file" => {
@@ -3368,7 +3368,7 @@ impl Interpreter {
                     };
                     return Ok(match fs::write(&path, contents) {
                         Ok(()) => ok_value(Value::Void),
-                        Err(error) => err_value(Value::String(error.to_string())),
+                        Err(error) => err_value(Value::String(file_error_text(&error))),
                     });
                 }
                 "parse_csv" => {
@@ -4223,6 +4223,23 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Char(x), Value::Char(y)) => x == y,
         (Value::String(x), Value::String(y)) => x == y,
         _ => false,
+    }
+}
+
+/// The text of a failed `read_file`/`write_file`, as the native runtime reports it (C's `strerror`), so that
+/// both backends give a program the same message.
+fn file_error_text(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+        _ => {
+            // Elsewhere Rust prints the same `strerror` text followed by the error number.
+            let text = error.to_string();
+            match text.rfind(" (os error ") {
+                Some(end) => text[..end].to_string(),
+                None => text,
+            }
+        }
     }
 }
 

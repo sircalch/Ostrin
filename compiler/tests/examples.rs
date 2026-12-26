@@ -23906,3 +23906,115 @@ fn main() -> Void {
     assert!(native.status.success(), "{}", stderr(&native));
     assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
 }
+
+#[test]
+fn try_releases_locals_when_it_leaves_early() {
+    // `run_both` compiles with the leak check, which fails the native run when a managed local survives the exit.
+    let source = r#"record Box { name: String }
+fn fail(tag: String) -> Result<Void, String> { write_file("no/such/f", tag) }
+fn keep(tag: String) -> Result<Int, String> {
+    words = [tag + "1"]
+    kept = fail(tag)
+    try kept
+    Ok(words.length())
+}
+fn forward(tag: String) -> Result<Int, String> {
+    words = [tag + "2"]
+    try fail(tag) catch fn(e) { e }
+    Ok(1)
+}
+fn replace(tag: String) -> Result<Int, String> {
+    fallback = tag + "-fallback"
+    try fail(tag) catch fn(e) { fallback }
+    Ok(1)
+}
+fn wrap(tag: String) -> Result<Int, String> {
+    words = [tag + "3"]
+    try fail(tag) catch fn(e) { "wrapped " + e }
+    Ok(1)
+}
+fn looped(tag: String) -> Result<Int, String> {
+    outer = [tag + "4"]
+    for i in 0 until 3 {
+        inner = [tag + "5"]
+        if i == 1 {
+            try fail(tag)
+        }
+    }
+    Ok(1)
+}
+fn nothing() -> Option<Int> { None }
+fn first(tag: String) -> Option<Int> {
+    words = [tag + "6"]
+    n = try nothing()
+    Some(n)
+}
+fn local_forward(tag: String) -> Result<Int, String> {
+    words = [tag]
+    kept = fail(tag)
+    try kept catch fn(e) { e }
+    Ok(words.length())
+}
+fn local_wrap(tag: String) -> Result<Int, String> {
+    words = [tag]
+    kept = fail(tag)
+    try kept catch fn(e) { "w " + e }
+    Ok(words.length())
+}
+fn absent(tag: String) -> Result<Void, Option<String>> { Err(Some(tag + "-boom")) }
+fn unwrapped(tag: String) -> Result<Int, String> {
+    try absent(tag) catch fn(e) { e.unwrap() }
+    Ok(1)
+}
+fn defaulted(tag: String) -> Result<Int, String> {
+    kept = absent(tag)
+    try kept catch fn(e) { e.unwrap_or("none") }
+    Ok(1)
+}
+fn branched(tag: String) -> Result<Int, String> {
+    try absent(tag) catch fn(e) { if e.is_some() { e.unwrap() } else { "none" } }
+    Ok(1)
+}
+fn main() -> Void {
+    for i in 0 until 3 {
+        print(keep("a"))
+        print(forward("b"))
+        print(replace("c"))
+        print(wrap("d"))
+        print(looped("e"))
+        print(first("f"))
+        print(local_forward("g"))
+        print(local_wrap("h"))
+        print(unwrapped("i"))
+        print(defaulted("j"))
+        print(branched("k"))
+    }
+    match read_file("no/such/file") {
+        Ok(text) => print(text),
+        Err(message) => print(message),
+    }
+}
+"#;
+    let (interpreted, native) = run_both("try_early_exit", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert!(native.status.success(), "{}", stderr(&native));
+    let expected = stdout(&interpreted).replace('\r', "");
+    assert_eq!(stdout(&native).replace('\r', ""), expected);
+    assert!(
+        expected.contains("Err(i-boom)\nErr(j-boom)\nErr(k-boom)"),
+        "{expected}"
+    );
+    assert!(
+        expected.contains("Err(wrapped No such file or directory)"),
+        "{expected}"
+    );
+    assert!(
+        expected.trim().ends_with("No such file or directory"),
+        "{expected}"
+    );
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
