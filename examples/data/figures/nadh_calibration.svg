@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif">
+<style>.pt:hover{stroke:#1f2937;stroke-width:1.6px;stroke-opacity:1}.bar:hover{fill-opacity:1}.series:hover>path{stroke-width:3.5px}.pt,.bar,.boxplot,.violin,.hexbin-cell,.contourf-cell,.quiver,.streamplot{cursor:crosshair}.boxplot:hover{fill-opacity:0.42}.violin:hover,.hexbin-cell:hover,.contourf-cell:hover{fill-opacity:0.9}.quiver:hover>line{stroke-width:2.6px}.quiver:hover>polygon{filter:brightness(0.78)}.streamplot:hover{stroke-width:2.7px}</style>
+<rect width="640" height="400" fill="#ffffff"/>
+
+<text x="66" y="26" text-anchor="start" font-size="16" fill="#1f2937" font-weight="600">NADH calibration at 340 nm</text>
+<text x="66" y="45" text-anchor="start" font-size="12" fill="#6b7280">Six standards in triplicate, the least-squares line and the unknown sample</text>
+<defs><clipPath id="clip7798919189584856893"><rect x="66" y="62" width="554" height="286"/></clipPath></defs>
+<line x1="76.65" y1="62" x2="76.65" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="76.65" y1="348" x2="76.65" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="76.65" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.00</text>
+<line x1="129.92" y1="62" x2="129.92" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="129.92" y1="348" x2="129.92" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="129.92" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.01</text>
+<line x1="183.19" y1="62" x2="183.19" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="183.19" y1="348" x2="183.19" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="183.19" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.02</text>
+<line x1="236.46" y1="62" x2="236.46" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="236.46" y1="348" x2="236.46" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="236.46" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.03</text>
+<line x1="289.73" y1="62" x2="289.73" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="289.73" y1="348" x2="289.73" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="289.73" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.04</text>
+<line x1="343" y1="62" x2="343" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="343" y1="348" x2="343" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="343" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.05</text>
+<line x1="396.27" y1="62" x2="396.27" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="396.27" y1="348" x2="396.27" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="396.27" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.06</text>
+<line x1="449.54" y1="62" x2="449.54" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="449.54" y1="348" x2="449.54" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="449.54" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.07</text>
+<line x1="502.81" y1="62" x2="502.81" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="502.81" y1="348" x2="502.81" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="502.81" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.08</text>
+<line x1="556.08" y1="62" x2="556.08" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="556.08" y1="348" x2="556.08" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="556.08" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.09</text>
+<line x1="609.35" y1="62" x2="609.35" y2="348" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="609.35" y1="348" x2="609.35" y2="353" stroke="#9ca3af" stroke-width="1"/>
+<text x="609.35" y="366" text-anchor="middle" font-size="11" fill="#6b7280">0.10</text>
+<line x1="66" y1="335.42" x2="620" y2="335.42" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="335.42" x2="66" y2="335.42" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="339.42" text-anchor="end" font-size="11" fill="#6b7280">0.0</text>
+<line x1="66" y1="293.82" x2="620" y2="293.82" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="293.82" x2="66" y2="293.82" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="297.82" text-anchor="end" font-size="11" fill="#6b7280">0.1</text>
+<line x1="66" y1="252.22" x2="620" y2="252.22" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="252.22" x2="66" y2="252.22" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="256.22" text-anchor="end" font-size="11" fill="#6b7280">0.2</text>
+<line x1="66" y1="210.62" x2="620" y2="210.62" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="210.62" x2="66" y2="210.62" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="214.62" text-anchor="end" font-size="11" fill="#6b7280">0.3</text>
+<line x1="66" y1="169.02" x2="620" y2="169.02" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="169.02" x2="66" y2="169.02" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="173.02" text-anchor="end" font-size="11" fill="#6b7280">0.4</text>
+<line x1="66" y1="127.42" x2="620" y2="127.42" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="127.42" x2="66" y2="127.42" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="131.42" text-anchor="end" font-size="11" fill="#6b7280">0.5</text>
+<line x1="66" y1="85.82" x2="620" y2="85.82" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="61" y1="85.82" x2="66" y2="85.82" stroke="#9ca3af" stroke-width="1"/>
+<text x="58" y="89.82" text-anchor="end" font-size="11" fill="#6b7280">0.6</text>
+<g clip-path="url(#clip7798919189584856893)">
+<g class="viz-series" data-viz-series-id="0"><g class="series"><title>least squares</title><path d="M76.65 334.55 L87.31 329.38 L97.96 324.21 L108.62 319.04 L119.27 313.86 L129.92 308.69 L140.58 303.52 L151.23 298.35 L161.88 293.18 L172.54 288 L183.19 282.83 L193.85 277.66 L204.5 272.49 L215.15 267.32 L225.81 262.14 L236.46 256.97 L247.12 251.8 L257.77 246.63 L268.42 241.46 L279.08 236.29 L289.73 231.11 L300.38 225.94 L311.04 220.77 L321.69 215.6 L332.35 210.43 L343 205.25 L353.65 200.08 L364.31 194.91 L374.96 189.74 L385.62 184.57 L396.27 179.39 L406.92 174.22 L417.58 169.05 L428.23 163.88 L438.88 158.71 L449.54 153.54 L460.19 148.36 L470.85 143.19 L481.5 138.02 L492.15 132.85 L502.81 127.68 L513.46 122.5 L524.12 117.33 L534.77 112.16 L545.42 106.99 L556.08 101.82 L566.73 96.64 L577.38 91.47 L588.04 86.3 L598.69 81.13 L609.35 75.96" fill="none" stroke="#2563eb" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></g></g>
+<g class="viz-series" data-viz-series-id="1"><g fill="#dc2626" fill-opacity="0.78" stroke="#ffffff" stroke-width="0.6"><circle class="pt" data-viz-index="0" cx="76.65" cy="334.17" r="3.5"><title>standards: (0, 0.003)</title></circle><circle class="pt" data-viz-index="1" cx="76.65" cy="335" r="3.5"><title>standards: (0, 0.001)</title></circle><circle class="pt" data-viz-index="2" cx="76.65" cy="334.58" r="3.5"><title>standards: (0, 0.002)</title></circle><circle class="pt" data-viz-index="3" cx="183.19" cy="282.58" r="3.5"><title>standards: (0.02, 0.127)</title></circle><circle class="pt" data-viz-index="4" cx="183.19" cy="283.42" r="3.5"><title>standards: (0.02, 0.125)</title></circle><circle class="pt" data-viz-index="5" cx="183.19" cy="282.17" r="3.5"><title>standards: (0.02, 0.128)</title></circle><circle class="pt" data-viz-index="6" cx="289.73" cy="231" r="3.5"><title>standards: (0.04, 0.251)</title></circle><circle class="pt" data-viz-index="7" cx="289.73" cy="231.83" r="3.5"><title>standards: (0.04, 0.249)</title></circle><circle class="pt" data-viz-index="8" cx="289.73" cy="230.58" r="3.5"><title>standards: (0.04, 0.252)</title></circle><circle class="pt" data-viz-index="9" cx="396.27" cy="179.83" r="3.5"><title>standards: (0.06, 0.374)</title></circle><circle class="pt" data-viz-index="10" cx="396.27" cy="178.58" r="3.5"><title>standards: (0.06, 0.377)</title></circle><circle class="pt" data-viz-index="11" cx="396.27" cy="180.25" r="3.5"><title>standards: (0.06, 0.373)</title></circle><circle class="pt" data-viz-index="12" cx="502.81" cy="127" r="3.5"><title>standards: (0.08, 0.501)</title></circle><circle class="pt" data-viz-index="13" cx="502.81" cy="128.25" r="3.5"><title>standards: (0.08, 0.498)</title></circle><circle class="pt" data-viz-index="14" cx="502.81" cy="127.42" r="3.5"><title>standards: (0.08, 0.5)</title></circle><circle class="pt" data-viz-index="15" cx="609.35" cy="76.66" r="3.5"><title>standards: (0.1, 0.622)</title></circle><circle class="pt" data-viz-index="16" cx="609.35" cy="75" r="3.5"><title>standards: (0.1, 0.626)</title></circle><circle class="pt" data-viz-index="17" cx="609.35" cy="76.25" r="3.5"><title>standards: (0.1, 0.623)</title></circle></g></g>
+<g class="viz-series" data-viz-series-id="2"><g fill="#059669" fill-opacity="0.78" stroke="#ffffff" stroke-width="0.6"><circle class="pt" data-viz-index="0" cx="340.81" cy="206.32" r="6"><title>sample: (0.05, 0.31)</title></circle></g></g>
+</g>
+<line x1="66" y1="348" x2="620" y2="348" stroke="#9ca3af" stroke-width="1"/>
+<line x1="66" y1="62" x2="66" y2="348" stroke="#9ca3af" stroke-width="1"/>
+<text x="343" y="388" text-anchor="middle" font-size="12" fill="#1f2937">concentration / (mmol/L)</text>
+<text x="16" y="205" text-anchor="middle" font-size="12" fill="#1f2937" transform="rotate(-90 16 205)">absorbance</text>
+<g class="legend"><rect x="76" y="72" width="119.8" height="64" rx="6" fill="#ffffff" fill-opacity="0.88" stroke="#e5e7eb"/><g class="legend-item" data-viz-series-id="0"><line x1="83" y1="86" x2="99" y2="86" stroke="#2563eb" stroke-width="2.5"/><text x="104" y="90" text-anchor="start" font-size="11" fill="#1f2937">least squares</text></g><g class="legend-item" data-viz-series-id="1"><circle cx="91" cy="104" r="4" fill="#dc2626"/><text x="104" y="108" text-anchor="start" font-size="11" fill="#1f2937">standards</text></g><g class="legend-item" data-viz-series-id="2"><circle cx="91" cy="122" r="4" fill="#059669"/><text x="104" y="126" text-anchor="start" font-size="11" fill="#1f2937">sample</text></g></g>
+</svg>
