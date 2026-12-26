@@ -297,6 +297,7 @@ De mayor a menor precedencia (documento 08, §6, ya corregida tras la segunda re
 | E1055 | 03 | Método requerido de trait no implementado |
 | E1056 | 03 | `impl` que viola la regla de coherencia/orphan |
 | E1057 | 03 | Ciclo o declaraciones incompatibles en la herencia de traits |
+| E1058 | 11 | Uso no permitido de `Weak<T>` (destino que no es un `record`, comparación o envío entre tareas) |
 | E1060 | 05 | `match` no exhaustivo |
 | E1061 | 05 | Forma, campo o tipo de patrón inválido |
 | E1080 | 07 | Acceso a símbolo privado desde otro módulo |

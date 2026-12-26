@@ -77,6 +77,8 @@ enum CType {
     /// resolution; a `dyn` value's whole reason to exist is that its
     /// concrete type is erased, so there is no way around a vtable here.
     DynTrait(String),
+    /// `Weak<T>`: a managed box that points at a record without keeping it alive.
+    Weak(Box<CType>),
     /// A `List<T>`, heap-allocated and always by reference — like `Record`,
     /// not like `Enum` — to match `Value::List`'s own `Rc<RefCell<...>>`
     /// reference identity in the interpreter (two bindings sharing a list
@@ -161,6 +163,7 @@ fn is_reference_type(ty: &CType) -> bool {
         ty,
         CType::Str
             | CType::Record(_)
+            | CType::Weak(_)
             | CType::List(_)
             | CType::Map(..)
             | CType::Set(_)
@@ -286,6 +289,7 @@ fn recursive_record_names(records: &HashMap<String, Vec<(String, CType)>>) -> Ha
             | CType::Option(inner)
             | CType::Set(inner)
             | CType::Channel(inner)
+            | CType::Weak(inner)
             | CType::Task(inner)
             | CType::Array(inner)
             | CType::OkLit(inner)
@@ -386,6 +390,7 @@ fn c_type_name(ty: &CType) -> String {
         CType::Void => "void".to_string(),
         CType::Record(name) => format!("{name}*"),
         CType::Enum(name) => name.clone(),
+        CType::Weak(_) => "OstrinWeak*".to_string(),
         CType::DynTrait(name) => format!("{name}_Dyn"),
         CType::List(elem) => format!("{}*", list_struct_name(elem)),
         CType::Map(..) | CType::Set(_) | CType::Channel(_) | CType::Array(_) => {
@@ -532,6 +537,9 @@ fn map_type_with_subst(
         Type::Named(name, args) if name == "Channel" && args.len() == 1 => Ok(CType::Channel(
             Box::new(map_type_with_subst(&args[0], types, subst)?),
         )),
+        Type::Named(name, args) if name == "Weak" && args.len() == 1 => Ok(CType::Weak(Box::new(
+            map_type_with_subst(&args[0], types, subst)?,
+        ))),
         Type::Named(name, args) if name == "Task" && args.len() == 1 => Ok(CType::Task(Box::new(
             map_type_with_subst(&args[0], types, subst)?,
         ))),
@@ -867,6 +875,7 @@ typedef struct OstrinAllocation {\n\
     size_t refs;\n\
     void (*drop)(void*);\n\
     bool moved;\n\
+    void* weak;\n\
     struct OstrinAllocation* next;\n\
 } OstrinAllocation;\n\
 /* Live allocations live in a chained hash table keyed by pointer, so retain/release/free are O(1)\n\
@@ -1218,6 +1227,7 @@ static void ostrin_register_allocation_with_drop(void* ptr, size_t bytes, void (
     entry->refs = 1;\n\
     entry->drop = drop;\n\
     entry->moved = false;\n\
+    entry->weak = NULL;\n\
     if ((ostrin_allocation_count + 1) * 4 >= ostrin_bucket_count * 3) ostrin_table_grow();\n\
     ostrin_table_insert(entry);\n\
     ostrin_allocation_count++;\n\
@@ -1298,7 +1308,7 @@ static void* ostrin_realloc(void* old_ptr, size_t size) {\n\
     }\n\
     OstrinAllocation* entry = (OstrinAllocation*)malloc(sizeof *entry);\n\
     if (!entry) { ostrin_heap_unlock(); free(ptr); OSTRIN_OOM(); }\n\
-    entry->ptr = ptr; entry->refs = 1; entry->drop = NULL; entry->moved = false;\n\
+    entry->ptr = ptr; entry->refs = 1; entry->drop = NULL; entry->moved = false; entry->weak = NULL;\n\
     if ((ostrin_allocation_count + 1) * 4 >= ostrin_bucket_count * 3) ostrin_table_grow();\n\
     ostrin_table_insert(entry); ostrin_allocation_count++; ostrin_total_allocations++;\n\
     if (ostrin_allocation_count > ostrin_peak_allocation_count) ostrin_peak_allocation_count = ostrin_allocation_count;\n\
@@ -1335,6 +1345,18 @@ static void ostrin_retain(void* ptr) {\n\
     ostrin_heap_unlock();\n\
 }\n\
 \n\
+/* A weak box points at a record without owning it. There is one per target, remembered in the target's entry;\n\
+ * whichever of the two dies first clears the other's pointer. */\n\
+typedef struct OstrinWeak { void* target; } OstrinWeak;\n\
+static void ostrin_weak_box_drop(void* ptr) { (void)ptr; }\n\
+static void ostrin_weak_detach(OstrinAllocation* entry) {\n\
+    if (entry->weak) ((OstrinWeak*)entry->weak)->target = NULL;\n\
+    if (entry->drop == ostrin_weak_box_drop) {\n\
+        OstrinWeak* box = (OstrinWeak*)entry->ptr;\n\
+        OstrinAllocation** target = box->target ? ostrin_table_link(box->target) : NULL;\n\
+        if (target) (*target)->weak = NULL;\n\
+    }\n\
+}\n\
 static void ostrin_release(void* ptr) {\n\
     if (!ptr) return;\n\
     ostrin_heap_lock();\n\
@@ -1345,6 +1367,7 @@ static void ostrin_release(void* ptr) {\n\
             entry->refs--;\n\
         } else {\n\
             ostrin_str_cache_forget(ptr);\n\
+            ostrin_weak_detach(entry);\n\
             *link = entry->next;\n\
             ostrin_allocation_count--;\n\
             void (*drop)(void*) = entry->drop;\n\
@@ -1362,6 +1385,33 @@ static void ostrin_release_owned(void* ptr) {\n\
     if (!ptr) return;\n\
     ostrin_mark_task_handle_released(ptr);\n\
     ostrin_release(ptr);\n\
+}\n\
+static OstrinWeak* ostrin_weak_new(void* target) {\n\
+    OstrinWeak* box = (OstrinWeak*)ostrin_alloc_with_drop(sizeof *box, ostrin_weak_box_drop);\n\
+    box->target = NULL;\n\
+    OstrinWeak* existing = NULL;\n\
+    ostrin_heap_lock();\n\
+    OstrinAllocation** link = target ? ostrin_table_link(target) : NULL;\n\
+    if (link && (*link)->weak) {\n\
+        existing = (OstrinWeak*)(*link)->weak;\n\
+        OstrinAllocation** shared = ostrin_table_link(existing);\n\
+        if (shared) (*shared)->refs++;\n\
+    } else if (link) {\n\
+        box->target = target;\n\
+        (*link)->weak = box;\n\
+    }\n\
+    ostrin_heap_unlock();\n\
+    if (existing) { ostrin_release((void*)box); return existing; }\n\
+    return box;\n\
+}\n\
+/* Returns a new strong reference to the target, or NULL once it has been freed. */\n\
+static void* ostrin_weak_upgrade(OstrinWeak* box) {\n\
+    ostrin_heap_lock();\n\
+    void* target = box ? box->target : NULL;\n\
+    OstrinAllocation** link = target ? ostrin_table_link(target) : NULL;\n\
+    if (link && (*link)->refs != SIZE_MAX) (*link)->refs++;\n\
+    ostrin_heap_unlock();\n\
+    return target;\n\
 }\n\
 \nstatic size_t ostrin_peak_rss_kb(void) {\n\
 #if defined(_WIN64)\n\
@@ -2095,6 +2145,7 @@ fn mangle_ctype(ty: &CType) -> String {
         CType::Array(t) if matches!(**t, CType::Quantity(_)) => "Array_Float".to_string(),
         CType::Array(t) => format!("Array_{}", mangle_ctype(t)),
         CType::Channel(t) => format!("Channel_{}", mangle_ctype(t)),
+        CType::Weak(t) => format!("Weak_{}", mangle_ctype(t)),
         CType::Task(t) => format!("Task_{}", mangle_ctype(t)),
         CType::Option(inner) => format!("Option_{}", mangle_ctype(inner)),
         CType::NoneLit => "None".to_string(),
@@ -2159,6 +2210,7 @@ fn ctype_to_hir_ty(ty: &CType) -> Option<Ty> {
         CType::Array(inner) => Ty::Applied("Array".to_string(), vec![ctype_to_hir_ty(inner)?]),
         CType::Channel(inner) => Ty::Applied("Channel".to_string(), vec![ctype_to_hir_ty(inner)?]),
         CType::Task(inner) => Ty::Applied("Task".to_string(), vec![ctype_to_hir_ty(inner)?]),
+        CType::Weak(inner) => Ty::Applied("Weak".to_string(), vec![ctype_to_hir_ty(inner)?]),
         CType::Rng => Ty::Named("Rng".to_string()),
         CType::NoneLit | CType::OkLit(_) | CType::ErrLit(_) | CType::GenLit(..) => return None,
     })
@@ -2217,6 +2269,10 @@ fn ctype_to_hir_ty_with_instances(
         ),
         CType::Channel(inner) => Ty::Applied(
             "Channel".to_string(),
+            vec![ctype_to_hir_ty_with_instances(inner, instances)?],
+        ),
+        CType::Weak(inner) => Ty::Applied(
+            "Weak".to_string(),
             vec![ctype_to_hir_ty_with_instances(inner, instances)?],
         ),
         CType::Task(inner) => Ty::Applied(
@@ -3080,6 +3136,10 @@ impl<'a> Codegen<'a> {
             if self.coll_done.insert(mangle_ctype(ty)) {
                 self.pending_colls.push_back(ty.clone());
             }
+        }
+        if let CType::Weak(t) = ty {
+            self.register_list_types(t);
+            self.ensure_option(t);
         }
         if let CType::Channel(t) | CType::Task(t) = ty {
             self.register_list_types(t);
@@ -4508,6 +4568,9 @@ impl<'a> Codegen<'a> {
             Ty::Applied(n, args) if n == "Channel" && args.len() == 1 => {
                 CType::Channel(Box::new(self.ty_to_ctype(&args[0])?))
             }
+            Ty::Applied(n, args) if n == "Weak" && args.len() == 1 => {
+                CType::Weak(Box::new(self.ty_to_ctype(&args[0])?))
+            }
             Ty::Applied(n, args) if n == "Task" && args.len() == 1 => {
                 CType::Task(Box::new(self.ty_to_ctype(&args[0])?))
             }
@@ -5019,6 +5082,9 @@ impl<'a> Codegen<'a> {
             | (Ty::Applied(n, args), CType::Task(inner))
                 if (n == "Channel" || n == "Task") && args.len() == 1 =>
             {
+                self.ctype_agrees(&args[0], inner)
+            }
+            (Ty::Applied(n, args), CType::Weak(inner)) if n == "Weak" && args.len() == 1 => {
                 self.ctype_agrees(&args[0], inner)
             }
             (Ty::Named(n), CType::Record(m) | CType::Enum(m)) => n == m,
@@ -7661,6 +7727,28 @@ impl<'a> Codegen<'a> {
             };
             return Ok((payload, ty));
         }
+        if name == "Weak" && args.len() == 1 && !self.function_decls.contains_key(name) {
+            let (codes, types) = self.gen_args(args)?;
+            if !matches!(types[0], CType::Record(_)) {
+                return Err("'Weak' only refers to records".to_string());
+            }
+            let ty = CType::Weak(Box::new(types[0].clone()));
+            self.register_list_types(&ty);
+            // The weak box does not keep its argument, so a temporary record is released right away.
+            let fresh = match &args[0] {
+                Arg::Positional(e) | Arg::Named(_, e) => owned_call_argument(e, &types[0]),
+            };
+            return Ok((
+                with_released_argument(
+                    fresh,
+                    &codes[0],
+                    &c_type_name(&types[0]),
+                    "OstrinWeak*",
+                    |target| format!("ostrin_weak_new((void*)({target}))"),
+                ),
+                ty,
+            ));
+        }
         if name == "Some" && args.len() == 1 {
             let (codes, types) = self.gen_args(args)?;
             let ty = CType::Option(Box::new(types[0].clone()));
@@ -8182,7 +8270,8 @@ impl<'a> Codegen<'a> {
                 | CType::Option(_)
                 | CType::Result(..)
                 | CType::Record(_)
-                | CType::Enum(_) => {
+                | CType::Enum(_)
+                | CType::Weak(_) => {
                     // The text is a new string: a temporary receiver is done once it is built.
                     let release = owned_call_argument(obj, &obj_ty)
                         .then(|| release_owned_managed_value("__shown", &obj_ty))
@@ -8286,7 +8375,24 @@ impl<'a> Codegen<'a> {
         if matches!(obj_ty, CType::Option(_) | CType::Result(..))
             && matches!(method_name, "map" | "then" | "map_err")
         {
-            return self.gen_wrapper_combinator(&obj_code, &obj_ty, method_name, args);
+            // A temporary receiver (`w.upgrade().map(..)`) is released once the result, which holds its own
+            // references, has been built.
+            let release = owned_call_argument(obj, &obj_ty)
+                .then(|| release_owned_managed_value("__wrapper", &obj_ty))
+                .flatten();
+            let Some(release) = release else {
+                return self.gen_wrapper_combinator(&obj_code, &obj_ty, method_name, args);
+            };
+            let (code, ty) =
+                self.gen_wrapper_combinator("__wrapper", &obj_ty, method_name, args)?;
+            return Ok((
+                format!(
+                    "({{ {} __wrapper = {obj_code}; {} __combined = {code}; {release}; __combined; }})",
+                    c_type_name(&obj_ty),
+                    c_type_name(&ty)
+                ),
+                ty,
+            ));
         }
         let type_key = match &obj_ty {
             CType::Record(n) | CType::Enum(n) => Some(n.clone()),
@@ -8685,6 +8791,24 @@ impl<'a> Codegen<'a> {
                     Ok((format!("{name}_join({obj_code})"), if **t == CType::Void { CType::Void } else { (**t).clone() }))
                 }
             }
+            CType::Weak(t) if method_name == "upgrade" && args.is_empty() => {
+                let target = (**t).clone();
+                let option = CType::Option(Box::new(target.clone()));
+                self.register_list_types(&option);
+                let fresh = owned_call_argument(obj, &obj_ty);
+                let call = |weak: &str| {
+                    format!(
+                        "({{ {} __target = ({})ostrin_weak_upgrade({weak}); ({}){{ .has = __target != NULL, .value = __target }}; }})",
+                        c_type_name(&target),
+                        c_type_name(&target),
+                        c_type_name(&option)
+                    )
+                };
+                Ok((
+                    with_released_argument(fresh, &obj_code, "OstrinWeak*", &c_type_name(&option), call),
+                    option,
+                ))
+            }
             CType::Channel(t) => {
                 let t = (**t).clone();
                 let name = mangle_ctype(&obj_ty);
@@ -9028,6 +9152,8 @@ impl<'a> Codegen<'a> {
             CType::Float => Ok(format!("ostrin_float_to_string({code})")),
             CType::Bool => Ok(format!("(({code}) ? \"true\" : \"false\")")),
             CType::Str => Ok(code.to_string()),
+            // A literal: releasing it is a no-op, as for the text of a Bool.
+            CType::Weak(target) => Ok(format!("\"Weak<{}>\"", mangle_ctype(target))),
             CType::Quantity(_) => Ok(format!("ostrin_qty_to_string({code})")),
             CType::Array(e) if matches!(**e, CType::Quantity(_)) => {
                 let shown = self.show_expr("__qa_shown", &CType::Array(Box::new(CType::Float)))?;
@@ -9743,7 +9869,8 @@ impl<'a> Codegen<'a> {
             CType::GenLit(..) => {
                 return Err("cannot infer the enum instance to print here".to_string())
             }
-            CType::Fn(..) => ("%s\n", "\"<function>\"".to_string()),
+            CType::Fn(..) => ("%s\\n", "\"<function>\"".to_string()),
+            CType::Weak(target) => ("%s\\n", format!("\"Weak<{}>\"", mangle_ctype(target))),
             CType::Channel(_) | CType::Task(_) | CType::Rng => {
                 return Err("cannot 'print' a Task, Channel or Rng value".to_string())
             }

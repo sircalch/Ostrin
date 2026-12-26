@@ -2975,6 +2975,7 @@ fn is_known_effect_free_global(operation: &str) -> bool {
             | "trace"
             | "where"
             | "zeros"
+            | "Weak"
             | "Some"
             | "None"
             | "Ok"

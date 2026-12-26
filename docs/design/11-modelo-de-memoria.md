@@ -58,12 +58,12 @@ Para esos casos, Ostrin ofrece una referencia débil explícita:
 ```ostrin
 record Node {
     value: Int
-    mut parent: weak<Node>
+    mut parent: Weak<Node>
     mut children: List<Node>
 }
 ```
 
-- `weak<T>` no incrementa el contador de referencias del valor al que apunta — no lo mantiene vivo por sí sola.
+- `Weak<T>` no incrementa el contador de referencias del valor al que apunta — no lo mantiene vivo por sí sola.
 - Para usar el valor, hay que "promoverla" explícitamente: `.upgrade() -> Option<T>`, que da `Some(valor)` si todavía existe (y sí incrementa el contador mientras se usa ese `Some`), o `None` si ya fue liberado por otro lado.
 
 ```ostrin
@@ -72,7 +72,9 @@ if let Some(p) = node.parent.upgrade() {
 }
 ```
 
-El caso común (la inmensa mayoría del código, sin estructuras cíclicas mutables) nunca necesita `weak<T>` ni pensar en esto.
+**Estado (implementado):** `Weak(x)` crea la referencia a un `record` y `w.upgrade()` devuelve `Option<T>`. Mientras una variable en ámbito tenga el valor, `upgrade()` da `Some`. Un campo sin destino todavía se declara `Option<Weak<T>>`. Las referencias débiles no se comparan, no viajan por canales ni se capturan en `spawn` (error E1058); al imprimirse muestran `Weak<T>` sin seguir la referencia. El lenguaje no detecta ciclos: quien escribe el tipo elige qué lado es el débil.
+
+El caso común (la inmensa mayoría del código, sin estructuras cíclicas mutables) nunca necesita `Weak<T>` ni pensar en esto.
 
 ## 4. Liberación determinista de recursos — `trait Drop`
 

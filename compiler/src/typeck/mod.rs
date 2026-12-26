@@ -2665,6 +2665,12 @@ impl Checker {
             Expr::Spawn(block) => {
                 let free = free_vars_in_block(block);
                 for name in &free {
+                    if scope.get(name).is_some_and(|(ty, _)| mentions_weak(ty)) {
+                        self.push(
+                            "E1058",
+                            format!("'{name}' holds a weak reference, which cannot be captured by 'spawn'."),
+                        );
+                    }
                     if let Some((_, true)) = scope.get(name) {
                         self.push(
                             "E1100",
@@ -2686,10 +2692,14 @@ impl Checker {
                 if let Some(c) = capacity {
                     self.infer_expr(c, scope);
                 }
-                Ty::Applied(
-                    "Channel".to_string(),
-                    vec![self.resolve_type_in_context(element_type)],
-                )
+                let element = self.resolve_type_in_context(element_type);
+                if mentions_weak(&element) {
+                    self.push(
+                        "E1058",
+                        "A weak reference cannot be sent between tasks.".to_string(),
+                    );
+                }
+                Ty::Applied("Channel".to_string(), vec![element])
             }
         }
     }
@@ -3118,6 +3128,13 @@ impl Checker {
 
     fn check_binary(&mut self, op: BinOp, lt: Ty, rt: Ty) -> Ty {
         use BinOp::*;
+        if matches!(op, Eq | NotEq) && (mentions_weak(&lt) || mentions_weak(&rt)) {
+            self.push(
+                "E1058",
+                "Weak references cannot be compared; compare what 'upgrade()' returns.".to_string(),
+            );
+            return Ty::Bool;
+        }
         if lt == Ty::Unknown || rt == Ty::Unknown {
             return match op {
                 Eq | NotEq | Lt | Gt | LtEq | GtEq | And | Or => Ty::Bool,
@@ -3831,6 +3848,12 @@ impl Checker {
             }
             if let Some(result) = self.check_science_call(name, &arg_types) {
                 return result;
+            }
+            if name == "Weak"
+                && !self.functions.contains_key(name)
+                && !self.record_fields.contains_key(name)
+            {
+                return self.check_weak_new(&arg_types);
             }
             if name == "rng" {
                 if arg_types.len() != 1 || (arg_types[0] != Ty::Int && arg_types[0] != Ty::Unknown)
@@ -4985,6 +5008,7 @@ impl Checker {
                         | "Option"
                         | "Result"
                         | "Channel"
+                        | "Weak"
                         | "Task"
                         | "Measurement"
                         | "Rng"
@@ -5222,6 +5246,32 @@ impl Checker {
                 Box::new(self.resolve_type_in_context(ret)),
             ),
             _ => resolve_type_with_subst(ty, &HashMap::new()),
+        }
+    }
+
+    /// `Weak(x)`: a reference that does not keep the record `x` alive.
+    fn check_weak_new(&mut self, arg_types: &[Ty]) -> Ty {
+        let [target] = arg_types else {
+            self.push("E1041", "'Weak' expects one record.".to_string());
+            return Ty::Unknown;
+        };
+        if !self.can_be_weak(target) {
+            self.push(
+                "E1058",
+                format!(
+                    "'Weak' only refers to records, not '{}'.",
+                    target.describe()
+                ),
+            );
+        }
+        Ty::Applied("Weak".to_string(), vec![target.clone()])
+    }
+
+    fn can_be_weak(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(name) | Ty::Applied(name, _) => self.record_fields.contains_key(name),
+            Ty::Generic(_) | Ty::Unknown => true,
+            _ => false,
         }
     }
 
@@ -5634,6 +5684,16 @@ fn root_binding_name(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// Whether a value of this type is, or directly contains, a weak reference.
+fn mentions_weak(ty: &Ty) -> bool {
+    match ty {
+        Ty::Applied(name, args) => name == "Weak" || args.iter().any(mentions_weak),
+        Ty::List(inner) | Ty::Set(inner) => mentions_weak(inner),
+        Ty::Map(key, value) => mentions_weak(key) || mentions_weak(value),
+        _ => false,
+    }
+}
+
 fn iterator_element_type(ty: &Ty) -> Option<Ty> {
     match ty {
         Ty::List(element) | Ty::Set(element) => Some((**element).clone()),
@@ -5660,6 +5720,7 @@ fn check_concurrency_method(
             Some(0)
         }
         ("Channel", "send") => Some(1),
+        ("Weak", "upgrade") => Some(0),
         _ => None,
     }?;
     if arg_types.len() != expected_count {
@@ -5682,6 +5743,7 @@ fn check_concurrency_method(
         ("Task", "cancel") => Some(Ty::Bool),
         ("Channel", "receive") => Some(Ty::Applied("Option".to_string(), vec![element_type])),
         ("Channel", "close") => Some(Ty::Void),
+        ("Weak", "upgrade") => Some(Ty::Applied("Option".to_string(), vec![element_type])),
         ("Channel", "send") => {
             if !compatible(&element_type, &arg_types[0]) {
                 errors.push(TypeError {
@@ -6332,6 +6394,7 @@ fn is_unknown_builtin_method(receiver_ty: &Ty, method: &str) -> bool {
             "count" | "keys" | "values" | "get" | "remove" | "contains_key" | "set"
         ),
         Ty::Set(_) => !matches!(method, "count" | "contains" | "add" | "remove"),
+        Ty::Applied(name, _) if name == "Weak" => method != "upgrade",
         _ => false,
     }
 }
