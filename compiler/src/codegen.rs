@@ -518,6 +518,11 @@ fn map_type_with_subst(
             "TemperaturePoint" => Ok(CType::TemperaturePoint),
             other if types.records.contains(other) => Ok(CType::Record(other.to_string())),
             other if types.enums.contains(other) => Ok(CType::Enum(other.to_string())),
+            // A dimension written as a type argument (`Box<Length>`) is the quantity of that dimension, the same
+            // binding a generic instance gets when the dimension is inferred.
+            other if crate::types::is_dimension_name(other) => {
+                Ok(CType::Quantity(crate::types::dimension_from_name(other)))
+            }
             _ => Err(format!(
                 "type '{}' is not supported by the native backend yet",
                 type_to_string(ty)
@@ -4603,6 +4608,10 @@ impl<'a> Codegen<'a> {
             }
             Ty::Named(n) if self.record_names.contains(n) => CType::Record(n.clone()),
             Ty::Named(n) if self.enum_names.contains(n) => CType::Enum(n.clone()),
+            // A dimension written as a type argument (`Box<Length>`) reaches the HIR by name.
+            Ty::Named(n) if crate::types::is_dimension_name(n) => {
+                CType::Quantity(crate::types::dimension_from_name(n))
+            }
             Ty::Dyn(t) => CType::DynTrait(t.clone()),
             Ty::Generic(name) => self.subst_stack.last()?.get(name)?.clone(),
             _ => return None,
@@ -4621,6 +4630,18 @@ impl<'a> Codegen<'a> {
             }
             self.register_hir_type(&function.ret);
             self.register_hir_block_types(&function.body);
+        }
+    }
+
+    /// Publishes to the IR emitter the generic record instances registered since its table was built, including
+    /// those a type has only logged so far.
+    fn add_record_fields(&mut self, records: &mut crate::ir_c::RecordFields) {
+        // An instance that cannot be registered is reported by the code path that needs it.
+        let _ = self.flush_instances();
+        for (name, fields) in &self.records {
+            records
+                .entry(name.clone())
+                .or_insert_with(|| fields.iter().map(|(field, _)| field.clone()).collect());
         }
     }
 
@@ -10844,6 +10865,7 @@ fn generate_impl(
         );
         let mut body = String::new();
         codegen.current_file = f.source_file.clone();
+        codegen.add_record_fields(&mut ir_records);
         let from_ir = match (&ir, std::env::var_os("OSTRIN_NO_IR_CODEGEN")) {
             (Some(program), None) => program
                 .functions
@@ -11821,6 +11843,7 @@ fn generate_impl(
                         .map(|name| (name.clone(), name)),
                 );
                 known_functions.insert(job.c_name.clone(), job.c_name.clone());
+                codegen.add_record_fields(&mut ir_records);
                 let generated = crate::ir_c::generate_with_dyn_metadata(
                     &function,
                     &known_functions,

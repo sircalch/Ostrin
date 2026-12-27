@@ -24057,3 +24057,83 @@ fn main() -> Void {
     assert!(native.status.success(), "{}", stderr(&native));
     assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
 }
+
+#[test]
+fn dimension_arguments_of_generic_records_compile_and_stay_on_the_typed_backend() {
+    // `Box<Length>` written by hand used to be refused by the native backend, and reading a field of an instance
+    // first seen inside a generic body sent the function to the AST code generator.
+    let source = r#"record Box<D> {
+    n: Float
+}
+
+fn written() -> Box<Length> { Box<Length> { n: 2.0 } }
+fn bound<D: Dimension>(q: Quantity<D>) -> Float {
+    b = Box<D> { n: q.value() }
+    b.n
+}
+fn inner<D: Dimension>(q: Quantity<D>) -> Box<D> { Box<D> { n: q.value() } }
+fn outer<D: Dimension>(q: Quantity<D>) -> Float { inner(q).n }
+
+fn main() -> Void {
+    print(written().n)
+    print(bound(3.0 m))
+    print(outer(4.0 s))
+}
+"#;
+    let (interpreted, native) = run_both("dimension_record_arguments", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), "2\n3\n4");
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), "2\n3\n4");
+
+    let file = temp_source("dimension-record-arguments.ostrin", source);
+    let report = run(&["--native-type-report", &file]);
+    assert!(report.status.success(), "{}", stderr(&report));
+    assert!(
+        stdout(&report).contains("ast-fallback: 0"),
+        "{}",
+        stdout(&report)
+    );
+}
+
+#[test]
+fn user_types_named_like_dimensions_keep_their_own_names() {
+    // `enum Length` or `enum Energy` must not be taken for the dimension when a container type is named.
+    let source = r#"enum Length {
+    Short
+    Long
+}
+enum Energy {
+    Low(label: String)
+    High
+}
+record Power {
+    watts: Float
+}
+
+fn count(m: Map<Int, Length>) -> Int { m.count() }
+fn names(m: Map<Int, Energy>) -> Int { m.count() }
+fn pick(x: Option<Length>) -> List<Length> { [x.unwrap()] }
+fn powers(m: Map<Int, Power>) -> Int { m.count() }
+
+fn main() -> Void {
+    mut a = Map<Int, Length>()
+    a.set(1, Short)
+    a.set(2, Long)
+    print(count(a))
+    mut b = Map<Int, Energy>()
+    b.set(1, Low("a" + "b"))
+    b.set(2, High)
+    print(names(b))
+    print(pick(Some(Long)).length())
+    mut c = Map<Int, Power>()
+    c.set(1, Power { watts: 2.0 })
+    print(powers(c))
+}
+"#;
+    let (interpreted, native) = run_both("types_named_like_dimensions", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), "2\n2\n1\n1");
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), "2\n2\n1\n1");
+}
