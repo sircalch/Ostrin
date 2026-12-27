@@ -1,6 +1,6 @@
 # Ostrin — estado del proyecto y plan de avance
 
-*Actualización 2026-12-26: los argumentos de dimensión escritos (`Box<Length>`) compilan en nativo. Cuentas: 369 ejemplos, 491 pruebas de integración.*
+*Actualización 2026-12-26: los argumentos de dimensión escritos (`Box<Length>`) compilan en nativo. Cuentas: 369 ejemplos, 492 pruebas de integración.*
 
 *Actualización 2026-12-26: `std.measurements.standard_uncertainty` devuelve la incertidumbre con su dimensión. Cuentas: 369 ejemplos, 490 pruebas de integración.*
 
@@ -652,7 +652,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 491 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 492 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

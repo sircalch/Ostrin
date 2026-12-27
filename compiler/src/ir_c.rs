@@ -108,7 +108,12 @@ fn mangle_record_type(ty: &Ty, records: &RecordFields) -> String {
         Ty::String => "String".to_string(),
         Ty::Void => "Void".to_string(),
         // A dimension written as a type argument (`Box<Length>`) names the same instance as the inferred one.
-        Ty::Named(name) if !records.contains_key(name) && crate::types::is_dimension_name(name) => {
+        // A user's record or enum may carry a dimension's name (`enum Length`); it stays itself.
+        Ty::Named(name)
+            if !records.contains_key(name)
+                && !records.contains_key(&enum_marker(name))
+                && crate::types::is_dimension_name(name) =>
+        {
             mangle_record_type(
                 &Ty::Quantity(crate::types::dimension_from_name(name)),
                 records,

@@ -24095,3 +24095,45 @@ fn main() -> Void {
         stdout(&report)
     );
 }
+
+#[test]
+fn user_types_named_like_dimensions_keep_their_own_names() {
+    // `enum Length` or `enum Energy` must not be taken for the dimension when a container type is named.
+    let source = r#"enum Length {
+    Short
+    Long
+}
+enum Energy {
+    Low(label: String)
+    High
+}
+record Power {
+    watts: Float
+}
+
+fn count(m: Map<Int, Length>) -> Int { m.count() }
+fn names(m: Map<Int, Energy>) -> Int { m.count() }
+fn pick(x: Option<Length>) -> List<Length> { [x.unwrap()] }
+fn powers(m: Map<Int, Power>) -> Int { m.count() }
+
+fn main() -> Void {
+    mut a = Map<Int, Length>()
+    a.set(1, Short)
+    a.set(2, Long)
+    print(count(a))
+    mut b = Map<Int, Energy>()
+    b.set(1, Low("a" + "b"))
+    b.set(2, High)
+    print(names(b))
+    print(pick(Some(Long)).length())
+    mut c = Map<Int, Power>()
+    c.set(1, Power { watts: 2.0 })
+    print(powers(c))
+}
+"#;
+    let (interpreted, native) = run_both("types_named_like_dimensions", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), "2\n2\n1\n1");
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), "2\n2\n1\n1");
+}
