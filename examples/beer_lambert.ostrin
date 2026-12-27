@@ -6,6 +6,7 @@
 //
 // Run from the examples directory:  cd examples && ostrinc --run beer_lambert.ostrin
 import std.data
+import std.measurements
 import std.viz
 
 fn column(path: String, names: List<String>, name: String) -> Result<Array<Float>, String> {
@@ -54,8 +55,9 @@ fn report() -> Result<Bool, String> {
     signal = readings.sum() / (readings.length() as Float)
     estimate = try data.invert_line(line, signal, readings.length())
     millimolar = 1.0 mmol / 1.0 L
-    sample = estimate.value * millimolar
-    uncertainty = estimate.standard_error * millimolar
+    measured = try measurements.from_quantity_source(estimate.value * millimolar, estimate.standard_error * millimolar, "calibration", "NADH sample")
+    sample = measured.value
+    uncertainty = try measurements.standard_uncertainty(measured)
     print("sample = ${places(sample / millimolar, 5)} +/- ${places(uncertainty / millimolar, 5)} mmol/L")
 
     mass = sample * (0.25 L) * (663.43 g / (1.0 mol))

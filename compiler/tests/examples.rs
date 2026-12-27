@@ -19878,7 +19878,7 @@ fn std_measurements_scalar_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/measurements.ostrin "))
         .unwrap_or_else(|| panic!("missing std.measurements source report: {report_text}"));
     assert!(
-        measurement_source.contains("ir=53")
+        measurement_source.contains("ir=54")
             && measurement_source.contains("hir=0")
             && measurement_source.contains("ast=0"),
         "measurement lowering regressed: {measurement_source}"
@@ -24017,4 +24017,43 @@ fn main() -> Void {
         "{}",
         stderr(&native)
     );
+}
+
+#[test]
+fn std_measurements_standard_uncertainty_keeps_its_dimension() {
+    let source = r#"import std.measurements
+
+fn report() -> Result<Bool, String> {
+    mmolar = 1.0 mmol / 1.0 L
+    a = try measurements.from_quantity_source(2.0 * mmolar, 0.03 * mmolar, "a", "first")
+    b = try measurements.from_quantity_source(1.0 * mmolar, 0.04 * mmolar, "b", "second")
+    total = try measurements.add_quantity(a, b)
+    combined = try measurements.standard_uncertainty(total)
+    print(combined / mmolar)
+    difference = try measurements.sub_quantity(a, a)
+    cancelled = try measurements.standard_uncertainty(difference)
+    print(cancelled / mmolar)
+    exact = try measurements.exact_quantity(5.0 m)
+    none = try measurements.standard_uncertainty(exact)
+    print(none / (1.0 m))
+    length = try measurements.from_quantity_source(3.0 m, 2.0 cm, "l", "tape")
+    spread = try measurements.standard_uncertainty(length)
+    print(spread)
+    print(spread / (1.0 cm))
+    Ok(true)
+}
+
+fn main() -> Void {
+    match report() {
+        Ok(_) => print("done"),
+        Err(message) => print(message),
+    }
+}
+"#;
+    let (interpreted, native) = run_both("standard_uncertainty", source);
+    let expected = "0.05\n0\n0\n2 cm\n2\ndone";
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
 }

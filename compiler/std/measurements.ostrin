@@ -568,9 +568,9 @@ pub fn sub_quantity<D: Dimension>(
     }
 }
 
-pub fn quantity_uncertainty<D: Dimension>(
-    measurement: Measurement<Quantity<D>>
-) -> Result<CoherentUncertainty<D>, String> {
+// The combined uncertainty in coherent SI units. Its result carries no dimension, so both public functions below
+// can call it from generic code and stay on the typed native backend.
+fn coherent_sigma<D: Dimension>(measurement: Measurement<Quantity<D>>) -> Result<Float, String> {
     if not measurement.known {
         return Err(measurement.reason)
     }
@@ -601,10 +601,7 @@ pub fn quantity_uncertainty<D: Dimension>(
         if not is_finite(scaled_value) {
             return Err("measurement uncertainty overflowed")
         }
-        return Ok(CoherentUncertainty<D> {
-            dimension_key: measurement.value.dimension_key(),
-            value: scaled_value,
-        })
+        return Ok(scaled_value)
     }
     mut variance_value = 0.0
     for source in measurement.sources {
@@ -622,10 +619,41 @@ pub fn quantity_uncertainty<D: Dimension>(
     if not is_finite(uncertainty_value) {
         return Err("measurement uncertainty overflowed")
     }
-    Ok(CoherentUncertainty<D> {
-        dimension_key: measurement.value.dimension_key(),
-        value: uncertainty_value,
-    })
+    Ok(uncertainty_value)
+}
+
+pub fn quantity_uncertainty<D: Dimension>(
+    measurement: Measurement<Quantity<D>>
+) -> Result<CoherentUncertainty<D>, String> {
+    match coherent_sigma(measurement) {
+        Ok(sigma) => Ok(CoherentUncertainty<D> {
+            dimension_key: measurement.value.dimension_key(),
+            value: sigma,
+        }),
+        Err(message) => Err(message),
+    }
+}
+
+// The combined standard uncertainty as a quantity of the measurement's own dimension, so it divides by units and
+// prints like the value does. It is expressed in the unit of the largest contribution; an exact measurement gives
+// zero in the value's unit.
+pub fn standard_uncertainty<D: Dimension>(measurement: Measurement<Quantity<D>>) -> Result<Quantity<D>, String> {
+    match coherent_sigma(measurement) {
+        Ok(sigma) => {
+            mut result = measurement.value * 0.0
+            mut largest = 0.0
+            for source in measurement.sources {
+                canonical = abs(source.contribution.value() * source.contribution.unit_scale())
+                if canonical > largest {
+                    largest = canonical
+                    signed = source.contribution.value() * source.contribution.unit_scale()
+                    result = source.contribution * (sigma / signed)
+                }
+            }
+            Ok(result)
+        },
+        Err(message) => Err(message),
+    }
 }
 
 // An absolute temperature reading kept as a reference point plus a measured interval.

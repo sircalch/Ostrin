@@ -663,3 +663,10 @@ de procedencia de [`23-motor-de-visualizacion.md`](23-motor-de-visualizacion.md)
 - No afirmar novedad académica por integrar ideas ya presentes en GUM, Measurements.jl o
   uncertainties.
 
+
+## Incertidumbre como cantidad
+
+`quantity_uncertainty` devuelve `CoherentUncertainty<D>`, cuyo `value` es un número en unidades SI
+coherentes: la dimensión solo está en el tipo. `standard_uncertainty` devuelve el mismo resultado como
+`Quantity<D>`, expresado en la unidad de la contribución mayor, de modo que `u / (1.0 mmol / 1.0 L)` es
+correcto sin conocer el factor SI. Una medición exacta da cero en la unidad de su valor.

@@ -4,6 +4,9 @@
 
 ### Libraries
 
+- `std.measurements`: `standard_uncertainty` returns the combined uncertainty as a
+  quantity of the measurement's dimension; `quantity_uncertainty` keeps returning the
+  bare number in coherent SI units.
 - `std.data`: `fit_line` returns a calibration line with the standard errors of slope and
   intercept, and `invert_line` reads an unknown off it with its uncertainty.
   `examples/beer_lambert.ostrin` is a complete laboratory case built on them.
@@ -243,7 +246,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 489-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 490-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 
