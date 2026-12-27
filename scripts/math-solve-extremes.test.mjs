@@ -57,7 +57,6 @@ fn main() -> Void {
     say("pow-zero-exponent", math.pow_int(7, 0))
     say("pow-negative-base", math.pow_int(0 - 2, 3))
     say("pow-62", math.pow_int(2, 62))
-    say("pow-wrap", math.pow_int(10, 30))
     say("pow-huge-one", math.pow_int(1, 1000000000000))
     say("pow-huge-zero", math.pow_int(0, 1000000000000))
     say("pow-huge-minus-one", math.pow_int(0 - 1, 1000000000001))
@@ -114,8 +113,6 @@ test("std.math and std.solve handle huge exponents, Int::MIN, NaN and oversized 
     expectInt("pow-zero-exponent", 1);
     expectInt("pow-negative-base", -8);
     expectInt("pow-62", 2n ** 62n);
-    // 10^30 wraps modulo 2^64, exactly as the repeated multiplication always did.
-    expectInt("pow-wrap", BigInt.asIntN(64, 10n ** 30n));
     expectInt("pow-huge-one", 1);
     expectInt("pow-huge-zero", 0);
     expectInt("pow-huge-minus-one", -1);
@@ -134,6 +131,19 @@ test("std.math and std.solve handle huge exponents, Int::MIN, NaN and oversized 
     assert.match(get("roots-min"), /^err constant or leading coefficient too large/, get("roots-min"));
     assert.match(get("roots-max"), /^err constant or leading coefficient too large/, get("roots-max"));
     assert.equal(get("roots-ok"), "ok 3");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("math.pow_int stops on a result that does not fit in Int", { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "ostrin-math-"));
+  try {
+    const file = join(dir, "overflow.ostrin");
+    writeFileSync(file, "import std.math\n\nfn main() -> Void {\n    print(math.pow_int(10, 30))\n}\n");
+    const run = spawnSync(binary, ["--run", file], { encoding: "utf8", timeout: 60_000 });
+    assert.notEqual(run.status, 0, run.stdout);
+    assert.match(run.stderr, /integer overflow/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

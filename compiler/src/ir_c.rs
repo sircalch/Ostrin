@@ -107,6 +107,13 @@ fn mangle_record_type(ty: &Ty, records: &RecordFields) -> String {
         Ty::Char => "Char".to_string(),
         Ty::String => "String".to_string(),
         Ty::Void => "Void".to_string(),
+        // A dimension written as a type argument (`Box<Length>`) names the same instance as the inferred one.
+        Ty::Named(name) if !records.contains_key(name) && crate::types::is_dimension_name(name) => {
+            mangle_record_type(
+                &Ty::Quantity(crate::types::dimension_from_name(name)),
+                records,
+            )
+        }
         Ty::Named(name) => name.clone(),
         Ty::Applied(name, args)
             if matches!(

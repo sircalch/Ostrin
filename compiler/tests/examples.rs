@@ -24057,3 +24057,41 @@ fn main() -> Void {
     assert!(native.status.success(), "{}", stderr(&native));
     assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
 }
+
+#[test]
+fn dimension_arguments_of_generic_records_compile_and_stay_on_the_typed_backend() {
+    // `Box<Length>` written by hand used to be refused by the native backend, and reading a field of an instance
+    // first seen inside a generic body sent the function to the AST code generator.
+    let source = r#"record Box<D> {
+    n: Float
+}
+
+fn written() -> Box<Length> { Box<Length> { n: 2.0 } }
+fn bound<D: Dimension>(q: Quantity<D>) -> Float {
+    b = Box<D> { n: q.value() }
+    b.n
+}
+fn inner<D: Dimension>(q: Quantity<D>) -> Box<D> { Box<D> { n: q.value() } }
+fn outer<D: Dimension>(q: Quantity<D>) -> Float { inner(q).n }
+
+fn main() -> Void {
+    print(written().n)
+    print(bound(3.0 m))
+    print(outer(4.0 s))
+}
+"#;
+    let (interpreted, native) = run_both("dimension_record_arguments", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), "2\n3\n4");
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), "2\n3\n4");
+
+    let file = temp_source("dimension-record-arguments.ostrin", source);
+    let report = run(&["--native-type-report", &file]);
+    assert!(report.status.success(), "{}", stderr(&report));
+    assert!(
+        stdout(&report).contains("ast-fallback: 0"),
+        "{}",
+        stdout(&report)
+    );
+}

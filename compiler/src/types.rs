@@ -659,6 +659,21 @@ pub fn named_dimension(name: &str) -> Option<Dimension> {
     })
 }
 
+/// Whether a type name is a dimension the language defines, base or derived.
+pub fn is_dimension_name(name: &str) -> bool {
+    named_dimension(name).is_some()
+        || matches!(
+            name,
+            "Mass"
+                | "Length"
+                | "Time"
+                | "ElectricCurrent"
+                | "Temperature"
+                | "AmountOfSubstance"
+                | "LuminousIntensity"
+        )
+}
+
 /// Una dimensión escrita por el usuario: derivada con nombre o base.
 pub fn dimension_from_name(name: &str) -> Dimension {
     named_dimension(name).unwrap_or_else(|| dim_single(name))
