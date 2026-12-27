@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-27: los valores del intérprete ocupan 72 bytes en vez de 128 y la compilación de publicación usa LTO ligero; los bucles van cerca de un 15 % más rápido y las llamadas cerca de un 10 %. Cuentas: 369 ejemplos, 494 pruebas de integración.*
+
 *Actualización 2026-12-26: el código nativo libera las colecciones y argumentos temporales, y `Set.remove` libera el elemento. Cuentas: 369 ejemplos, 494 pruebas de integración.*
 
 *Actualización 2026-12-26: los argumentos de dimensión escritos (`Box<Length>`) compilan en nativo. Cuentas: 369 ejemplos, 492 pruebas de integración.*
