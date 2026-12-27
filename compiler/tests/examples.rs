@@ -24137,3 +24137,149 @@ fn main() -> Void {
     assert!(native.status.success(), "{}", stderr(&native));
     assert_eq!(stdout(&native).trim().replace('\r', ""), "2\n2\n1\n1");
 }
+
+#[test]
+fn temporary_collections_and_arguments_are_released() {
+    // Receivers, keys, values and elements made for one call, and the item `Set.remove` takes out.
+    let receivers = r#"enum Size {
+    Short
+    Long
+}
+fn make(x: Option<Size>) -> List<Size> {
+    s = x.unwrap()
+    [s]
+}
+fn words(x: Option<Size>) -> List<String> { ["a" + "b", "c"] }
+fn table(x: Option<Size>) -> Map<Int, String> {
+    mut m = Map<Int, String>()
+    m.set(1, "x" + "y")
+    m
+}
+fn main() -> Void {
+    print(make(Some(Long)).length())
+    print(words(Some(Short)).length())
+    print(table(Some(Long)).count())
+    print(["q" + "r", "s"].length())
+    print(words(Some(Long)).filter(fn(w) { w.length() > 1 }).length())
+    print(table(Some(Long)).contains_key(1))
+    o = Some(Long)
+    kept = make(o)
+    print(kept.length())
+    print(make(o).length() + make(o).length())
+}
+"#;
+    let arguments = r#"enum Size {
+    Short
+    Long
+}
+fn check(x: Option<Size>) -> Int {
+    mut m = Map<String, String>()
+    m.set("k" + "1", "v" + "1")
+    m.set("k" + "1", "v" + "2")
+    print(m.get("k" + "1").unwrap())
+    print(m.contains_key("k" + "1"))
+    print(m.remove("k" + "1").unwrap())
+    mut s = Set<String>()
+    s.add("a" + "b")
+    s.add("a" + "b")
+    print(s.contains("a" + "b"))
+    s.remove("a" + "b")
+    s.count()
+}
+fn main() -> Void { print(check(Some(Long))) }
+"#;
+    for (name, source, expected) in [
+        (
+            "temporary_receivers",
+            receivers,
+            "1\n2\n1\n2\n1\ntrue\n1\n2",
+        ),
+        ("temporary_arguments", arguments, "v2\ntrue\nv2\ntrue\n0"),
+    ] {
+        let (interpreted, native) = run_both(name, source);
+        assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+        assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+        assert!(native.status.success(), "{}", stderr(&native));
+        assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+        assert!(
+            stderr(&native).contains("live_allocations=0"),
+            "{name}: {}",
+            stderr(&native)
+        );
+    }
+}
+
+#[test]
+fn maps_keep_their_own_reference_to_options_results_and_enums() {
+    // A value stored in a map must outlive the temporary or local it came from.
+    let source = r#"enum Tag {
+    Named(label: String)
+    Empty
+}
+fn text(t: Tag) -> String {
+    match t {
+        Named(label) => label,
+        Empty => "-",
+    }
+}
+fn key() -> String { "k" + "1" }
+fn make(s: String) -> Map<String, String> {
+    mut m = Map<String, String>()
+    m.set(key(), s)
+    m
+}
+fn options() -> Map<Int, Option<String>> {
+    mut m = Map<Int, Option<String>>()
+    m.set(1, Some("a" + "b"))
+    o = Some("c" + "d")
+    m.set(2, o)
+    m.set(2, o)
+    m
+}
+fn tags() -> Map<Int, Tag> {
+    mut m = Map<Int, Tag>()
+    m.set(1, Named("e" + "f"))
+    t = Named("g" + "h")
+    m.set(2, t)
+    m.set(2, t)
+    m.set(1, Empty)
+    m.set(1, Named("i" + "j"))
+    m
+}
+fn run() -> Void {
+    print(make("ostrin_fn_key()").get(key()).unwrap())
+    mut m = options()
+    noise = "z" + "w"
+    print(m.get(1).unwrap().unwrap())
+    print(m.get(2).unwrap().unwrap())
+    print(m.values().length())
+    gone = m.remove(1)
+    print(gone.unwrap().unwrap())
+    t = tags()
+    print(text(t.get(1).unwrap()))
+    print(text(t.get(2).unwrap()))
+    mut r = Map<Int, Result<String, String>>()
+    r.set(1, Ok("o" + "k"))
+    r.set(2, Err("n" + "o"))
+    r.set(1, Ok("y" + "es"))
+    print(r.count())
+    print(r.get(1).unwrap().unwrap())
+    mut lists = Map<Int, List<String>>()
+    lists.set(1, ["p" + "q"])
+    print(lists.get(1).unwrap()[0])
+    print(noise)
+}
+fn main() -> Void { run() }
+"#;
+    let expected = "ostrin_fn_key()\nab\ncd\n2\nab\nij\ngh\n2\nyes\npq\nzw";
+    let (interpreted, native) = run_both("map_aggregate_values", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}

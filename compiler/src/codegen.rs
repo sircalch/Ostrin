@@ -8265,11 +8265,17 @@ impl<'a> Codegen<'a> {
     ) -> Result<(String, CType), String> {
         let (obj_code, obj_ty) = self.gen_expr(obj)?;
         // A fresh receiver (a call result, a field or element of a fresh container) is released once the method has run,
-        // when the method cannot return it: array methods never return their receiver, and neither do the scalar list methods.
-        let scalar_list_method = matches!(obj_ty, CType::List(_))
-            && args.is_empty()
-            && matches!(method_name, "length" | "count" | "is_empty");
-        if (matches!(obj_ty, CType::Array(_)) || scalar_list_method)
+        // when the method cannot return it: array methods never return their receiver, and neither do the collection
+        // methods that answer with a number or a boolean.
+        let scalar_collection_method =
+            matches!(obj_ty, CType::List(_) | CType::Map(..) | CType::Set(_))
+                && matches!(
+                    method_name,
+                    "length" | "count" | "is_empty" | "contains" | "contains_key"
+                );
+        // `filter` copies the elements it keeps, so its source can go too.
+        let copying_method = matches!(obj_ty, CType::List(_)) && method_name == "filter";
+        if (matches!(obj_ty, CType::Array(_)) || scalar_collection_method || copying_method)
             && owned_call_argument(obj, &obj_ty)
         {
             // `(x * 2.0).sum()`: array methods never return their receiver, so a
@@ -11424,11 +11430,12 @@ fn generate_impl(
                     let drop_sig = format!("static void {name}_drop(void* raw)");
                     let mut drop_body =
                         format!("    {name}* m = ({name}*)raw;\n    if (!m) return;\n");
-                    if is_reference_type(k) {
-                        drop_body.push_str("    for (int64_t i = 0; i < m->length; i++) ostrin_release((void*)m->keys[i]);\n");
-                    }
-                    if is_reference_type(v) {
-                        drop_body.push_str("    for (int64_t i = 0; i < m->length; i++) ostrin_release((void*)m->vals[i]);\n");
+                    for (items, ty) in [("m->keys[i]", &**k), ("m->vals[i]", &**v)] {
+                        if let Some(release) = release_list_item(items, ty) {
+                            drop_body.push_str(&format!(
+                                "    for (int64_t i = 0; i < m->length; i++) {{ {release}; }}\n"
+                            ));
+                        }
                     }
                     drop_body.push_str("    if (m->keys) ostrin_free(m->keys);\n    if (m->vals) ostrin_free(m->vals);\n");
                     if hashable.is_some() {
@@ -11457,20 +11464,20 @@ fn generate_impl(
                         let _ = hash;
                     }
                     funcs.push((format!("static void {name}_set({name}* m, {kc} key, {vc} value)"), format!(
-                        "    int64_t i = {name}_find(m, key);\n    if (i >= 0) {{ {release_value}m->vals[i] = value; {retain_value}return; }}\n    if (m->length >= m->capacity) {{\n        m->capacity = m->capacity == 0 ? 4 : m->capacity * 2;\n        m->keys = ({kc}*)ostrin_realloc(m->keys, sizeof({kc}) * (size_t)m->capacity);\n        m->vals = ({vc}*)ostrin_realloc(m->vals, sizeof({vc}) * (size_t)m->capacity);\n    }}\n{hash_setup}    m->keys[m->length] = key;\n    m->vals[m->length] = value;\n{retain_key}{retain_new_value}    m->length = m->length + 1;\n{hash_insert}"
+                        "    int64_t i = {name}_find(m, key);\n    if (i >= 0) {{ {retain_value}{release_value}m->vals[i] = value; return; }}\n    if (m->length >= m->capacity) {{\n        m->capacity = m->capacity == 0 ? 4 : m->capacity * 2;\n        m->keys = ({kc}*)ostrin_realloc(m->keys, sizeof({kc}) * (size_t)m->capacity);\n        m->vals = ({vc}*)ostrin_realloc(m->vals, sizeof({vc}) * (size_t)m->capacity);\n    }}\n{hash_setup}    m->keys[m->length] = key;\n    m->vals[m->length] = value;\n{retain_key}{retain_new_value}    m->length = m->length + 1;\n{hash_insert}"
                         , hash_setup = if hashable.is_some() {
                             format!("    if (!m->buckets) {name}_rehash(m, 8); else if ((m->length + 1) * 10 >= m->bucket_capacity * 7) {name}_rehash(m, m->bucket_capacity * 2);\n")
                         } else { String::new() },
-                         release_value = if is_reference_type(v) { "ostrin_release((void*)m->vals[i]); " } else { "" },
-                         retain_value = if is_reference_type(v) { "ostrin_retain((void*)value); " } else { "" },
-                         retain_key = if is_reference_type(k) { "    ostrin_retain((void*)m->keys[m->length]);\n" } else { "" },
-                         retain_new_value = if is_reference_type(v) { "    ostrin_retain((void*)m->vals[m->length]);\n" } else { "" },
+                         release_value = release_list_item("m->vals[i]", v).map(|r| format!("{r}; ")).unwrap_or_default(),
+                         retain_value = retain_list_item("value", v).map(|r| format!("{r}; ")).unwrap_or_default(),
+                         retain_key = retain_list_item("m->keys[m->length]", k).map(|r| format!("    {r};\n")).unwrap_or_default(),
+                         retain_new_value = retain_list_item("m->vals[m->length]", v).map(|r| format!("    {r};\n")).unwrap_or_default(),
                          hash_insert = match hashable.as_ref() {
                             Some(hash) => format!("    {{ uint64_t hash = {hash}; int64_t slot = (int64_t)(hash % (uint64_t)m->bucket_capacity); while (m->buckets[slot] >= 0) slot = (slot + 1) % m->bucket_capacity; m->buckets[slot] = m->length - 1; }}\n"),
                             None => String::new(),
                         }
                     )));
-                    funcs.push((format!("static {opt} {name}_get({name}* m, {kc} key)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    int64_t i = {name}_find(m, key);\n    if (i >= 0) {{ r.has = true; r.value = m->vals[i];{retain_value} }}\n    return r;\n", retain_value = if is_reference_type(v) { " ostrin_retain((void*)r.value);" } else { "" })));
+                    funcs.push((format!("static {opt} {name}_get({name}* m, {kc} key)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    int64_t i = {name}_find(m, key);\n    if (i >= 0) {{ r.has = true; r.value = m->vals[i];{retain_value} }}\n    return r;\n", retain_value = retain_list_item("r.value", v).map(|r| format!(" {r};")).unwrap_or_default())));
                     funcs.push((
                         format!("static bool {name}_contains_key({name}* m, {kc} key)"),
                         format!("    return {name}_find(m, key) >= 0;\n"),
@@ -11479,7 +11486,7 @@ fn generate_impl(
                         format!("static int64_t {name}_count({name}* m)"),
                         "    return m->length;\n".to_string(),
                     ));
-                    funcs.push((format!("static {opt} {name}_remove({name}* m, {kc} key)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    int64_t i = {name}_find(m, key);\n    if (i < 0) return r;\n    r.has = true;\n    r.value = m->vals[i];\n{release_key}    for (int64_t j = i; j < m->length - 1; j++) {{ m->keys[j] = m->keys[j + 1]; m->vals[j] = m->vals[j + 1]; }}\n    m->length = m->length - 1;\n{rehash_after}    return r;\n", release_key = if is_reference_type(k) { "    ostrin_release((void*)m->keys[i]);\n" } else { "" }, rehash_after = if hashable.is_some() { format!("    if (m->buckets) {name}_rehash(m, m->bucket_capacity);\n") } else { String::new() })));
+                    funcs.push((format!("static {opt} {name}_remove({name}* m, {kc} key)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    int64_t i = {name}_find(m, key);\n    if (i < 0) return r;\n    r.has = true;\n    r.value = m->vals[i];\n{release_key}    for (int64_t j = i; j < m->length - 1; j++) {{ m->keys[j] = m->keys[j + 1]; m->vals[j] = m->vals[j + 1]; }}\n    m->length = m->length - 1;\n{rehash_after}    return r;\n", release_key = release_list_item("m->keys[i]", k).map(|r| format!("    {r};\n")).unwrap_or_default(), rehash_after = if hashable.is_some() { format!("    if (m->buckets) {name}_rehash(m, m->bucket_capacity);\n") } else { String::new() })));
                     funcs.push((
                         format!("static {list_k} {name}_keys({name}* m)"),
                         format!("    return {lk}_new_from_array(m->keys, m->length);\n"),
@@ -11664,7 +11671,7 @@ fn generate_impl(
                     ));
                     funcs.push((format!("static void {name}_add({name}* s, {tc} item)"), format!(
                         "    if ({name}_find(s, item) >= 0) return;\n    if (s->length >= s->capacity) {{\n        s->capacity = s->capacity == 0 ? 4 : s->capacity * 2;\n        s->items = ({tc}*)ostrin_realloc(s->items, sizeof({tc}) * (size_t)s->capacity);\n    }}\n{hash_setup}    s->items[s->length] = item;\n{retain}    s->length = s->length + 1;\n{hash_insert}"
-                        , retain = if is_reference_type(t) { "    ostrin_retain((void*)s->items[s->length]);\n" } else { "" },
+                        , retain = retain_list_item("s->items[s->length]", t).map(|r| format!("    {r};\n")).unwrap_or_default(),
                         hash_setup = if hashable.is_some() {
                             format!("    if (!s->buckets) {name}_rehash(s, 8); else if ((s->length + 1) * 10 >= s->bucket_capacity * 7) {name}_rehash(s, s->bucket_capacity * 2);\n")
                         } else { String::new() },
@@ -11673,7 +11680,7 @@ fn generate_impl(
                             None => String::new(),
                         }
                     )));
-                    funcs.push((format!("static void {name}_remove({name}* s, {tc} item)"), format!("    int64_t i = {name}_find(s, item);\n    if (i < 0) return;\n    for (int64_t j = i; j < s->length - 1; j++) {{ s->items[j] = s->items[j + 1]; }}\n    s->length = s->length - 1;\n{rehash_after}", rehash_after = if hashable.is_some() { format!("    if (s->buckets) {name}_rehash(s, s->bucket_capacity);\n") } else { String::new() })));
+                    funcs.push((format!("static void {name}_remove({name}* s, {tc} item)"), format!("    int64_t i = {name}_find(s, item);\n    if (i < 0) return;\n{release_item}    for (int64_t j = i; j < s->length - 1; j++) {{ s->items[j] = s->items[j + 1]; }}\n    s->length = s->length - 1;\n{rehash_after}", release_item = release_list_item("s->items[i]", t).map(|r| format!("    {r};\n")).unwrap_or_default(), rehash_after = if hashable.is_some() { format!("    if (s->buckets) {name}_rehash(s, s->bucket_capacity);\n") } else { String::new() })));
                     funcs.push((
                         format!("static int64_t {name}_count({name}* s)"),
                         "    return s->length;\n".to_string(),
