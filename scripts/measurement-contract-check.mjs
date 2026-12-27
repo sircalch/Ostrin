@@ -83,7 +83,7 @@ export function validateMeasurementContract(root = repositoryRoot) {
     "compiler/tests/examples.rs: scalar Measurement parity test is missing");
   check(errors, tests.includes("std_measurements_series_feeds_reproducible_error_bars"),
     "compiler/tests/examples.rs: Measurement-to-error-bars parity test is missing");
-  check(errors, /measurement_source\.contains\([\s\S]*ir=53[\s\S]*hir=0[\s\S]*ast=0/.test(tests),
+  check(errors, /measurement_source\.contains\([\s\S]*ir=54[\s\S]*hir=0[\s\S]*ast=0/.test(tests),
     "compiler/tests/examples.rs: scalar Measurement IR ratchet is missing");
 
   check(errors, /primera fase\s+ejecutable/i.test(design) && /Measurement<Float>/i.test(design),
@@ -356,9 +356,13 @@ export function validateMeasurementContract(root = repositoryRoot) {
     "examples/measurement_quantity_direct_shape.ostrin: correlated dimensional sum and difference examples are missing");
     check(errors, tests.includes("24 m\\n40 cm\\n1\\nLength\\n0.4\\n2\\n0.28284271247461906"),
       "compiler/tests/examples.rs: shared dimensional source identity evidence is missing");
-    const quantityUncertainty = std.match(/pub fn quantity_uncertainty<D: Dimension>[\s\S]*?\n}\n/)?.[0] ?? "";
+    // The numeric core is shared with `standard_uncertainty`; the public function wraps its result with the dimension.
+    const coherentSigma = std.match(/fn coherent_sigma<D: Dimension>[\s\S]*?\n}\n/)?.[0] ?? "";
+    const quantityUncertainty = coherentSigma
+      + (std.match(/pub fn quantity_uncertainty<D: Dimension>[\s\S]*?\n}\n/)?.[0] ?? "");
     check(errors, /pub record CoherentUncertainty<D>/.test(std)
         && /Result<CoherentUncertainty<D>, String>/.test(quantityUncertainty)
+        && /match coherent_sigma\(measurement\)/.test(quantityUncertainty)
         && /source\.contribution\.value\(\) \* source\.contribution\.unit_scale\(\)/.test(quantityUncertainty)
         && /canonical_contribution \* canonical_contribution/.test(quantityUncertainty)
         && /measurement uncertainty overflowed/.test(quantityUncertainty),
