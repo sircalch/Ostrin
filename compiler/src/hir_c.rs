@@ -2326,7 +2326,7 @@ impl Emitter<'_> {
     }
 
     /// A method of a List, Map or Set. A receiver made just for this call is released afterwards when the answer is a
-    /// number, a boolean or nothing, because such an answer cannot point into it.
+    /// number, a boolean or nothing, or holds a reference of its own, because such an answer outlives the receiver.
     fn collection_method(
         &mut self,
         e: &HirExpr,
@@ -2336,13 +2336,17 @@ impl Emitter<'_> {
     ) -> Bail<String> {
         let temporary = match &recv.kind {
             HirKind::Call { .. } | HirKind::List(_) | HirKind::Set(_) | HirKind::Map(_) => true,
-            HirKind::MethodCall { method, .. } => method == "map" || method == "filter",
+            HirKind::MethodCall { method, .. } => {
+                matches!(method.as_str(), "map" | "filter" | "keys" | "values")
+            }
             _ => false,
         };
-        let scalar = matches!(e.ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Void);
+        // A Map's `get` and `remove` hand out a reference of their own, so their answer survives the Map as well.
+        let detached = matches!(e.ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Void)
+            || (is_map(&recv.ty) && matches!(method, "get" | "remove"));
         let mut setup = None;
         let mut target = recv.clone();
-        if temporary && scalar {
+        if temporary && detached {
             let code = self.expr(recv)?;
             let name = self.next_temp();
             let cty = self.c_type(&recv.ty)?;
@@ -2587,17 +2591,21 @@ impl Emitter<'_> {
     }
 
     /// A call whose arguments are only lent: the collection keeps references of its own, so a value made for this call
-    /// is bound to a temporary and released once the call has run. `args` pairs each emitted code with its expression.
-    fn lending_args(
+    /// is bound to a temporary and released once the call has run. `head` is the callee and receiver; `args` pairs each
+    /// emitted argument with its expression.
+    fn lending_call(
         &mut self,
-        mut call: String,
+        function: &str,
+        recv_code: &str,
         args: &[(String, &HirExpr)],
         ty: &Ty,
     ) -> Bail<String> {
         let mut setup = String::new();
         let mut cleanup = String::new();
+        let mut codes = vec![recv_code.to_string()];
         for (code, expr) in args {
             if !self.managed(&expr.ty) || Self::borrowed_expr(expr) {
+                codes.push(code.clone());
                 continue;
             }
             let temp = self.next_temp();
@@ -2605,8 +2613,9 @@ impl Emitter<'_> {
             let release = self.release_managed_value(&temp, &expr.ty).ok_or(())?;
             setup.push_str(&format!("{cty} {temp} = {code}; "));
             cleanup.push_str(&format!("{release}; "));
-            call = call.replacen(code.as_str(), &temp, 1);
+            codes.push(temp);
         }
+        let call = format!("{function}({})", codes.join(", "));
         if setup.is_empty() {
             Ok(call)
         } else if *ty == Ty::Void {
@@ -2646,8 +2655,9 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let key_code = self.expr(&args[0].value)?;
-                self.lending_args(
-                    format!("{name}_{method}({recv_code}, {key_code})"),
+                self.lending_call(
+                    &format!("{name}_{method}"),
+                    &recv_code,
                     &[(key_code, &args[0].value)],
                     &e.ty,
                 )
@@ -2658,8 +2668,9 @@ impl Emitter<'_> {
                     && c_compatible(&self.c_type(&args[0].value.ty)?, &key_c) =>
             {
                 let key_code = self.expr(&args[0].value)?;
-                self.lending_args(
-                    format!("{name}_contains_key({recv_code}, {key_code})"),
+                self.lending_call(
+                    &format!("{name}_contains_key"),
+                    &recv_code,
                     &[(key_code, &args[0].value)],
                     &e.ty,
                 )
@@ -2675,8 +2686,9 @@ impl Emitter<'_> {
                 }
                 let key_code = self.expr(&args[0].value)?;
                 let value_code = self.expr(&args[1].value)?;
-                self.lending_args(
-                    format!("{name}_set({recv_code}, {key_code}, {value_code})"),
+                self.lending_call(
+                    &format!("{name}_set"),
+                    &recv_code,
                     &[(key_code, &args[0].value), (value_code, &args[1].value)],
                     &e.ty,
                 )
@@ -2713,8 +2725,9 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let item = self.expr(&args[0].value)?;
-                Ok(self.lending_args(
-                    format!("{name}_contains({recv_code}, {item})"),
+                Ok(self.lending_call(
+                    &format!("{name}_contains"),
+                    &recv_code,
                     &[(item, &args[0].value)],
                     &e.ty,
                 )?)
@@ -2724,8 +2737,9 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let item = self.expr(&args[0].value)?;
-                Ok(self.lending_args(
-                    format!("{name}_{method}({recv_code}, {item})"),
+                Ok(self.lending_call(
+                    &format!("{name}_{method}"),
+                    &recv_code,
                     &[(item, &args[0].value)],
                     &e.ty,
                 )?)
