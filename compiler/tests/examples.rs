@@ -24137,3 +24137,74 @@ fn main() -> Void {
     assert!(native.status.success(), "{}", stderr(&native));
     assert_eq!(stdout(&native).trim().replace('\r', ""), "2\n2\n1\n1");
 }
+
+#[test]
+fn temporary_collections_and_arguments_are_released() {
+    // Receivers, keys, values and elements made for one call, and the item `Set.remove` takes out.
+    let receivers = r#"enum Size {
+    Short
+    Long
+}
+fn make(x: Option<Size>) -> List<Size> {
+    s = x.unwrap()
+    [s]
+}
+fn words(x: Option<Size>) -> List<String> { ["a" + "b", "c"] }
+fn table(x: Option<Size>) -> Map<Int, String> {
+    mut m = Map<Int, String>()
+    m.set(1, "x" + "y")
+    m
+}
+fn main() -> Void {
+    print(make(Some(Long)).length())
+    print(words(Some(Short)).length())
+    print(table(Some(Long)).count())
+    print(["q" + "r", "s"].length())
+    print(words(Some(Long)).filter(fn(w) { w.length() > 1 }).length())
+    print(table(Some(Long)).contains_key(1))
+    o = Some(Long)
+    kept = make(o)
+    print(kept.length())
+    print(make(o).length() + make(o).length())
+}
+"#;
+    let arguments = r#"enum Size {
+    Short
+    Long
+}
+fn check(x: Option<Size>) -> Int {
+    mut m = Map<String, String>()
+    m.set("k" + "1", "v" + "1")
+    m.set("k" + "1", "v" + "2")
+    print(m.get("k" + "1").unwrap())
+    print(m.contains_key("k" + "1"))
+    print(m.remove("k" + "1").unwrap())
+    mut s = Set<String>()
+    s.add("a" + "b")
+    s.add("a" + "b")
+    print(s.contains("a" + "b"))
+    s.remove("a" + "b")
+    s.count()
+}
+fn main() -> Void { print(check(Some(Long))) }
+"#;
+    for (name, source, expected) in [
+        (
+            "temporary_receivers",
+            receivers,
+            "1\n2\n1\n2\n1\ntrue\n1\n2",
+        ),
+        ("temporary_arguments", arguments, "v2\ntrue\nv2\ntrue\n0"),
+    ] {
+        let (interpreted, native) = run_both(name, source);
+        assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+        assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+        assert!(native.status.success(), "{}", stderr(&native));
+        assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+        assert!(
+            stderr(&native).contains("live_allocations=0"),
+            "{name}: {}",
+            stderr(&native)
+        );
+    }
+}

@@ -8265,11 +8265,17 @@ impl<'a> Codegen<'a> {
     ) -> Result<(String, CType), String> {
         let (obj_code, obj_ty) = self.gen_expr(obj)?;
         // A fresh receiver (a call result, a field or element of a fresh container) is released once the method has run,
-        // when the method cannot return it: array methods never return their receiver, and neither do the scalar list methods.
-        let scalar_list_method = matches!(obj_ty, CType::List(_))
-            && args.is_empty()
-            && matches!(method_name, "length" | "count" | "is_empty");
-        if (matches!(obj_ty, CType::Array(_)) || scalar_list_method)
+        // when the method cannot return it: array methods never return their receiver, and neither do the collection
+        // methods that answer with a number or a boolean.
+        let scalar_collection_method =
+            matches!(obj_ty, CType::List(_) | CType::Map(..) | CType::Set(_))
+                && matches!(
+                    method_name,
+                    "length" | "count" | "is_empty" | "contains" | "contains_key"
+                );
+        // `filter` copies the elements it keeps, so its source can go too.
+        let copying_method = matches!(obj_ty, CType::List(_)) && method_name == "filter";
+        if (matches!(obj_ty, CType::Array(_)) || scalar_collection_method || copying_method)
             && owned_call_argument(obj, &obj_ty)
         {
             // `(x * 2.0).sum()`: array methods never return their receiver, so a
@@ -11673,7 +11679,7 @@ fn generate_impl(
                             None => String::new(),
                         }
                     )));
-                    funcs.push((format!("static void {name}_remove({name}* s, {tc} item)"), format!("    int64_t i = {name}_find(s, item);\n    if (i < 0) return;\n    for (int64_t j = i; j < s->length - 1; j++) {{ s->items[j] = s->items[j + 1]; }}\n    s->length = s->length - 1;\n{rehash_after}", rehash_after = if hashable.is_some() { format!("    if (s->buckets) {name}_rehash(s, s->bucket_capacity);\n") } else { String::new() })));
+                    funcs.push((format!("static void {name}_remove({name}* s, {tc} item)"), format!("    int64_t i = {name}_find(s, item);\n    if (i < 0) return;\n{release_item}    for (int64_t j = i; j < s->length - 1; j++) {{ s->items[j] = s->items[j + 1]; }}\n    s->length = s->length - 1;\n{rehash_after}", release_item = if is_reference_type(t) { "    ostrin_release((void*)s->items[i]);\n" } else { "" }, rehash_after = if hashable.is_some() { format!("    if (s->buckets) {name}_rehash(s, s->bucket_capacity);\n") } else { String::new() })));
                     funcs.push((
                         format!("static int64_t {name}_count({name}* s)"),
                         "    return s->length;\n".to_string(),

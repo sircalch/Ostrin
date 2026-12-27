@@ -1505,14 +1505,8 @@ impl Emitter<'_> {
                 if is_result(&recv.ty) {
                     return self.result_method(e, recv, method, args);
                 }
-                if is_list(&recv.ty) {
-                    return self.list_method(e, recv, method, args);
-                }
-                if is_map(&recv.ty) {
-                    return self.map_method(e, recv, method, args);
-                }
-                if is_set(&recv.ty) {
-                    return self.set_method(e, recv, method, args);
+                if is_list(&recv.ty) || is_map(&recv.ty) || is_set(&recv.ty) {
+                    return self.collection_method(e, recv, method, args);
                 }
                 if let Ty::Dyn(trait_name) = &recv.ty {
                     let (params, ret) = self
@@ -2331,6 +2325,51 @@ impl Emitter<'_> {
         Ok(format!("{}_new()", self.mangle_type(&e.ty)?))
     }
 
+    /// A method of a List, Map or Set. A receiver made just for this call is released afterwards when the answer is a
+    /// number, a boolean or nothing, because such an answer cannot point into it.
+    fn collection_method(
+        &mut self,
+        e: &HirExpr,
+        recv: &HirExpr,
+        method: &str,
+        args: &[crate::hir::HirArg],
+    ) -> Bail<String> {
+        let temporary = match &recv.kind {
+            HirKind::Call { .. } | HirKind::List(_) | HirKind::Set(_) | HirKind::Map(_) => true,
+            HirKind::MethodCall { method, .. } => method == "map" || method == "filter",
+            _ => false,
+        };
+        let scalar = matches!(e.ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Void);
+        let mut setup = None;
+        let mut target = recv.clone();
+        if temporary && scalar {
+            let code = self.expr(recv)?;
+            let name = self.next_temp();
+            let cty = self.c_type(&recv.ty)?;
+            setup = Some((format!("{cty} {name} = {code}; "), name.clone()));
+            target.kind = HirKind::Local(name);
+        }
+        let call = if is_list(&recv.ty) {
+            self.list_method(e, &target, method, args)?
+        } else if is_map(&recv.ty) {
+            self.map_method(e, &target, method, args)?
+        } else {
+            self.set_method(e, &target, method, args)?
+        };
+        let Some((setup, name)) = setup else {
+            return Ok(call);
+        };
+        let release = self.release_managed_value(&name, &recv.ty).ok_or(())?;
+        if e.ty == Ty::Void {
+            return Ok(format!("({{ {setup}{call}; {release}; (void)0; }})"));
+        }
+        let result = self.next_temp();
+        let result_ty = self.c_type(&e.ty)?;
+        Ok(format!(
+            "({{ {setup}{result_ty} {result} = {call}; {release}; {result}; }})"
+        ))
+    }
+
     fn list_method(
         &mut self,
         e: &HirExpr,
@@ -2547,6 +2586,40 @@ impl Emitter<'_> {
         }
     }
 
+    /// A call whose arguments are only lent: the collection keeps references of its own, so a value made for this call
+    /// is bound to a temporary and released once the call has run. `args` pairs each emitted code with its expression.
+    fn lending_args(
+        &mut self,
+        mut call: String,
+        args: &[(String, &HirExpr)],
+        ty: &Ty,
+    ) -> Bail<String> {
+        let mut setup = String::new();
+        let mut cleanup = String::new();
+        for (code, expr) in args {
+            if !self.managed(&expr.ty) || Self::borrowed_expr(expr) {
+                continue;
+            }
+            let temp = self.next_temp();
+            let cty = self.c_type(&expr.ty)?;
+            let release = self.release_managed_value(&temp, &expr.ty).ok_or(())?;
+            setup.push_str(&format!("{cty} {temp} = {code}; "));
+            cleanup.push_str(&format!("{release}; "));
+            call = call.replacen(code.as_str(), &temp, 1);
+        }
+        if setup.is_empty() {
+            Ok(call)
+        } else if *ty == Ty::Void {
+            Ok(format!("({{ {setup}{call}; {cleanup}(void)0; }})"))
+        } else {
+            let result = self.next_temp();
+            let result_ty = self.c_type(ty)?;
+            Ok(format!(
+                "({{ {setup}{result_ty} {result} = {call}; {cleanup}{result}; }})"
+            ))
+        }
+    }
+
     fn map_method(
         &mut self,
         e: &HirExpr,
@@ -2573,7 +2646,11 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let key_code = self.expr(&args[0].value)?;
-                Ok(format!("{name}_{method}({recv_code}, {key_code})"))
+                self.lending_args(
+                    format!("{name}_{method}({recv_code}, {key_code})"),
+                    &[(key_code, &args[0].value)],
+                    &e.ty,
+                )
             }
             "contains_key"
                 if args.len() == 1
@@ -2581,7 +2658,11 @@ impl Emitter<'_> {
                     && c_compatible(&self.c_type(&args[0].value.ty)?, &key_c) =>
             {
                 let key_code = self.expr(&args[0].value)?;
-                Ok(format!("{name}_contains_key({recv_code}, {key_code})"))
+                self.lending_args(
+                    format!("{name}_contains_key({recv_code}, {key_code})"),
+                    &[(key_code, &args[0].value)],
+                    &e.ty,
+                )
             }
             "count" if args.is_empty() && e.ty == Ty::Int => {
                 Ok(format!("{name}_count({recv_code})"))
@@ -2594,7 +2675,11 @@ impl Emitter<'_> {
                 }
                 let key_code = self.expr(&args[0].value)?;
                 let value_code = self.expr(&args[1].value)?;
-                Ok(format!("{name}_set({recv_code}, {key_code}, {value_code})"))
+                self.lending_args(
+                    format!("{name}_set({recv_code}, {key_code}, {value_code})"),
+                    &[(key_code, &args[0].value), (value_code, &args[1].value)],
+                    &e.ty,
+                )
             }
             "keys" if args.is_empty() && e.ty == Ty::List(Box::new((**key).clone())) => {
                 Ok(format!("{name}_keys({recv_code})"))
@@ -2628,14 +2713,22 @@ impl Emitter<'_> {
                     return Err(());
                 }
                 let item = self.expr(&args[0].value)?;
-                Ok(format!("{name}_contains({recv_code}, {item})"))
+                Ok(self.lending_args(
+                    format!("{name}_contains({recv_code}, {item})"),
+                    &[(item, &args[0].value)],
+                    &e.ty,
+                )?)
             }
             "add" | "remove" if args.len() == 1 && e.ty == Ty::Void => {
                 if !c_compatible(&self.c_type(&args[0].value.ty)?, &elem_c) {
                     return Err(());
                 }
                 let item = self.expr(&args[0].value)?;
-                Ok(format!("{name}_{method}({recv_code}, {item})"))
+                Ok(self.lending_args(
+                    format!("{name}_{method}({recv_code}, {item})"),
+                    &[(item, &args[0].value)],
+                    &e.ty,
+                )?)
             }
             "count" if args.is_empty() && e.ty == Ty::Int => {
                 Ok(format!("{name}_count({recv_code})"))
