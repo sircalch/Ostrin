@@ -44,7 +44,7 @@ pub fn with_unit(value: &Value, unit: Option<String>) -> Value {
 pub fn quantity(value: f64, unit: &str) -> Res<Value> {
     Ok(Value::Quantity(
         value,
-        resolve_unit_expr(unit).map_err(unit_error)?,
+        Box::new(resolve_unit_expr(unit).map_err(unit_error)?),
         unit.to_string(),
     ))
 }

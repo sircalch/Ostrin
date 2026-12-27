@@ -187,7 +187,7 @@ pub enum Value {
     Bool(bool),
     Char(char),
     String(String),
-    Quantity(f64, Dimension, String),
+    Quantity(f64, Box<Dimension>, String),
     /// An absolute temperature reading. It stays distinct from a linear
     /// `Quantity<Temperature>` interval even though both share the dimension.
     /// Source construction and backend lowering remain gated until parity is
@@ -201,13 +201,16 @@ pub enum Value {
     Record(String, Rc<RefCell<Vec<(String, Value)>>>),
     /// `Weak(record)`: does not keep the record alive. The name is the record's type.
     Weak(std::rc::Weak<RefCell<Vec<(String, Value)>>>, String),
-    EnumInstance(String, String, HashMap<String, Value>, Vec<Type>),
+    EnumInstance(String, String, Box<HashMap<String, Value>>, Box<Vec<Type>>),
     Task(Rc<RefCell<TaskState>>),
     Channel(Rc<RefCell<ChannelState>>),
     Map(Rc<RefCell<MapState>>),
     Set(Rc<RefCell<SetState>>),
     Void,
 }
+
+/// Every evaluation returns a `Value` by value, so a large variant makes all of them slower: box the big payloads.
+const _: () = assert!(std::mem::size_of::<Value>() <= 72);
 
 fn candidate_positions(
     index: &HashMap<u64, Vec<usize>>,
@@ -1284,7 +1287,7 @@ impl Interpreter {
                 if v1 != v2 {
                     return Ok(false);
                 }
-                for (k, a) in f1 {
+                for (k, a) in f1.iter() {
                     let Some(b) = f2.get(k) else { return Ok(false) };
                     if !truthy(&self.eval_binary(BinOp::Eq, a.clone(), b.clone(), env)?) {
                         return Ok(false);
@@ -1654,7 +1657,7 @@ impl Interpreter {
                 .get(&(Rc::as_ptr(data) as usize))
                 .cloned()
                 .unwrap_or_default(),
-            Value::EnumInstance(_, _, _, type_args) => type_args.clone(),
+            Value::EnumInstance(_, _, _, type_args) => (**type_args).clone(),
             Value::Quantity(_, dimension, _) => vec![dimension_to_type(dimension)],
             _ => Vec::new(),
         }
@@ -1790,7 +1793,7 @@ impl Interpreter {
             }
             Value::Record(name, _) => Type::Named(name.clone(), self.runtime_type_args(value)),
             Value::EnumInstance(name, _, _, type_args) => {
-                Type::Named(name.clone(), type_args.clone())
+                Type::Named(name.clone(), (**type_args).clone())
             }
             Value::Int(_) => Type::Named("Int".to_string(), Vec::new()),
             Value::Float(_) => Type::Named("Float".to_string(), Vec::new()),
@@ -2553,7 +2556,7 @@ impl Interpreter {
                 let n = as_f64(&self.eval_expr(num, env)?)?;
                 let dim = resolve_unit_expr(unit)
                     .map_err(|u| RuntimeError::Error(format!("unknown unit '{u}'")))?;
-                Ok(Value::Quantity(n, dim, unit.clone()))
+                Ok(Value::Quantity(n, Box::new(dim), unit.clone()))
             }
             Expr::Ident(name) => {
                 if let Some(v) = env.get(name) {
@@ -2575,8 +2578,8 @@ impl Interpreter {
                     return Ok(Value::EnumInstance(
                         enum_name,
                         name.clone(),
-                        HashMap::new(),
-                        Vec::new(),
+                        Box::new(HashMap::new()),
+                        Box::new(Vec::new()),
                     ));
                 }
                 // A named function used as a value: a closure over its own parameters.
@@ -2877,7 +2880,7 @@ impl Interpreter {
                         Value::Quantity(v, _, from) => convert(*v, from, sym)?,
                         other => as_f64(other)?,
                     };
-                    Ok(Value::Quantity(v, dim, sym.clone()))
+                    Ok(Value::Quantity(v, Box::new(dim), sym.clone()))
                 } else {
                     Err(RuntimeError::Error(
                         "'as' expects a unit identifier".to_string(),
@@ -3901,16 +3904,16 @@ impl Interpreter {
                             return Ok(Value::EnumInstance(
                                 "Option".to_string(),
                                 "Some".to_string(),
-                                HashMap::from([("0".to_string(), v)]),
-                                Vec::new(),
+                                Box::new(HashMap::from([("0".to_string(), v)])),
+                                Box::new(Vec::new()),
                             ));
                         }
                         if state.borrow().closed {
                             return Ok(Value::EnumInstance(
                                 "Option".to_string(),
                                 "None".to_string(),
-                                HashMap::new(),
-                                Vec::new(),
+                                Box::new(HashMap::new()),
+                                Box::new(Vec::new()),
                             ));
                         }
                         if !self.run_one_pending_task()? {
@@ -3997,8 +4000,8 @@ impl Interpreter {
         Ok(Value::EnumInstance(
             enum_name.to_string(),
             variant_name.to_string(),
-            fields,
-            type_args,
+            Box::new(fields),
+            Box::new(type_args),
         ))
     }
 
@@ -4247,8 +4250,8 @@ fn some_value(v: Value) -> Value {
     Value::EnumInstance(
         "Option".to_string(),
         "Some".to_string(),
-        HashMap::from([("0".to_string(), v)]),
-        Vec::new(),
+        Box::new(HashMap::from([("0".to_string(), v)])),
+        Box::new(Vec::new()),
     )
 }
 
@@ -4256,8 +4259,8 @@ fn none_value() -> Value {
     Value::EnumInstance(
         "Option".to_string(),
         "None".to_string(),
-        HashMap::new(),
-        Vec::new(),
+        Box::new(HashMap::new()),
+        Box::new(Vec::new()),
     )
 }
 
@@ -4265,8 +4268,8 @@ fn ok_value(v: Value) -> Value {
     Value::EnumInstance(
         "Result".to_string(),
         "Ok".to_string(),
-        HashMap::from([("0".to_string(), v)]),
-        Vec::new(),
+        Box::new(HashMap::from([("0".to_string(), v)])),
+        Box::new(Vec::new()),
     )
 }
 
@@ -4274,8 +4277,8 @@ fn err_value(v: Value) -> Value {
     Value::EnumInstance(
         "Result".to_string(),
         "Err".to_string(),
-        HashMap::from([("0".to_string(), v)]),
-        Vec::new(),
+        Box::new(HashMap::from([("0".to_string(), v)])),
+        Box::new(Vec::new()),
     )
 }
 
@@ -4562,7 +4565,7 @@ fn eval_binary_builtin(op: BinOp, lv: Value, rv: Value) -> EvalResult {
                 if scale != 1.0 {
                     value *= scale;
                 }
-                Ok(Value::Quantity(value, dim_pow(d, -1), unit))
+                Ok(Value::Quantity(value, Box::new(dim_pow(d, -1)), unit))
             }
             // `Int / Int` is integer division (truncating), matching the type
             // checker, which types it `Int` — the runtime used to return a
@@ -4630,11 +4633,11 @@ fn role_aware_temperature(value: &Value) -> Result<RoleAwareQuantity, RuntimeErr
                 role: QuantityRole::Point("Temperature".to_string()),
             })
         }
-        Value::Quantity(value, dimension, unit) if *dimension == temperature => {
+        Value::Quantity(value, dimension, unit) if **dimension == temperature => {
             let scale = resolve_unit_factor(unit).map_err(unit_error)?;
             Ok(RoleAwareQuantity {
                 value: *value,
-                unit: UnitDefinition::linear(dimension.clone(), scale),
+                unit: UnitDefinition::linear((**dimension).clone(), scale),
                 role: QuantityRole::Linear,
             })
         }
@@ -4687,7 +4690,7 @@ fn affine_temperature_binary(op: BinOp, left: &Value, right: &Value) -> EvalResu
                     }
                     Ok(Value::Quantity(
                         difference,
-                        result.unit.dimension,
+                        Box::new(result.unit.dimension),
                         "K".to_string(),
                     ))
                 }
@@ -4800,10 +4803,10 @@ fn quantity_product(
         return Ok(if divide {
             Value::Float(value)
         } else {
-            Value::Quantity(value, dim, String::new())
+            Value::Quantity(value, Box::new(dim), String::new())
         });
     }
-    Ok(Value::Quantity(value, dim, unit))
+    Ok(Value::Quantity(value, Box::new(dim), unit))
 }
 
 fn convert(value: f64, from_unit: &str, to_unit: &str) -> Result<f64, RuntimeError> {
@@ -4931,7 +4934,11 @@ mod affine_temperature_runtime_tests {
     }
 
     fn interval(value: f64) -> Value {
-        Value::Quantity(value, resolve_unit_expr("K").unwrap(), "K".to_string())
+        Value::Quantity(
+            value,
+            Box::new(resolve_unit_expr("K").unwrap()),
+            "K".to_string(),
+        )
     }
 
     fn runtime_value(result: EvalResult) -> Value {
@@ -4992,7 +4999,11 @@ mod affine_temperature_runtime_tests {
         assert!(eval_binary_builtin(
             BinOp::Eq,
             point(0.0, "degC"),
-            Value::Quantity(0.0, resolve_unit_expr("m").unwrap(), "m".to_string())
+            Value::Quantity(
+                0.0,
+                Box::new(resolve_unit_expr("m").unwrap()),
+                "m".to_string()
+            )
         )
         .is_err());
     }
@@ -5020,7 +5031,7 @@ mod affine_temperature_runtime_tests {
                         ));
                         match difference {
                             Value::Quantity(actual, dimension, unit) => {
-                                assert_eq!(dimension, resolve_unit_expr("K").unwrap());
+                                assert_eq!(*dimension, resolve_unit_expr("K").unwrap());
                                 assert_eq!(unit, "K");
                                 let expected = left_coherent - right_coherent;
                                 let roundoff_scale = left_coherent

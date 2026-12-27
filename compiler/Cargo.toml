@@ -12,3 +12,8 @@ path = "src/main.rs"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 serde_json = "1.0"
 sha2 = "0.10"
+
+# The interpreter's calls and loops run measurably faster with cross-crate inlining and one codegen unit.
+[profile.release]
+lto = "thin"
+codegen-units = 1
