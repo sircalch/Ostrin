@@ -72,7 +72,7 @@ if let Some(p) = node.parent.upgrade() {
 }
 ```
 
-**Estado (implementado):** `Weak(x)` crea la referencia a un `record` y `w.upgrade()` devuelve `Option<T>`. Mientras una variable en ámbito tenga el valor, `upgrade()` da `Some`. Un campo sin destino todavía se declara `Option<Weak<T>>`. Las referencias débiles no se comparan, no viajan por canales ni se capturan en `spawn` (error E1058); al imprimirse muestran `Weak<T>` sin seguir la referencia. El lenguaje no detecta ciclos: quien escribe el tipo elige qué lado es el débil.
+**Estado (implementado):** `Weak(x)` crea la referencia a un `record` y `w.upgrade()` devuelve `Option<T>`. Mientras una variable en ámbito tenga el valor, `upgrade()` da `Some`. Un campo sin destino todavía se declara `Option<Weak<T>>`. Las referencias débiles no se comparan, no viajan por canales, no se capturan en `spawn` ni salen como su resultado, tampoco dentro de un registro, una enumeración o una colección que las contenga (error E1058); al imprimirse muestran `Weak<T>` sin seguir la referencia. El lenguaje no detecta ciclos: quien escribe el tipo elige qué lado es el débil.
 
 El caso común (la inmensa mayoría del código, sin estructuras cíclicas mutables) nunca necesita `Weak<T>` ni pensar en esto.
 
