@@ -2735,6 +2735,16 @@ impl Checker {
         if !seen.insert(name) {
             return false;
         }
+        // A declaration's own type parameters stand for the arguments, which are checked where they are written;
+        // a record or enum that happens to share a parameter's name is unrelated.
+        let generics: Vec<&str> = self
+            .record_generics
+            .get(name)
+            .or_else(|| self.enum_generics.get(name))
+            .into_iter()
+            .flatten()
+            .map(|param| param.name.as_str())
+            .collect();
         let record = self
             .record_fields
             .get(name)
@@ -2748,12 +2758,13 @@ impl Checker {
             .flat_map(|(_, fields)| fields);
         record
             .chain(variants)
-            .any(|ty| self.written_type_carries_weak(ty, seen))
+            .any(|ty| self.written_type_carries_weak(ty, &generics, seen))
     }
 
     fn written_type_carries_weak<'a>(
         &'a self,
         ty: &'a Type,
+        generics: &[&str],
         seen: &mut std::collections::HashSet<&'a str>,
     ) -> bool {
         match ty {
@@ -2761,8 +2772,9 @@ impl Checker {
                 name == "Weak"
                     || args
                         .iter()
-                        .any(|arg| self.written_type_carries_weak(arg, seen))
-                    || self.declaration_carries_weak(name, seen)
+                        .any(|arg| self.written_type_carries_weak(arg, generics, seen))
+                    || (!generics.contains(&name.as_str())
+                        && self.declaration_carries_weak(name, seen))
             }
             _ => false,
         }

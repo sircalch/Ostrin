@@ -23871,6 +23871,11 @@ fn records_and_enums_that_hold_weak_references_stay_in_their_task() {
     assert_eq!(text.matches("E1058").count(), 5, "{text}");
     assert!(text.contains("'link' holds a weak reference"), "{text}");
     assert!(text.contains("cannot be returned from 'spawn'"), "{text}");
+    // A type parameter named like a record that holds a weak reference is not that record.
+    let source = "record T {\n    parent: Option<Weak<T>>\n}\nrecord Box<T> {\n    value: T\n}\nenum Maybe<T> {\n    Just(T)\n    Empty\n}\nfn main() -> Void {\n    numbers = channel<Option<Int>>()\n    boxes = channel<Box<Int>>()\n    maybes = channel<Maybe<Int>>()\n    boxed = Box { value: 1 }\n    task = spawn { boxed }\n}\n";
+    let (interpreted, native) = run_both("weak_generic_names", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert!(native.status.success(), "{}", stderr(&native));
 }
 
 #[test]
