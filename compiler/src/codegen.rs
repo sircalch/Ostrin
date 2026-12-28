@@ -2336,7 +2336,9 @@ fn fresh_object(expr: &Expr) -> bool {
         Expr::Call(..)
         | Expr::GenericCall(..)
         | Expr::RecordLiteral(..)
-        | Expr::GenericRecordLiteral(..) => true,
+        | Expr::GenericRecordLiteral(..)
+        | Expr::Match(..)
+        | Expr::If(..) => true,
         Expr::FieldAccess(inner, _) | Expr::Index(inner, _) => fresh_object(inner),
         _ => false,
     }
@@ -2406,6 +2408,9 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
             | Expr::GenericRecordLiteral(..)
             | Expr::As(..)
             | Expr::Binary(..)
+            // Each branch hands out a reference of its own (see `borrows_as_block_value`).
+            | Expr::Match(..)
+            | Expr::If(..)
     )
 }
 
@@ -5878,6 +5883,9 @@ impl<'a> Codegen<'a> {
             return Err("'match' needs at least one arm".to_string());
         }
         let (scrutinee_code, scrutinee_ty) = self.gen_expr(scrutinee)?;
+        // A scrutinee read from somewhere else (`match r`) keeps its payload: arms only borrow it.
+        // A fresh one (`match make()`) owns it, and the arm that runs releases it.
+        let borrowed_scrutinee = borrows_as_block_value(scrutinee);
         let scrutinee_var = self.next_temp();
         let matched_var = self.next_temp();
         let result_var = self.next_temp();
@@ -5921,6 +5929,9 @@ impl<'a> Codegen<'a> {
             };
             self.pop_scope();
             let (mut body_code, body_ty) = body;
+            if borrowed_scrutinee {
+                arm_owned.clear();
+            }
             if !arm_owned.is_empty() {
                 if body_ty == CType::Void {
                     let mut wrapped = format!("({{ {body_code};\n");
@@ -5952,7 +5963,7 @@ impl<'a> Codegen<'a> {
             // reference names the pattern just bound (`n if n > 0 => ...`)
             // — folding it into `condition` would reference those C
             // variables before their own declaration even exists.
-            let cleanup_scrutinee = if arm_owned.is_empty() && !borrowed_reference_expr(scrutinee) {
+            let cleanup_scrutinee = if arm_owned.is_empty() && !borrowed_scrutinee {
                 "@@OSTRIN_MATCH_SCRUTINEE_CLEANUP@@"
             } else {
                 ""
@@ -5975,10 +5986,10 @@ impl<'a> Codegen<'a> {
 
         // A match used for effect (every arm Void) has no value to store.
         let is_void = result_ty == CType::Void;
-        // A fresh wrapper used only to drive a statement match owns its
-        // active payload for the duration of the selected arm. Release it
-        // there unless the arm already cleans a directly bound reference.
-        let release_scrutinee = if is_void && !borrowed_reference_expr(scrutinee) {
+        // A fresh wrapper owns its active payload for the duration of the
+        // selected arm. Release it there (after the arm's value, which has its
+        // own reference) unless the arm already cleans a directly bound one.
+        let release_scrutinee = if !borrowed_scrutinee {
             release_owned_managed_value(&scrutinee_var, &scrutinee_ty)
                 .map(|release| format!("{release};"))
                 .unwrap_or_default()
@@ -8338,7 +8349,12 @@ impl<'a> Codegen<'a> {
                 CType::Float32 => Some(format!("ostrin_single_to_string({obj_code})")),
                 CType::Float => Some(format!("ostrin_float_to_string({obj_code})")),
                 CType::Bool => Some(format!("(({obj_code}) ? \"true\" : \"false\")")),
-                CType::Str => Some(obj_code.clone()),
+                // The caller owns what `to_string()` returns, so a named string hands out a reference of its own
+                // (interpolating a variable used to release the variable itself). A fresh one is passed on as is.
+                CType::Str if owned_call_argument(obj, &obj_ty) => Some(obj_code.clone()),
+                CType::Str => Some(format!(
+                    "({{ const char* __same = {obj_code}; ostrin_retain((void*)__same); __same; }})"
+                )),
                 CType::Quantity(_) => Some(format!("ostrin_qty_to_string({obj_code})")),
                 // Everything else prints through its generated `ostrin_show_*`.
                 CType::Array(_)
