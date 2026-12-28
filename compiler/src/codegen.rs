@@ -2413,6 +2413,16 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
     )
 }
 
+/// Evaluates an owned value once and releases it: the release reads the value several times.
+fn discard_owned_value(code: &str, ty: &CType) -> String {
+    let release = release_owned_managed_value("__discarded", ty)
+        .expect("owned call argument has a release operation");
+    format!(
+        "({{ {} __discarded = {code}; {release}; }})",
+        c_type_name(ty)
+    )
+}
+
 /// Enums are C values, but a variant may own ref-counted values behind its
 /// tag. Treat them like owned arguments only at the by-value enum/wrapper
 /// boundary; pointer-backed values keep their existing path.
@@ -2422,6 +2432,29 @@ fn contains_by_value_enum(ty: &CType) -> bool {
         CType::Option(inner) => contains_by_value_enum(inner),
         CType::Result(ok, err) => contains_by_value_enum(ok) || contains_by_value_enum(err),
         _ => false,
+    }
+}
+
+/// Fresh values passed to a runtime call that does not keep the caller's reference.
+struct Lent {
+    codes: Vec<String>,
+    prelude: String,
+    releases: String,
+}
+
+impl Lent {
+    fn around(&self, call: String, result: &CType) -> String {
+        let (prelude, releases) = (&self.prelude, &self.releases);
+        if releases.is_empty() {
+            call
+        } else if *result == CType::Void {
+            format!("({{ {prelude}{call}; {releases}}})")
+        } else {
+            format!(
+                "({{ {prelude}{} __lent_result = {call}; {releases}__lent_result; }})",
+                c_type_name(result)
+            )
+        }
     }
 }
 
@@ -3914,8 +3947,7 @@ impl<'a> Codegen<'a> {
                 if *return_type == CType::Void {
                     // An owned result is released in the same evaluation.
                     if owned_call_argument(e, &ty) {
-                        let release = release_owned_managed_value(&format!("({code})"), &ty)
-                            .expect("owned call argument has a release operation");
+                        let release = discard_owned_value(&code, &ty);
                         out.push_str(&format!("    {release};\n"));
                     } else {
                         out.push_str(&format!("    {code};\n"));
@@ -3960,8 +3992,7 @@ impl<'a> Codegen<'a> {
         if let Some(e) = &block.tail {
             let (code, ty) = self.gen_expr(e)?;
             if owned_call_argument(e, &ty) {
-                let release = release_owned_managed_value(&format!("({code})"), &ty)
-                    .expect("owned call argument has a release operation");
+                let release = discard_owned_value(&code, &ty);
                 out.push_str(&format!("    {release};\n"));
             } else {
                 out.push_str(&format!("    {code};\n"));
@@ -4249,8 +4280,7 @@ impl<'a> Codegen<'a> {
                     let (code, ty) = self.gen_expr(e)?;
                     // An owned result is released in the same evaluation.
                     if owned_call_argument(e, &ty) {
-                        let release = release_owned_managed_value(&format!("({code})"), &ty)
-                            .expect("owned call argument has a release operation");
+                        let release = discard_owned_value(&code, &ty);
                         out.push_str(&format!("    {release};\n"));
                     } else {
                         out.push_str(&format!("    {code};\n"));
@@ -4293,6 +4323,7 @@ impl<'a> Codegen<'a> {
         }
 
         let (iter_code, iter_ty) = self.gen_expr(iter)?;
+        let fresh_iter = owned_call_argument(iter, &iter_ty);
         if let CType::Channel(elem_ty) = &iter_ty {
             let ch = self.next_temp();
             let item = self.next_temp();
@@ -4327,10 +4358,14 @@ impl<'a> Codegen<'a> {
                 out.push_str(&format!(
                     "    {{
         {} {iter_temp} = {iter_code};
-        for (;;) {{
 ",
                     c_type_name(&iter_ty)
                 ));
+                let source = self.begin_owned_source(fresh_iter, &iter_temp, &iter_ty);
+                out.push_str(
+                    "        for (;;) {
+",
+                );
                 out.push_str(&format!(
                     "            {option_c} {item_temp} = {c_name}({iter_temp});
             if (!{item_temp}.has) break;
@@ -4350,7 +4385,11 @@ impl<'a> Codegen<'a> {
                 self.end_owned_loop(frame, out);
                 out.push_str(
                     "        }
-    }
+",
+                );
+                self.end_owned_loop_source(source, out);
+                out.push_str(
+                    "    }
 ",
                 );
                 return Ok(());
@@ -4369,6 +4408,8 @@ impl<'a> Codegen<'a> {
         out.push_str(&format!(
             "    {{\n        {list_type_name} {list_temp} = {iter_code};\n"
         ));
+        let list_ty = CType::List(Box::new(elem_ty.clone()));
+        let source = self.begin_owned_source(fresh_iter, &list_temp, &list_ty);
         out.push_str(&format!(
             "        for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{\n"
         ));
@@ -4383,8 +4424,31 @@ impl<'a> Codegen<'a> {
         self.gen_block_stmts(body, out)?;
         self.pop_scope();
         self.end_owned_loop(frame, out);
-        out.push_str("        }\n    }\n");
+        out.push_str("        }\n");
+        self.end_owned_loop_source(source, out);
+        out.push_str("    }\n");
         Ok(())
+    }
+
+    /// Owns what a loop iterates, outside the loop's own frame: `break` keeps it, `return` releases it.
+    fn begin_owned_source(&mut self, fresh: bool, name: &str, ty: &CType) -> bool {
+        let owned = fresh && self.ownership_active && self.lambda_depth == self.owned_context_depth;
+        if owned {
+            self.owned_block_locals
+                .push(vec![(name.to_string(), ty.clone())]);
+        }
+        owned
+    }
+
+    fn end_owned_loop_source(&mut self, owned: bool, out: &mut String) {
+        if !owned {
+            return;
+        }
+        let frame = self
+            .owned_block_locals
+            .pop()
+            .expect("loop source ownership frame must exist");
+        Self::emit_owned_bindings_cleanup(&frame, None, out);
     }
 
     /// Records whether the backend's inferred type for `expr` agrees with the
@@ -7417,11 +7481,13 @@ impl<'a> Codegen<'a> {
                         CType::Str,
                     ))
                 }
-                BinOp::Eq if lt == CType::Str && rt == CType::Str => {
-                    Ok((format!("(strcmp({lc}, {rc}) == 0)"), CType::Bool))
-                }
-                BinOp::NotEq if lt == CType::Str && rt == CType::Str => {
-                    Ok((format!("(strcmp({lc}, {rc}) != 0)"), CType::Bool))
+                BinOp::Eq | BinOp::NotEq if lt == CType::Str && rt == CType::Str => {
+                    let test = if op == BinOp::Eq { "==" } else { "!=" };
+                    let (wanted, codes) = ([lt.clone(), rt.clone()], [lc, rc]);
+                    let (lf, rf) = (owned_call_argument(l, &lt), owned_call_argument(r, &rt));
+                    let lent = self.lend([lf, rf].as_slice(), &wanted, &codes);
+                    let call = format!("(strcmp({}, {}) {test} 0)", lent.codes[0], lent.codes[1]);
+                    Ok((lent.around(call, &CType::Bool), CType::Bool))
                 }
                 BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq
                     if lt == CType::Str && rt == CType::Str =>
@@ -7432,7 +7498,11 @@ impl<'a> Codegen<'a> {
                         BinOp::LtEq => "<=",
                         _ => ">=",
                     };
-                    Ok((format!("(strcmp({lc}, {rc}) {c_op} 0)"), CType::Bool))
+                    let (wanted, codes) = ([lt.clone(), rt.clone()], [lc, rc]);
+                    let (lf, rf) = (owned_call_argument(l, &lt), owned_call_argument(r, &rt));
+                    let lent = self.lend([lf, rf].as_slice(), &wanted, &codes);
+                    let call = format!("(strcmp({}, {}) {c_op} 0)", lent.codes[0], lent.codes[1]);
+                    Ok((lent.around(call, &CType::Bool), CType::Bool))
                 }
                 _ => Err(
                     "this operator isn't supported for String by the native backend yet"
@@ -7689,6 +7759,36 @@ impl<'a> Codegen<'a> {
 
     /// Like `gen_args`, but each argument is generated knowing the type its
     /// parameter expects (see `Codegen::expected`).
+    fn lend(&mut self, fresh: &[bool], types: &[CType], codes: &[String]) -> Lent {
+        let mut lent = Lent {
+            codes: codes.to_vec(),
+            prelude: String::new(),
+            releases: String::new(),
+        };
+        for (index, ty) in types.iter().enumerate().take(codes.len()) {
+            if !fresh[index] || release_owned_managed_value("", ty).is_none() {
+                continue;
+            }
+            let temp = self.next_temp();
+            let release = release_owned_managed_value(&temp, ty).expect("checked above");
+            lent.prelude
+                .push_str(&format!("{} {temp} = {}; ", c_type_name(ty), codes[index]));
+            lent.releases.push_str(&format!("{release}; "));
+            lent.codes[index] = temp;
+        }
+        lent
+    }
+
+    /// `lend` for a method's positional arguments.
+    fn lend_args(&mut self, args: &[Arg], types: &[CType], codes: &[String]) -> Lent {
+        let fresh: Vec<bool> = args
+            .iter()
+            .zip(types)
+            .map(|(arg, ty)| matches!(arg, Arg::Positional(e) if owned_call_argument(e, ty)))
+            .collect();
+        self.lend(&fresh, types, codes)
+    }
+
     fn gen_args_hinted(
         &mut self,
         args: &[Arg],
@@ -8701,19 +8801,26 @@ impl<'a> Codegen<'a> {
                     "get" | "remove" => {
                         expect(1)?;
                         let key = self.coerce(&codes[0], &types[0], &k)?;
-                        Ok((format!("{name}_{method_name}({obj_code}, {key})"), CType::Option(Box::new(v))))
+                        let lent = self.lend_args(args, &[k], &[key]);
+                        let ret = CType::Option(Box::new(v));
+                        let call = format!("{name}_{method_name}({obj_code}, {})", lent.codes[0]);
+                        Ok((lent.around(call, &ret), ret))
                     }
                     "contains_key" => {
                         expect(1)?;
                         let key = self.coerce(&codes[0], &types[0], &k)?;
-                        Ok((format!("{name}_contains_key({obj_code}, {key})"), CType::Bool))
+                        let lent = self.lend_args(args, &[k], &[key]);
+                        let call = format!("{name}_contains_key({obj_code}, {})", lent.codes[0]);
+                        Ok((lent.around(call, &CType::Bool), CType::Bool))
                     }
                     "count" => Ok((format!("{name}_count({obj_code})"), CType::Int)),
                     "set" => {
                         expect(2)?;
                         let key = self.coerce(&codes[0], &types[0], &k)?;
                         let value = self.coerce(&codes[1], &types[1], &v)?;
-                        Ok((format!("{name}_set({obj_code}, {key}, {value})"), CType::Void))
+                        let lent = self.lend_args(args, &[k, v], &[key, value]);
+                        let call = format!("{name}_set({obj_code}, {}, {})", lent.codes[0], lent.codes[1]);
+                        Ok((lent.around(call, &CType::Void), CType::Void))
                     }
                     "keys" => Ok((format!("{name}_keys({obj_code})"), CType::List(Box::new(k)))),
                     "values" => Ok((format!("{name}_values({obj_code})"), CType::List(Box::new(v)))),
@@ -8932,7 +9039,9 @@ impl<'a> Codegen<'a> {
                     "contains" | "add" | "remove" if codes.len() == 1 => {
                         let item = self.coerce(&codes[0], &types[0], &t)?;
                         let ret = if method_name == "contains" { CType::Bool } else { CType::Void };
-                        Ok((format!("{name}_{method_name}({obj_code}, {item})"), ret))
+                        let lent = self.lend_args(args, &[t], &[item]);
+                        let call = format!("{name}_{method_name}({obj_code}, {})", lent.codes[0]);
+                        Ok((lent.around(call, &ret), ret))
                     }
                     "count" => Ok((format!("{name}_count({obj_code})"), CType::Int)),
                     other => Err(format!("Set has no method '{other}' the native backend supports yet")),

@@ -24161,6 +24161,85 @@ fn main() -> Void {
 }
 
 #[test]
+fn native_runs_a_discarded_call_once() {
+    // The release of an unused result used to evaluate the call again. The interpolation keeps `main`
+    // on the fallback generator.
+    let source = r#"fn opt() -> Option<String> {
+    print("opt")
+    Some("a" + "b")
+}
+
+fn res() -> Result<String, String> {
+    print("res")
+    Ok("c" + "d")
+}
+
+fn main() -> Void {
+    q = "q"
+    print("${q}")
+    opt()
+    res()
+    print("end")
+}
+"#;
+    let (interpreted, native) = run_both("discarded_call_once", source);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
+fn native_releases_values_made_for_one_use() {
+    let source = r#"fn s() -> String { "a" + "b" }
+
+fn list() -> List<String> { [s(), "c" + "d"] }
+
+fn first(q: String) -> String {
+    for it in list() {
+        return it + q
+    }
+    "none"
+}
+
+fn main() -> Void {
+    q = "q"
+    print("${q}")
+    for it in list() {
+        print(it)
+        break
+    }
+    print(first(q))
+    print(s() == s())
+    print(s() != q)
+    print(s() < s())
+    mut m = Map<String, String>()
+    m.set(s(), s())
+    m.set(s(), "e" + "f")
+    print(m.get(s()))
+    print(m.contains_key(s()))
+    print(m.remove(s()))
+    mut t = Set<String>()
+    t.add(s())
+    print(t.contains(s()))
+    t.remove(s())
+    print(t.count())
+}
+"#;
+    let (interpreted, native) = run_both("values_made_for_one_use", source);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
