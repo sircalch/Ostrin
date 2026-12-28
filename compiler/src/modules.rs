@@ -852,6 +852,10 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         }
         Expr::CharLiteral(c) => {
             if ctx.chars_as_strings {
+                // Native strings end at a zero byte, so this one value would silently become the empty string.
+                if *c == '\0' {
+                    return Err("the native backend cannot represent the NUL character; run the program with --run".to_string());
+                }
                 *expr = Expr::StringLiteral(c.to_string());
             }
             Ok(())

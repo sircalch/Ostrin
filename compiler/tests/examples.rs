@@ -23967,6 +23967,29 @@ Some(q)"#;
 }
 
 #[test]
+fn the_nul_character_is_refused_by_the_native_backend_instead_of_lost() {
+    let path = std::env::temp_dir().join(format!("ostrin_nul_{}.ostrin", std::process::id()));
+    std::fs::write(&path, "fn main() -> Void {\n    print('\\u{0}' < 'a')\n}\n").unwrap();
+    let ostrinc = |flag: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args([flag, path.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let interpreted = ostrinc("--run");
+    let native = ostrinc("--emit-c");
+    let _ = std::fs::remove_file(&path);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim(), "true");
+    assert!(!native.status.success());
+    assert!(
+        stderr(&native).contains("cannot represent the NUL character"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
