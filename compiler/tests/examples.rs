@@ -23856,6 +23856,24 @@ fn weak_references_reject_misuse() {
 }
 
 #[test]
+fn records_and_enums_that_hold_weak_references_stay_in_their_task() {
+    let source = "record Node {\n    id: Int\n    parent: Option<Weak<Node>>\n}\nrecord Tree {\n    root: Node\n}\nenum Link {\n    Back(Tree)\n    Nothing\n}\nfn main() -> Void {\n    root = Node { id: 1, parent: None }\n    link = Back(Tree { root: root })\n    nodes = channel<List<Node>>()\n    links = channel<Link>()\n    seen = spawn { link }\n    made = spawn { Node { id: 2, parent: None } }\n    fine = spawn { 1 + 1 }\n}\n";
+    let path =
+        std::env::temp_dir().join(format!("ostrin_weak_holders_{}.ostrin", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+        .args(["--check", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!out.status.success(), "{text}");
+    assert_eq!(text.matches("E1058").count(), 5, "{text}");
+    assert!(text.contains("'link' holds a weak reference"), "{text}");
+    assert!(text.contains("cannot be returned from 'spawn'"), "{text}");
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

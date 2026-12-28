@@ -2665,7 +2665,7 @@ impl Checker {
             Expr::Spawn(block) => {
                 let free = free_vars_in_block(block);
                 for name in &free {
-                    if scope.get(name).is_some_and(|(ty, _)| mentions_weak(ty)) {
+                    if scope.get(name).is_some_and(|(ty, _)| self.carries_weak(ty)) {
                         self.push(
                             "E1058",
                             format!("'{name}' holds a weak reference, which cannot be captured by 'spawn'."),
@@ -2682,6 +2682,12 @@ impl Checker {
                 }
                 let mut inner = scope.clone();
                 let result_ty = self.check_block(block, &mut inner);
+                if self.carries_weak(&result_ty) {
+                    self.push(
+                        "E1058",
+                        "A weak reference cannot be returned from 'spawn'.".to_string(),
+                    );
+                }
                 Ty::Applied("Task".to_string(), vec![result_ty])
             }
             Expr::SpawnScope(block) => {
@@ -2693,7 +2699,7 @@ impl Checker {
                     self.infer_expr(c, scope);
                 }
                 let element = self.resolve_type_in_context(element_type);
-                if mentions_weak(&element) {
+                if self.carries_weak(&element) {
                     self.push(
                         "E1058",
                         "A weak reference cannot be sent between tasks.".to_string(),
@@ -2701,6 +2707,64 @@ impl Checker {
                 }
                 Ty::Applied("Channel".to_string(), vec![element])
             }
+        }
+    }
+
+    /// Whether a value of this type can reach a weak reference, also through the fields of a record or an enum.
+    /// Such a value must stay in its task.
+    fn carries_weak(&self, ty: &Ty) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        match ty {
+            Ty::Named(name) => self.declaration_carries_weak(name, &mut seen),
+            Ty::Applied(name, args) => {
+                name == "Weak"
+                    || args.iter().any(|arg| self.carries_weak(arg))
+                    || self.declaration_carries_weak(name, &mut seen)
+            }
+            Ty::List(inner) | Ty::Set(inner) => self.carries_weak(inner),
+            Ty::Map(key, value) => self.carries_weak(key) || self.carries_weak(value),
+            _ => false,
+        }
+    }
+
+    fn declaration_carries_weak<'a>(
+        &'a self,
+        name: &'a str,
+        seen: &mut std::collections::HashSet<&'a str>,
+    ) -> bool {
+        if !seen.insert(name) {
+            return false;
+        }
+        let record = self
+            .record_fields
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|(_, ty)| ty);
+        let variants = self
+            .variant_fields
+            .iter()
+            .filter(|((owner, _), _)| owner == name)
+            .flat_map(|(_, fields)| fields);
+        record
+            .chain(variants)
+            .any(|ty| self.written_type_carries_weak(ty, seen))
+    }
+
+    fn written_type_carries_weak<'a>(
+        &'a self,
+        ty: &'a Type,
+        seen: &mut std::collections::HashSet<&'a str>,
+    ) -> bool {
+        match ty {
+            Type::Named(name, args) => {
+                name == "Weak"
+                    || args
+                        .iter()
+                        .any(|arg| self.written_type_carries_weak(arg, seen))
+                    || self.declaration_carries_weak(name, seen)
+            }
+            _ => false,
         }
     }
 
