@@ -23990,6 +23990,77 @@ fn the_nul_character_is_refused_by_the_native_backend_instead_of_lost() {
 }
 
 #[test]
+fn string_chars_walk_a_text_on_both_backends() {
+    let source = r#"fn shift(c: Char) -> Char {
+    if c == 'a' { 'b' } else { c }
+}
+
+fn main() -> Void {
+    text = "año ☀ a"
+    letters = text.chars()
+    print(letters)
+    print(letters.length())
+    for c in text.chars() {
+        print(c)
+    }
+    mut n = 0
+    for c in letters {
+        if c == 'a' { n = n + 1 }
+    }
+    print(n)
+    print(letters.join(""))
+    print(letters.join("-"))
+    print("".chars().length())
+    print(shift(letters[0]))
+}
+"#;
+    let expected = r#"[a, ñ, o,  , ☀,  , a]
+7
+a
+ñ
+o
+ 
+☀
+ 
+a
+2
+año ☀ a
+a-ñ-o- -☀- -a
+0
+b"#;
+    let (interpreted, native) = run_both("string_chars", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
+fn chars_of_bytes_that_are_not_utf8_stay_inside_their_memory() {
+    // A stray continuation byte at the start used to be counted once too few, and written past the array.
+    let data = std::env::temp_dir().join(format!("ostrin_bad_utf8_{}.bin", std::process::id()));
+    std::fs::write(&data, [0x80u8, 0x61, 0x62]).unwrap();
+    let source = format!(
+        "fn main() -> Void {{\n    print(match read_file(\"{}\") {{\n        Ok(text) => text.chars().length(),\n        Err(_) => 0 - 1,\n    }})\n}}\n",
+        data.display().to_string().replace('\\', "/")
+    );
+    let (_, native) = run_both("chars_bad_utf8", &source);
+    let _ = std::fs::remove_file(&data);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim(), "3");
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -3137,6 +3137,9 @@ fn emit_instruction(
                         ("lines", [], Ty::List(element)) if **element == Ty::String => format!(
                             "({{ int64_t __ostrin_lines_count; const char** __ostrin_lines_items = ostrin_s_lines({receiver}, &__ostrin_lines_count); List_String* __ostrin_lines_result = List_String_new_from_array(__ostrin_lines_items, __ostrin_lines_count); for (int64_t __ostrin_lines_i = 0; __ostrin_lines_i < __ostrin_lines_count; __ostrin_lines_i++) ostrin_release((void*)__ostrin_lines_items[__ostrin_lines_i]); ostrin_free((void*)__ostrin_lines_items); __ostrin_lines_result; }})"
                         ),
+                        ("chars", [], Ty::List(element)) if **element == Ty::String => format!(
+                            "({{ int64_t __ostrin_chars_count; const char** __ostrin_chars_items = ostrin_s_chars({receiver}, &__ostrin_chars_count); List_String* __ostrin_chars_result = List_String_new_from_array(__ostrin_chars_items, __ostrin_chars_count); for (int64_t __ostrin_chars_i = 0; __ostrin_chars_i < __ostrin_chars_count; __ostrin_chars_i++) ostrin_release((void*)__ostrin_chars_items[__ostrin_chars_i]); ostrin_free((void*)__ostrin_chars_items); __ostrin_chars_result; }})"
+                        ),
                         ("to_int", [], Ty::Applied(name, args))
                             if name == "Result" && args == &vec![Ty::Int, Ty::String] => parse_int_result_code(&receiver),
                         ("to_float", [], Ty::Applied(name, args))

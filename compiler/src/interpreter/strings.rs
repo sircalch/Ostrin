@@ -106,6 +106,9 @@ pub fn call_method(
                 Ok(list_of(text.split(sep).map(str::to_string).collect()))
             }
             ("lines", 0) => Ok(list_of(text.lines().map(str::to_string).collect())),
+            ("chars", 0) => Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+                text.chars().map(Value::Char).collect(),
+            )))),
             ("to_int", 0) => Ok(match text.parse::<i64>() {
                 Ok(v) => ok_value(Value::Int(v)),
                 Err(e) => err_value(Value::String(e.to_string())),
@@ -138,6 +141,7 @@ pub const STRING_METHODS: &[&str] = &[
     "replace",
     "split",
     "lines",
+    "chars",
     "to_int",
     "to_float",
 ];
@@ -147,8 +151,9 @@ pub fn join(items: &[Value], sep: &str) -> Result<Value, RuntimeError> {
     let mut parts = Vec::with_capacity(items.len());
     for item in items {
         match item {
-            Value::String(s) => parts.push(s.as_str()),
-            _ => return fail("'join' needs a List<String>"),
+            Value::String(s) => parts.push(s.clone()),
+            Value::Char(c) => parts.push(c.to_string()),
+            _ => return fail("'join' needs a List<String> or List<Char>"),
         }
     }
     Ok(Value::String(parts.join(sep)))
