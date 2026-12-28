@@ -24240,6 +24240,46 @@ fn main() -> Void {
 }
 
 #[test]
+fn native_list_combinators_keep_their_own_references() {
+    // The interpolation keeps `main` on the fallback generator.
+    let source = r#"fn s() -> String { "a" + "b" }
+
+fn list() -> List<String> { [s(), "c" + "d"] }
+
+fn main() -> Void {
+    q = "q"
+    print("${q}")
+    l = list()
+    x = s() + "x"
+    mut m = Map<Int, Option<String>>()
+    m.set(1, l.find(fn(v) { true }))
+    m.remove(1)
+    print(l.find(fn(v) { true }))
+    print(l.map(fn(v) { v }))
+    print(l.map(fn(v) { x }))
+    print(l.map(fn(v) { v + "!" }))
+    print(l.fold(x, fn(a, v) { v }))
+    print(l.fold(x, fn(a, v) { a }))
+    print(l.fold("", fn(a, v) { a + v }))
+    print(list().find(fn(v) { true }))
+    print(list().map(fn(v) { v }).any(fn(v) { true }))
+    w = s() + "w"
+    print(l)
+    print(x)
+    print(w)
+}
+"#;
+    let (interpreted, native) = run_both("combinators_keep_references", source);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

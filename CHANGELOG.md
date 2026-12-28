@@ -35,6 +35,8 @@
   line): the release evaluated the call again, repeating its effects.
 - Native programs no longer keep the list or record a `for` loop iterates, the text compared by `==`, `<` and the
   other comparisons, or a key or item made for one `Map` or `Set` call.
+- The `Option` returned by `find` holds its own reference instead of sharing the list's, and `map`, `fold` and combinators on a temporary
+  list release what they make.
 - Native programs no longer release a string they still use: interpolating a variable (`"${x}"`) freed it, and
   so did matching a named `Option` or `Result` and reading its payload.
 - Native programs no longer keep the text or record produced by a `match` or `if` used directly as an argument,
@@ -269,7 +271,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 503-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 504-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

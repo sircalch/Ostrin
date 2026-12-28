@@ -8393,8 +8393,12 @@ impl<'a> Codegen<'a> {
                     method_name,
                     "length" | "count" | "is_empty" | "contains" | "contains_key"
                 );
-        // `filter` copies the elements it keeps, so its source can go too.
-        let copying_method = matches!(obj_ty, CType::List(_)) && method_name == "filter";
+        // The combinators keep references of their own, so their source can go too.
+        let copying_method = matches!(obj_ty, CType::List(_))
+            && matches!(
+                method_name,
+                "map" | "filter" | "fold" | "find" | "any" | "all"
+            );
         if (matches!(obj_ty, CType::Array(_)) || scalar_collection_method || copying_method)
             && owned_call_argument(obj, &obj_ty)
         {
@@ -9278,10 +9282,23 @@ impl<'a> Codegen<'a> {
                     self.inline_lambda(names, &[acc_ty.clone(), elem_ty.clone()], body)?;
                 let body_code = self.coerce(&body_code, &body_ty, &acc_ty)?;
                 let acc_c = c_type_name(&acc_ty);
+                let acc = &names[0];
+                // The accumulator owns its reference: a borrowed initial value gains one, and each step
+                // releases the value it replaces (the lambda already hands out its own).
+                let keep_init = retain_managed_value(acc, &acc_ty)
+                    .filter(|_| borrows_as_block_value(init_expr))
+                    .map(|retain| format!("{retain}; "))
+                    .unwrap_or_default();
+                let step = match release_owned_managed_value(acc, &acc_ty) {
+                    Some(release) => {
+                        let next = self.next_temp();
+                        format!("{acc_c} {next} = {body_code}; {release}; {acc} = {next};")
+                    }
+                    None => format!("{acc} = {body_code};"),
+                };
                 Ok((
                     format!(
-                        "({{ {head} {acc_c} {acc} = {init_code}; {loop_head} {{ {elem_c} {el} = {src}->items[{idx}]; {acc} = {body_code}; }} {acc}; }})",
-                        acc = names[0],
+                        "({{ {head} {acc_c} {acc} = {init_code}; {keep_init}{loop_head} {{ {elem_c} {el} = {src}->items[{idx}]; {step} }} {acc}; }})",
                         el = names[1]
                     ),
                     acc_ty,
@@ -9306,9 +9323,17 @@ impl<'a> Codegen<'a> {
                         let out_struct = self.ensure_list(&body_ty);
                         let dst = self.next_temp();
                         let out_c = c_type_name(&CType::List(Box::new(body_ty.clone())));
+                        let item = self.next_temp();
+                        let push = match release_owned_managed_value(&item, &body_ty) {
+                            Some(release) => format!(
+                                "{} {item} = {body_code}; {out_struct}_push({dst}, {item}); {release};",
+                                c_type_name(&body_ty)
+                            ),
+                            None => format!("{out_struct}_push({dst}, {body_code});"),
+                        };
                         Ok((
                             format!(
-                                "({{ {head} {out_c} {dst} = {out_struct}_new_from_array(NULL, 0); {loop_head} {{ {bind} {out_struct}_push({dst}, {body_code}); }} {dst}; }})"
+                                "({{ {head} {out_c} {dst} = {out_struct}_new_from_array(NULL, 0); {loop_head} {{ {bind} {push} }} {dst}; }})"
                             ),
                             CType::List(Box::new(body_ty)),
                         ))
@@ -9328,9 +9353,12 @@ impl<'a> Codegen<'a> {
                         let oty = CType::Option(Box::new(elem_ty.clone()));
                         self.register_list_types(&oty);
                         let oc = c_type_name(&oty);
+                        let keep = retain_managed_value(&format!("{r}.value"), elem_ty)
+                            .map(|retain| format!("{retain}; "))
+                            .unwrap_or_default();
                         Ok((
                             format!(
-                                "({{ {head} {oc} {r} = ({oc}){{ .has = false }}; {loop_head} {{ {bind} if ({body_code}) {{ {r}.has = true; {r}.value = {el}; break; }} }} {r}; }})"
+                                "({{ {head} {oc} {r} = ({oc}){{ .has = false }}; {loop_head} {{ {bind} if ({body_code}) {{ {r}.has = true; {r}.value = {el}; {keep}break; }} }} {r}; }})"
                             ),
                             oty,
                         ))
