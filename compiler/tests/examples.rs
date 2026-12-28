@@ -24118,6 +24118,49 @@ fn main() -> Void {
 }
 
 #[test]
+fn native_wrapper_methods_leave_the_receiver_its_payload() {
+    // The interpolation keeps `main` on the fallback generator, where these calls used to share the payload.
+    let source = r#"fn mk() -> Result<String, Int> { Ok("a" + "b") }
+
+fn main() -> Void {
+    s = "s"
+    print("${s}")
+    r: Result<String, Int> = Ok("c" + "d")
+    print(match r.ok() {
+        Some(_) => 1,
+        None => 0,
+    })
+    print(r.ok())
+    print(r.unwrap())
+    print(r.unwrap())
+    print(r.unwrap_or("q"))
+    print(mk().unwrap())
+    o: Option<String> = Some("k" + "l")
+    print(o.ok_or(1))
+    print(o.ok_or(2))
+    print(mk().ok().ok_or("e" + "f"))
+    n: Option<Int> = None
+    e = "g" + "h"
+    print(n.ok_or(e))
+    print((spawn_scope { "i" + "j" }).to_string())
+    z = "y" + "z"
+    print(r)
+    print(o)
+    print(e)
+    print(z)
+}
+"#;
+    let (interpreted, native) = run_both("wrapper_methods_keep_payload", source);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

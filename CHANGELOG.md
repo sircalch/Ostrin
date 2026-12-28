@@ -35,6 +35,8 @@
   so did matching a named `Option` or `Result` and reading its payload.
 - Native programs no longer keep the text or record produced by a `match` or `if` used directly as an argument,
   or the payload of a matched temporary that no arm binds.
+- `unwrap`, `unwrap_or`, `ok()` and `ok_or` on a named `Option` or `Result` hand out a reference of their own; some
+  programs used to free the payload the variable still held.
 - Native `read_file` returns `Err` for bytes that are not UTF-8, as the interpreter does, and for a NUL byte, which
   a native `String` cannot hold (it used to cut the text there).
 - `Char` works as the design says: it compares, orders, hashes and is a `Set` element or `Map` key, and native programs can use it, except the NUL character, which the native backend refuses (before, a character literal did not compile and `==` failed in the interpreter).
@@ -263,7 +265,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 500-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 501-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 
