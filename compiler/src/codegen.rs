@@ -10147,6 +10147,16 @@ pub fn generate_with_native_options(
     leak_check: bool,
     native_threads: bool,
 ) -> Result<(String, NativeTypeReport), String> {
+    // The checker has told `Char` and `String` apart; from here on a `Char` is a one-character string. The typed
+    // table belongs to the tree it was built from, so a program without characters keeps that tree.
+    let lowered = crate::modules::chars_as_strings(items)?;
+    let retyped;
+    let (items, typed) = if lowered == items {
+        (items, typed)
+    } else {
+        retyped = crate::typeck::Checker::new().check_program_typed(&lowered);
+        (lowered.as_slice(), &retyped)
+    };
     let (source, report) = generate_impl(items, Some(typed), false, leak_check, native_threads)?;
     if report.sends_records {
         // A record is sent through a channel: regenerate with read tracking (E1101).

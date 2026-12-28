@@ -231,7 +231,7 @@ fn candidate_positions(
 fn hash_is_exact(value: &Value) -> bool {
     matches!(
         value,
-        Value::Int(_) | Value::Sized(..) | Value::Bool(_) | Value::String(_)
+        Value::Int(_) | Value::Sized(..) | Value::Bool(_) | Value::Char(_) | Value::String(_)
     )
 }
 
@@ -276,6 +276,8 @@ fn stable_hash_value(value: &Value) -> Option<u64> {
         Value::Float(n) => Some(stable_hash_u64(n.to_bits())),
         Value::Bool(value) => Some(stable_hash_u64(u64::from(*value))),
         Value::String(value) => Some(stable_hash_string(value)),
+        // As the one-character string it is in a native program.
+        Value::Char(value) => Some(stable_hash_string(value.encode_utf8(&mut [0; 4]))),
         Value::EnumInstance(type_name, variant, fields, _)
             if type_name == "Option" || type_name == "Result" =>
         {
@@ -4744,6 +4746,7 @@ fn compare(lv: &Value, rv: &Value) -> Result<i32, RuntimeError> {
         } else {
             1
         }),
+        (Value::Char(a), Value::Char(b)) => Ok(a.cmp(b) as i8 as _),
         (Value::Bool(a), Value::Bool(b)) => Ok(if a == b {
             0
         } else if !*a {

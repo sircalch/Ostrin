@@ -23879,6 +23879,117 @@ fn records_and_enums_that_hold_weak_references_stay_in_their_task() {
 }
 
 #[test]
+fn chars_behave_the_same_on_both_backends() {
+    let source = r#"record Cell {
+    mark: Char
+}
+
+enum Token {
+    Letter(Char)
+    End
+}
+
+fn first<T>(xs: List<T>) -> T {
+    xs[0]
+}
+
+fn upper(c: Char) -> Bool {
+    c >= 'A' and c <= 'Z'
+}
+
+fn main() -> Void {
+    c = 'a'
+    enie = 'ñ'
+    print(c)
+    print("letras ${c} y ${enie}")
+    print(c == 'a')
+    print(c != 'b')
+    print('a' < 'b')
+    print(enie > 'z')
+    print(upper('Q'))
+    letters = ['x', 'y']
+    print(letters)
+    print(first(letters))
+    print(Cell { mark: 'z' }.mark)
+    t = Letter('k')
+    print(match t {
+        Letter(x) => x,
+        End => '.',
+    })
+    print(match c {
+        'a' => 1,
+        _ => 2,
+    })
+    mut seen = Set<Char>()
+    seen.add('a')
+    seen.add('a')
+    seen.add('ñ')
+    print(seen.count())
+    print(seen.contains('ñ'))
+    mut counts = Map<Char, Int>()
+    counts.set('a', 3)
+    print(counts.get('a'))
+    print(hash('a') == hash('a'))
+    print(hash('a'))
+    ch = channel<Char>()
+    ch.send('q')
+    print(ch.receive())
+}
+"#;
+    let expected = r#"a
+letras a y ñ
+true
+true
+true
+true
+true
+[x, y]
+x
+z
+k
+1
+2
+true
+Some(3)
+true
+4953267810257967366
+Some(q)"#;
+    let (interpreted, native) = run_both("chars", source);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim().replace('\r', ""), expected);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&native).trim().replace('\r', ""), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
+fn the_nul_character_is_refused_by_the_native_backend_instead_of_lost() {
+    let path = std::env::temp_dir().join(format!("ostrin_nul_{}.ostrin", std::process::id()));
+    std::fs::write(&path, "fn main() -> Void {\n    print('\\u{0}' < 'a')\n}\n").unwrap();
+    let ostrinc = |flag: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args([flag, path.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let interpreted = ostrinc("--run");
+    let native = ostrinc("--emit-c");
+    let _ = std::fs::remove_file(&path);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(stdout(&interpreted).trim(), "true");
+    assert!(!native.status.success());
+    assert!(
+        stderr(&native).contains("cannot represent the NUL character"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
