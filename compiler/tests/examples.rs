@@ -24041,18 +24041,118 @@ b"#;
 }
 
 #[test]
-fn chars_of_bytes_that_are_not_utf8_stay_inside_their_memory() {
-    // A stray continuation byte at the start used to be counted once too few, and written past the array.
-    let data = std::env::temp_dir().join(format!("ostrin_bad_utf8_{}.bin", std::process::id()));
-    std::fs::write(&data, [0x80u8, 0x61, 0x62]).unwrap();
-    let source = format!(
-        "fn main() -> Void {{\n    print(match read_file(\"{}\") {{\n        Ok(text) => text.chars().length(),\n        Err(_) => 0 - 1,\n    }})\n}}\n",
-        data.display().to_string().replace('\\', "/")
-    );
-    let (_, native) = run_both("chars_bad_utf8", &source);
-    let _ = std::fs::remove_file(&data);
+fn read_file_accepts_and_refuses_the_same_bytes_on_both_backends() {
+    let cases: [(&str, &[u8], bool); 7] = [
+        ("multibyte", "h\u{e9} \u{20ac} \u{1f600}".as_bytes(), true),
+        ("stray", &[0x80, 0x61, 0x62], false),
+        ("overlong", &[0xC0, 0xAF], false),
+        ("overlong3", &[0xE0, 0x80, 0x80], false),
+        ("surrogate", &[0xED, 0xA0, 0x80], false),
+        ("too_large", &[0xF4, 0x90, 0x80, 0x80], false),
+        ("truncated", &[0x61, 0xE2, 0x82], false),
+    ];
+    for (name, bytes, valid) in cases {
+        let data =
+            std::env::temp_dir().join(format!("ostrin_utf8_{name}_{}.bin", std::process::id()));
+        std::fs::write(&data, bytes).unwrap();
+        let source = format!(
+            "fn main() -> Void {{\n    print(match read_file(\"{}\") {{\n        Ok(text) => \"ok ${{text.chars().length()}}\",\n        Err(e) => \"err ${{e}}\",\n    }})\n}}\n",
+            data.display().to_string().replace('\\', "/")
+        );
+        let (interpreted, native) = run_both(&format!("utf8_{name}"), &source);
+        let _ = std::fs::remove_file(&data);
+        assert!(native.status.success(), "{name}: {}", stderr(&native));
+        assert_eq!(
+            stdout(&interpreted),
+            stdout(&native).replace("\r\n", "\n"),
+            "{name}"
+        );
+        assert_eq!(stdout(&native).starts_with("ok "), valid, "{name}");
+        assert!(
+            stderr(&native).contains("live_allocations=0"),
+            "{name}: {}",
+            stderr(&native)
+        );
+    }
+}
+
+#[test]
+fn native_match_on_a_named_value_leaves_it_alive() {
+    let source = r#"record R { name: String }
+
+fn make() -> Option<R> { Some(R { name: "r" + "s" }) }
+
+fn main() -> Void {
+    r: Result<Int, String> = Err("p" + "q")
+    for i in 0 until 3 {
+        print(match r {
+            Ok(n) => "ok ${n}",
+            Err(e) => "err ${e}",
+        })
+        print(match r {
+            Ok(_) => "ok",
+            Err(e) => e,
+        })
+        print(match make() {
+            Some(v) => v,
+            None => R { name: "none" },
+        }.name)
+        kept = "k" + "l"
+        print("${kept} ${kept}")
+        print(kept)
+    }
+}
+"#;
+    let (interpreted, native) = run_both("match_named_alive", source);
     assert!(native.status.success(), "{}", stderr(&native));
-    assert_eq!(stdout(&native).trim(), "3");
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
+    assert_eq!(
+        stdout(&native).lines().take(5).collect::<Vec<_>>(),
+        ["err pq", "pq", "rs", "kl kl", "kl"]
+    );
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+#[test]
+fn native_wrapper_methods_leave_the_receiver_its_payload() {
+    // The interpolation keeps `main` on the fallback generator, where these calls used to share the payload.
+    let source = r#"fn mk() -> Result<String, Int> { Ok("a" + "b") }
+
+fn main() -> Void {
+    s = "s"
+    print("${s}")
+    r: Result<String, Int> = Ok("c" + "d")
+    print(match r.ok() {
+        Some(_) => 1,
+        None => 0,
+    })
+    print(r.ok())
+    print(r.unwrap())
+    print(r.unwrap())
+    print(r.unwrap_or("q"))
+    print(mk().unwrap())
+    o: Option<String> = Some("k" + "l")
+    print(o.ok_or(1))
+    print(o.ok_or(2))
+    print(mk().ok().ok_or("e" + "f"))
+    n: Option<Int> = None
+    e = "g" + "h"
+    print(n.ok_or(e))
+    print((spawn_scope { "i" + "j" }).to_string())
+    z = "y" + "z"
+    print(r)
+    print(o)
+    print(e)
+    print(z)
+}
+"#;
+    let (interpreted, native) = run_both("wrapper_methods_keep_payload", source);
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
     assert!(
         stderr(&native).contains("live_allocations=0"),
         "{}",

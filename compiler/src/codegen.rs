@@ -2315,16 +2315,13 @@ fn borrowed_reference_expr(expr: &Expr) -> bool {
 }
 
 /// Whether a block's tail reads a reference someone else holds, so the block's value needs its own. Besides a
-/// local, field or element, that is the payload unwrapped from a borrowed `Option` or `Result`.
+/// local, field or element, that is the payload `?` takes out of a borrowed `Option` or `Result`. The wrapper
+/// methods (`unwrap`, `ok`, ...) are calls: they hand out a reference of their own.
 fn borrows_as_block_value(expr: &Expr) -> bool {
     if borrowed_reference_expr(expr) {
         return true;
     }
-    let Expr::Call(callee, _) = expr.unlocated() else {
-        return false;
-    };
-    matches!(callee.unlocated(), Expr::FieldAccess(receiver, method)
-        if (method == "unwrap" || method == "unwrap_or") && borrows_as_block_value(receiver))
+    matches!(expr.unlocated(), Expr::Try(inner, _) if borrows_as_block_value(inner))
 }
 
 /// A call argument is borrowed by the callee, so a fresh native reference
@@ -2336,7 +2333,10 @@ fn fresh_object(expr: &Expr) -> bool {
         Expr::Call(..)
         | Expr::GenericCall(..)
         | Expr::RecordLiteral(..)
-        | Expr::GenericRecordLiteral(..) => true,
+        | Expr::GenericRecordLiteral(..)
+        | Expr::Match(..)
+        | Expr::If(..)
+        | Expr::SpawnScope(..) => true,
         Expr::FieldAccess(inner, _) | Expr::Index(inner, _) => fresh_object(inner),
         _ => false,
     }
@@ -2406,6 +2406,10 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
             | Expr::GenericRecordLiteral(..)
             | Expr::As(..)
             | Expr::Binary(..)
+            // Each branch hands out a reference of its own (see `borrows_as_block_value`).
+            | Expr::Match(..)
+            | Expr::If(..)
+            | Expr::SpawnScope(..)
     )
 }
 
@@ -5878,6 +5882,9 @@ impl<'a> Codegen<'a> {
             return Err("'match' needs at least one arm".to_string());
         }
         let (scrutinee_code, scrutinee_ty) = self.gen_expr(scrutinee)?;
+        // A scrutinee read from somewhere else (`match r`) keeps its payload: arms only borrow it.
+        // A fresh one (`match make()`) owns it, and the arm that runs releases it.
+        let borrowed_scrutinee = borrows_as_block_value(scrutinee);
         let scrutinee_var = self.next_temp();
         let matched_var = self.next_temp();
         let result_var = self.next_temp();
@@ -5921,6 +5928,9 @@ impl<'a> Codegen<'a> {
             };
             self.pop_scope();
             let (mut body_code, body_ty) = body;
+            if borrowed_scrutinee {
+                arm_owned.clear();
+            }
             if !arm_owned.is_empty() {
                 if body_ty == CType::Void {
                     let mut wrapped = format!("({{ {body_code};\n");
@@ -5952,7 +5962,7 @@ impl<'a> Codegen<'a> {
             // reference names the pattern just bound (`n if n > 0 => ...`)
             // — folding it into `condition` would reference those C
             // variables before their own declaration even exists.
-            let cleanup_scrutinee = if arm_owned.is_empty() && !borrowed_reference_expr(scrutinee) {
+            let cleanup_scrutinee = if arm_owned.is_empty() && !borrowed_scrutinee {
                 "@@OSTRIN_MATCH_SCRUTINEE_CLEANUP@@"
             } else {
                 ""
@@ -5975,10 +5985,10 @@ impl<'a> Codegen<'a> {
 
         // A match used for effect (every arm Void) has no value to store.
         let is_void = result_ty == CType::Void;
-        // A fresh wrapper used only to drive a statement match owns its
-        // active payload for the duration of the selected arm. Release it
-        // there unless the arm already cleans a directly bound reference.
-        let release_scrutinee = if is_void && !borrowed_reference_expr(scrutinee) {
+        // A fresh wrapper owns its active payload for the duration of the
+        // selected arm. Release it there (after the arm's value, which has its
+        // own reference) unless the arm already cleans a directly bound one.
+        let release_scrutinee = if !borrowed_scrutinee {
             release_owned_managed_value(&scrutinee_var, &scrutinee_ty)
                 .map(|release| format!("{release};"))
                 .unwrap_or_default()
@@ -8338,6 +8348,11 @@ impl<'a> Codegen<'a> {
                 CType::Float32 => Some(format!("ostrin_single_to_string({obj_code})")),
                 CType::Float => Some(format!("ostrin_float_to_string({obj_code})")),
                 CType::Bool => Some(format!("(({obj_code}) ? \"true\" : \"false\")")),
+                // The caller owns what `to_string()` returns, so a named string hands out a reference of its own
+                // (interpolating a variable used to release the variable itself). A fresh one is passed on as is.
+                CType::Str if borrows_as_block_value(obj) => Some(format!(
+                    "({{ const char* __same = {obj_code}; ostrin_retain((void*)__same); __same; }})"
+                )),
                 CType::Str => Some(obj_code.clone()),
                 CType::Quantity(_) => Some(format!("ostrin_qty_to_string({obj_code})")),
                 // Everything else prints through its generated `ostrin_show_*`.
@@ -8561,14 +8576,14 @@ impl<'a> Codegen<'a> {
                 let (arg_codes, arg_types) = self.gen_args(args)?;
                 let temp = self.next_temp();
                 let rc = c_type_name(&obj_ty);
-                // A fresh receiver (a call result) belongs to this expression. Its payload is retained before the wrapper is
-                // released, so a returned payload keeps one reference of its own; the wrapper is released after the test.
+                // A returned payload always gets a reference of its own: the receiver keeps its one, and a fresh receiver
+                // (a call result) is released here.
                 let fresh = owned_call_argument(obj, &obj_ty);
                 let drop_receiver = match release_owned_managed_value(&temp, &obj_ty).filter(|_| fresh) {
                     Some(release) => format!("{release}; "),
                     None => String::new(),
                 };
-                let keep_payload = |access: &str| match retain_managed_value(access, &ok).filter(|_| fresh) {
+                let keep_payload = |access: &str| match retain_managed_value(access, &ok) {
                     Some(retain) => format!("{retain}; "),
                     None => String::new(),
                 };
@@ -8605,7 +8620,7 @@ impl<'a> Codegen<'a> {
                         let opt = CType::Option(Box::new(ok.clone()));
                         self.register_list_types(&opt);
                         let oc = c_type_name(&opt);
-                        // A fresh receiver gives the option a reference of its own, then its wrapper is released.
+                        // The option gets a reference of its own.
                         let keep = keep_payload("__r.value");
                         Ok((format!("({{ {rc} {temp} = {obj_code}; {oc} __r; memset(&__r, 0, sizeof __r); if ({temp}.ok) {{ __r.has = true; __r.value = {temp}.value; {keep}}} {drop_receiver}__r; }})"), opt))
                     }
@@ -8617,13 +8632,13 @@ impl<'a> Codegen<'a> {
                 let (arg_codes, arg_types) = self.gen_args(args)?;
                 let temp = self.next_temp();
                 let oc = c_type_name(&obj_ty);
-                // A fresh receiver is released by this expression; a payload it returns keeps a reference of its own.
+                // A returned payload always gets a reference of its own; a fresh receiver is released by this expression.
                 let fresh = owned_call_argument(obj, &obj_ty);
                 let drop_receiver = match release_owned_managed_value(&temp, &obj_ty).filter(|_| fresh) {
                     Some(release) => format!("{release}; "),
                     None => String::new(),
                 };
-                let keep_payload = |access: &str| match retain_managed_value(access, &inner).filter(|_| fresh) {
+                let keep_payload = |access: &str| match retain_managed_value(access, &inner) {
                     Some(retain) => format!("{retain}; "),
                     None => String::new(),
                 };
@@ -8662,8 +8677,11 @@ impl<'a> Codegen<'a> {
                         let result_ty = CType::Result(Box::new(inner.clone()), Box::new(arg_types[0].clone()));
                         self.register_list_types(&result_ty);
                         let rc = c_type_name(&result_ty);
+                        let keep = keep_payload("__r.value");
+                        let error = self.retained_payload(&args[0], &arg_codes[0], &arg_types[0]);
+                        // The error is only built when it is used, so a fresh one is not left behind.
                         Ok((
-                            format!("({{ {oc} {temp} = {obj_code}; {rc} __r; memset(&__r, 0, sizeof __r); if ({temp}.has) {{ __r.ok = true; __r.value = {temp}.value; }} else {{ __r.ok = false; __r.error = {}; }} __r; }})", arg_codes[0]),
+                            format!("({{ {oc} {temp} = {obj_code}; {rc} __r; memset(&__r, 0, sizeof __r); if ({temp}.has) {{ __r.ok = true; __r.value = {temp}.value; {keep}}} else {{ __r.ok = false; __r.error = {error}; }} {drop_receiver}__r; }})"),
                             result_ty,
                         ))
                     }

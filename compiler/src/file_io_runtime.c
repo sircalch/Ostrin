@@ -32,6 +32,41 @@ static void ostrin_file_outcome_dispose(OstrinFileOutcome* outcome) {
     outcome->error = NULL;
 }
 
+/* A String is UTF-8: stray or truncated sequences, overlong forms, surrogates
+ * and values past U+10FFFF are refused, as the interpreter does. */
+static bool ostrin_file_is_utf8(const unsigned char* bytes, size_t length) {
+    size_t i = 0;
+    while (i < length) {
+        unsigned char lead = bytes[i];
+        if (lead < 0x80) {
+            i++;
+            continue;
+        }
+        size_t size;
+        unsigned char low = 0x80;
+        unsigned char high = 0xBF;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            size = 2;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            size = 3;
+            if (lead == 0xE0) low = 0xA0;
+            if (lead == 0xED) high = 0x9F;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            size = 4;
+            if (lead == 0xF0) low = 0x90;
+            if (lead == 0xF4) high = 0x8F;
+        } else {
+            return false;
+        }
+        if (length - i < size || bytes[i + 1] < low || bytes[i + 1] > high) return false;
+        for (size_t k = 2; k < size; k++) {
+            if (bytes[i + k] < 0x80 || bytes[i + k] > 0xBF) return false;
+        }
+        i += size;
+    }
+    return true;
+}
+
 static OstrinFileOutcome ostrin_file_read_blocking(const char* path) {
     OstrinFileOutcome outcome;
     memset(&outcome, 0, sizeof outcome);
@@ -87,6 +122,17 @@ static OstrinFileOutcome ostrin_file_read_blocking(const char* path) {
         int error_code = errno;
         free(buffer);
         outcome.error = ostrin_file_error_dup(error_code);
+        return outcome;
+    }
+    if (!ostrin_file_is_utf8((const unsigned char*)buffer, read)) {
+        free(buffer);
+        outcome.error = ostrin_file_plain_dup("stream did not contain valid UTF-8");
+        return outcome;
+    }
+    if (memchr(buffer, 0, read)) {
+        /* A native String ends at its first NUL: better to refuse than to drop the rest. */
+        free(buffer);
+        outcome.error = ostrin_file_plain_dup("the native backend cannot represent the NUL character");
         return outcome;
     }
     outcome.ok = true;
