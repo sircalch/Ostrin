@@ -91,6 +91,8 @@ struct ConcreteMethod {
 }
 
 pub struct Checker {
+    /// Set for the native backend's second pass, where every `Char` has become a one-character `String`.
+    pub chars_as_strings: bool,
     functions: HashMap<String, FnSig>,
     traits: HashMap<String, TraitDecl>,
     implementations: Vec<ImplDecl>,
@@ -203,6 +205,7 @@ impl Checker {
             }
         }
         Checker {
+            chars_as_strings: false,
             functions: HashMap::new(),
             traits: HashMap::new(),
             implementations: Vec::new(),
@@ -1471,6 +1474,8 @@ impl Checker {
             "replace" => (vec![Ty::String, Ty::String], Ty::String),
             "split" => (vec![Ty::String], list_of_strings),
             "lines" => (vec![], list_of_strings),
+            "chars" if self.chars_as_strings => (vec![], list_of_strings),
+            "chars" => (vec![], Ty::List(Box::new(Ty::Char))),
             "to_int" => (vec![], result_of(Ty::Int)),
             "to_float" => (vec![], result_of(Ty::Float)),
             other => {
@@ -5894,7 +5899,9 @@ fn collection_method_expected_args(
         (Ty::List(element), "push") => Some(vec![(**element).clone()]),
         (Ty::List(_), "remove_at") => Some(vec![Ty::Int]),
         (Ty::List(element), "set") => Some(vec![Ty::Int, (**element).clone()]),
-        (Ty::List(element), "join") if **element == Ty::String => Some(vec![Ty::String]),
+        (Ty::List(element), "join") if matches!(**element, Ty::String | Ty::Char) => {
+            Some(vec![Ty::String])
+        }
         (Ty::List(element), "map") => Some(vec![Ty::Fn(
             vec![(**element).clone()],
             Box::new(Ty::Unknown),
@@ -7308,6 +7315,7 @@ const STRING_METHOD_NAMES: &[&str] = &[
     "replace",
     "split",
     "lines",
+    "chars",
     "to_int",
     "to_float",
 ];

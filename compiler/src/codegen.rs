@@ -8230,6 +8230,16 @@ impl<'a> Codegen<'a> {
                 let list_c = list_struct_name(&CType::Str);
                 Ok((format!("({{ int64_t {count}; const char** {items} = ostrin_s_lines({s}, &{count}); {list_c}* {result} = {list_c}_new_from_array({items}, {count}); for (int64_t {index} = 0; {index} < {count}; {index}++) ostrin_release((void*){items}[{index}]); ostrin_free((void*){items}); {result}; }})"), ty))
             }
+            "chars" if strings(0) => {
+                let count = self.next_temp();
+                let items = self.next_temp();
+                let index = self.next_temp();
+                let result = self.next_temp();
+                let ty = CType::List(Box::new(CType::Str));
+                self.register_list_types(&ty);
+                let list_c = list_struct_name(&CType::Str);
+                Ok((format!("({{ int64_t {count}; const char** {items} = ostrin_s_chars({s}, &{count}); {list_c}* {result} = {list_c}_new_from_array({items}, {count}); for (int64_t {index} = 0; {index} < {count}; {index}++) ostrin_release((void*){items}[{index}]); ostrin_free((void*){items}); {result}; }})"), ty))
+            }
             "to_int" if strings(0) => Ok(self
                 .gen_builtin("parse_int", &[s.to_string()], &[CType::Str], false)?
                 .expect("parse_int is a builtin")),
@@ -8249,7 +8259,7 @@ impl<'a> Codegen<'a> {
             }
             "length" | "is_empty" | "char_at" | "slice" | "codepoint" | "trim" | "to_upper"
             | "to_lower" | "contains" | "starts_with" | "ends_with" | "replace" | "split"
-            | "lines" | "to_int" | "to_float" => Err(bad()),
+            | "lines" | "chars" | "to_int" | "to_float" => Err(bad()),
             other => Err(format!(
                 "String has no method '{other}' the native backend supports"
             )),
@@ -10151,10 +10161,16 @@ pub fn generate_with_native_options(
     // table belongs to the tree it was built from, so a program without characters keeps that tree.
     let lowered = crate::modules::chars_as_strings(items)?;
     let retyped;
-    let (items, typed) = if lowered == items {
+    let has_chars = typed
+        .expr_types
+        .values()
+        .any(|ty| ty.describe().contains("Char"));
+    let (items, typed) = if lowered == items && !has_chars {
         (items, typed)
     } else {
-        retyped = crate::typeck::Checker::new().check_program_typed(&lowered);
+        let mut checker = crate::typeck::Checker::new();
+        checker.chars_as_strings = true;
+        retyped = checker.check_program_typed(&lowered);
         (lowered.as_slice(), &retyped)
     };
     let (source, report) = generate_impl(items, Some(typed), false, leak_check, native_threads)?;

@@ -3050,6 +3050,7 @@ fn is_known_effect_free_method(owner: &str, method: &str) -> bool {
                 | "replace"
                 | "split"
                 | "lines"
+                | "chars"
                 | "to_int"
                 | "to_float"
         ),

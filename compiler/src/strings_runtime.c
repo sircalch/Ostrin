@@ -320,6 +320,23 @@ static const char** ostrin_s_lines(const char* s, int64_t* out_n) {
     return items;
 }
 
+/* One string per Unicode code point: a lead byte and the continuation bytes (10xxxxxx) that follow it. */
+static const char** ostrin_s_chars(const char* s, int64_t* out_n) {
+    int64_t count = 0;
+    for (const char* p = s; *p; p++) if (((unsigned char)*p & 0xC0) != 0x80) count++;
+    const char** items = (const char**)ostrin_alloc(sizeof(char*) * (size_t)(count > 0 ? count : 1));
+    if (!items) OSTRIN_OOM();
+    int64_t i = 0;
+    for (const char* p = s; *p; ) {
+        size_t n = 1;
+        while (((unsigned char)p[n] & 0xC0) == 0x80) n++;
+        items[i++] = ostrin_s_dup(p, n);
+        p += n;
+    }
+    *out_n = count;
+    return items;
+}
+
 static const char* ostrin_s_join(const char** items, int64_t n, const char* sep) {
     size_t sl = strlen(sep), total = 1;
     for (int64_t i = 0; i < n; i++) total += strlen(items[i]) + (i ? sl : 0);
