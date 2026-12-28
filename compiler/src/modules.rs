@@ -98,6 +98,7 @@ pub fn load_project(
             resolve_map: &resolve_map,
             alias_map: &alias_map,
             cache: &cache,
+            chars_as_strings: false,
         };
         for item in &module.items {
             let mut item = item.clone();
@@ -472,6 +473,59 @@ struct RewriteCtx<'a> {
     resolve_map: &'a HashMap<String, String>,
     alias_map: &'a HashMap<String, Vec<String>>,
     cache: &'a HashMap<Vec<String>, Module>,
+    /// Turns every `Char` into a one-character `String` (see [`chars_as_strings`]).
+    chars_as_strings: bool,
+}
+
+/// The native backend's view of `Char`: a one-character `String`. UTF-8 bytes order like code points and a string
+/// already prints, compares, hashes and lives in collections, so only the checker needs to tell the two apart. Call
+/// this on a program that has already been checked.
+pub fn chars_as_strings(items: &[Item]) -> Result<Vec<Item>, String> {
+    let resolve_map = HashMap::from([("Char".to_string(), "String".to_string())]);
+    let (alias_map, cache) = (HashMap::new(), HashMap::new());
+    let ctx = RewriteCtx {
+        resolve_map: &resolve_map,
+        alias_map: &alias_map,
+        cache: &cache,
+        chars_as_strings: true,
+    };
+    let mut lowered = items.to_vec();
+    for item in &mut lowered {
+        // An empty module path keeps names; the path a declaration already has must survive.
+        let path = match item {
+            Item::Record(r) => r.module_path.clone(),
+            Item::Enum(e) => e.module_path.clone(),
+            Item::Trait(t) => t.module_path.clone(),
+            Item::Impl(im) => im.module_path.clone(),
+            _ => Vec::new(),
+        };
+        rewrite_item(item, &[], &ctx)?;
+        match item {
+            Item::Record(r) => r.module_path = path,
+            Item::Enum(e) => e.module_path = path,
+            Item::Trait(t) => t.module_path = path,
+            Item::Impl(im) => im.module_path = path,
+            _ => {}
+        }
+    }
+    Ok(lowered)
+}
+
+fn rewrite_pattern(pattern: &mut Pattern, ctx: &RewriteCtx) -> Result<(), String> {
+    match pattern {
+        Pattern::Literal(e) => rewrite_expr(e, ctx, &HashSet::new()),
+        Pattern::Range(start, _, end) => {
+            rewrite_expr(start, ctx, &HashSet::new())?;
+            rewrite_expr(end, ctx, &HashSet::new())
+        }
+        Pattern::Variant(_, fields) => {
+            for (_, field) in fields {
+                rewrite_pattern(field, ctx)?;
+            }
+            Ok(())
+        }
+        Pattern::Wildcard | Pattern::Ident(_) => Ok(()),
+    }
 }
 
 fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Result<(), String> {
@@ -776,6 +830,9 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         Expr::Match(scrutinee, arms) => {
             rewrite_expr(scrutinee, ctx, bound)?;
             for arm in arms {
+                if ctx.chars_as_strings {
+                    rewrite_pattern(&mut arm.pattern, ctx)?;
+                }
                 let mut inner = bound.clone();
                 pattern_names(&arm.pattern, &mut inner);
                 if let Some(g) = &mut arm.guard {
@@ -786,16 +843,22 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             Ok(())
         }
         Expr::Spawn(b) | Expr::SpawnScope(b) => rewrite_block(b, ctx, bound),
-        Expr::Channel(_, cap) => {
+        Expr::Channel(element_type, cap) => {
+            rewrite_type(element_type, ctx)?;
             if let Some(c) = cap {
                 rewrite_expr(c, ctx, bound)?;
+            }
+            Ok(())
+        }
+        Expr::CharLiteral(c) => {
+            if ctx.chars_as_strings {
+                *expr = Expr::StringLiteral(c.to_string());
             }
             Ok(())
         }
         Expr::IntLiteral(_)
         | Expr::FloatLiteral(_)
         | Expr::StringLiteral(_)
-        | Expr::CharLiteral(_)
         | Expr::BoolLiteral(_) => Ok(()),
     }
 }

@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-27: `Char` funciona en intérprete y código nativo (comparación, orden, hash, claves de `Map`/`Set`). Cuentas: 369 ejemplos, 496 pruebas de integración.*
+
 *Actualización 2026-12-27: un registro o enumeración que contiene una referencia débil ya no puede pasar de una tarea a otra (E1058). Cuentas: 369 ejemplos, 495 pruebas de integración.*
 
 *Actualización 2026-12-27: los valores del intérprete ocupan 72 bytes en vez de 128 y la compilación de publicación usa LTO ligero; los bucles van cerca de un 15 % más rápido y las llamadas cerca de un 10 %. Cuentas: 369 ejemplos, 494 pruebas de integración.*
@@ -658,7 +660,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 495 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 496 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

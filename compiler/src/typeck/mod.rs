@@ -5175,7 +5175,7 @@ impl Checker {
         match (trait_name, ty) {
             (
                 "Hash" | "Eq",
-                Ty::Int | Ty::Float | Ty::Bool | Ty::String | Ty::Sized(_) | Ty::Float32,
+                Ty::Int | Ty::Float | Ty::Bool | Ty::Char | Ty::String | Ty::Sized(_) | Ty::Float32,
             ) => true,
             (_, Ty::List(element) | Ty::Set(element)) => {
                 self.collection_trait_satisfied(element, trait_name, visiting)
@@ -6116,6 +6116,7 @@ fn is_builtin_hashable(
             | Ty::Float
             | Ty::Float32
             | Ty::Bool
+            | Ty::Char
             | Ty::String
             | Ty::Unknown => true,
             Ty::List(inner) | Ty::Set(inner) => visit(
