@@ -2034,7 +2034,9 @@ impl Interpreter {
     fn before_statement(&mut self, env: &Env, line: usize) -> Result<(), RuntimeError> {
         if let Some(frame) = self.call_stack.last_mut() {
             frame.line = line;
-            frame.current_env = env.clone();
+            if !Rc::ptr_eq(&frame.current_env.0, &env.0) {
+                frame.current_env = env.clone();
+            }
         }
         if self.debugger.is_some() {
             self.maybe_pause(line);
@@ -2524,7 +2526,10 @@ impl Interpreter {
     fn eval_expr(&mut self, expr: &Expr, env: &Env) -> EvalResult {
         match expr {
             Expr::Located(inner, range) => {
-                if !self.literal_kinds.is_empty() {
+                // Only a numeric literal can have a fixed-width kind: other nodes skip the lookup and its key.
+                if !self.literal_kinds.is_empty()
+                    && matches!(**inner, Expr::IntLiteral(_) | Expr::FloatLiteral(_))
+                {
                     let key = crate::typeck::ExprKey {
                         file: self
                             .call_stack
@@ -2652,6 +2657,12 @@ impl Interpreter {
                     }
                 }
                 let rv = self.eval_expr(r, env)?;
+                // Two `Int`s need none of the collection, method or unit cases below.
+                if let (Value::Int(a), Value::Int(b)) = (&lv, &rv) {
+                    if let Some(result) = int_fast_path(*op, *a, *b) {
+                        return Ok(result);
+                    }
+                }
                 self.eval_binary(*op, lv, rv, env)
             }
             Expr::Range(start, _, end, _) => {
@@ -4489,6 +4500,24 @@ fn f32_binary(op: BinOp, lv: Value, rv: Value) -> EvalResult {
         LtEq => Value::Bool(a <= b),
         GtEq => Value::Bool(a >= b),
         And | Or => unreachable!(),
+    })
+}
+
+/// The `Int` operators that cannot fail. Overflow, division and everything else take the general path, which
+/// reports them.
+#[inline]
+fn int_fast_path(op: BinOp, a: i64, b: i64) -> Option<Value> {
+    Some(match op {
+        BinOp::Add => Value::Int(a.checked_add(b)?),
+        BinOp::Sub => Value::Int(a.checked_sub(b)?),
+        BinOp::Mul => Value::Int(a.checked_mul(b)?),
+        BinOp::Lt => Value::Bool(a < b),
+        BinOp::Gt => Value::Bool(a > b),
+        BinOp::LtEq => Value::Bool(a <= b),
+        BinOp::GtEq => Value::Bool(a >= b),
+        BinOp::Eq => Value::Bool(a == b),
+        BinOp::NotEq => Value::Bool(a != b),
+        _ => return None,
     })
 }
 
