@@ -24306,6 +24306,70 @@ fn main() -> Void {
     );
 }
 
+/// Small blocks are recycled, so a new value can land where a released one was: it must not see old contents.
+#[test]
+fn recycled_native_blocks_carry_nothing_over() {
+    let (interpreted, native) = run_both(
+        "recycled_native_blocks",
+        r#"record Small {
+    a: Int
+}
+
+record Wide {
+    a: Int
+    b: Float
+    name: String
+    next: Option<Small>
+}
+
+fn small(i: Int) -> Small {
+    Small { a: i }
+}
+
+fn wide(i: Int) -> Wide {
+    Wide { a: i, b: 0.5, name: "n" + i.to_string(), next: Some(small(i + 1)) }
+}
+
+fn main() -> Void {
+    kept = wide(7)
+    mut total = 0
+    for i in 0 until 5000 {
+        w = wide(i)
+        mut seen = Map<Int, Int>()
+        seen.set(i, i)
+        mut fresh = Set<String>()
+        total = total + w.a + w.name.length() + seen.count() + fresh.count()
+        match w.next {
+            Some(s) => {
+                total = total + s.a
+            },
+            None => print("lost"),
+        }
+    }
+    mut many = [small(0)]
+    for i in 1 until 6000 {
+        many.push(small(i))
+    }
+    print(total)
+    print(many[5999].a)
+    print(kept.name)
+}
+"#,
+    );
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert!(native.status.success(), "{}", stderr(&native));
+    assert_eq!(
+        stdout(&native).replace("\r\n", "\n"),
+        stdout(&interpreted).replace("\r\n", "\n")
+    );
+    assert!(stdout(&interpreted).contains("n7"));
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
