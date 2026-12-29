@@ -13,7 +13,6 @@
 
 ### Language
 
-- `List<T>()` is an empty list, like `Map<K, V>()` and `Set<T>()`. A wrong number of types in any of them is an error.
 - `text.chars()` returns the characters of a `String` as a `List<Char>`, so `for c in text.chars()` works; `join` accepts such a list.
 - `Weak<T>`: a reference to a record that does not keep it alive, for parent pointers and other
   cycles. `Weak(x)` creates it and `w.upgrade()` returns `Option<T>`.
@@ -36,6 +35,7 @@
 
 ### Language
 
+- `List<T>()` is an empty list, like `Map<K, V>()` and `Set<T>()`. A wrong number of types in any of them is an error.
 - Types and record literals can name their module: `geometry.Shape { side: 3 }`, `List<geometry.Shape>`,
   `T: geometry.Area`, `impl geometry.Area for Mine`. An enum's variants can too: `geometry.Red`.
 - Generic records have the same constructor calls as the others: `Pair<Int>(left: 1, right: 2)`.
