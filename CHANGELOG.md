@@ -35,6 +35,12 @@
 
 ### Correctness
 
+- Native programs use the default value of a record field. They used to leave the field zeroed, so a `String` default
+  crashed the program. Defaults are now checked against the field type, and records print their fields in declaration
+  order in the interpreter too.
+- The checker now rejects record literals with a missing, unknown, repeated or wrongly typed field, and records that do
+  not exist. The interpreter used to run them. Named constructor arguments are checked against their own field, so they
+  can be given in any order, and unknown names are errors.
 - A native program ran a call twice when its result was discarded and held a managed value (`opt()` alone on a
   line): the release evaluated the call again, repeating its effects.
 - Native programs no longer keep the list or record a `for` loop iterates, the text compared by `==`, `<` and the
@@ -275,7 +281,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 506-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 509-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

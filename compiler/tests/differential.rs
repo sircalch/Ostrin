@@ -130,8 +130,7 @@ fn compare_example(path: &PathBuf) -> Comparison {
     if !interpreted.status.success() {
         return Comparison::Skipped; // rejected at run time by design (e.g. E1101)
     }
-    let exe =
-        std::env::temp_dir().join(format!("ostrin_diff_{}_{}.exe", std::process::id(), name));
+    let exe = std::env::temp_dir().join(format!("ostrin_diff_{}_{}.exe", std::process::id(), name));
     let exe_str = exe.to_string_lossy().to_string();
     let compile = ostrinc(&["--compile", "--out", &exe_str, &file]);
     if !compile.status.success() {
@@ -319,69 +318,67 @@ fn mutated_sources_never_crash_the_front_end() {
     let mut rng = Rng(0x0057_5249_4E00_0001);
     let dir = std::env::temp_dir().join(format!("ostrin_fuzz_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let mut crashes: Vec<String> = Vec::new();
     // `OSTRIN_FUZZ_ROUNDS=50 cargo test` for a deeper local run.
     let rounds: usize = std::env::var("OSTRIN_FUZZ_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(4);
+    // The mutations are drawn here, in order, so every run tries the same cases; only the checks run at a time.
+    let mut cases = Vec::new();
     for path in examples() {
         let source = fs::read_to_string(&path).unwrap();
         for round in 0..rounds {
-            let mutated = mutate(&source, &mut rng);
-            let file = dir.join(format!("case_{}_{round}.ostrin", name_of(&path)));
-            fs::write(&file, &mutated).unwrap();
-            // Exercise each front-end/lowering boundary. Invalid input is
-            // expected to return diagnostics, but none of these stages may
-            // panic or abort the compiler process.
-            for mode in ["--tokens", "--check", "--ast", "--hir", "--ir"] {
-                let out = ostrinc(&[mode, &file.to_string_lossy()]);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if out.status.code() == Some(101)
-                    || out.status.code().is_none()
-                    || stderr.contains("panicked")
-                {
-                    crashes.push(format!(
-                        "{} {mode} (round {round}): {}",
-                        name_of(&path),
-                        stderr.lines().next().unwrap_or("")
-                    ));
-                    let keep = std::env::temp_dir().join(format!(
-                        "ostrin_fuzz_crash_{}_{round}.ostrin",
-                        name_of(&path)
-                    ));
-                    let _ = fs::copy(&file, keep);
-                }
-            }
-            // A mutation that still type-checks is valid input for the native
-            // lowering boundary too. These modes may report an unsupported
-            // feature, but they must never panic or abort the compiler.
-            if ostrinc(&["--check", &file.to_string_lossy()])
-                .status
-                .success()
-            {
-                for mode in ["--native-type-report", "--emit-c"] {
-                    let out = ostrinc(&[mode, &file.to_string_lossy()]);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    if out.status.code() == Some(101)
-                        || out.status.code().is_none()
-                        || stderr.contains("panicked")
-                    {
-                        crashes.push(format!(
-                            "{} {mode} (round {round}): {}",
-                            name_of(&path),
-                            stderr.lines().next().unwrap_or("")
-                        ));
-                        let keep = std::env::temp_dir().join(format!(
-                            "ostrin_fuzz_native_crash_{}_{round}.ostrin",
-                            name_of(&path)
-                        ));
-                        let _ = fs::copy(&file, keep);
-                    }
-                }
-            }
+            cases.push((name_of(&path), round, mutate(&source, &mut rng)));
         }
     }
+    let next = AtomicUsize::new(0);
+    let crashes = Mutex::new(Vec::<String>::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some((name, round, mutated)) =
+                    cases.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let file = dir.join(format!("case_{name}_{round}.ostrin"));
+                    fs::write(&file, mutated).unwrap();
+                    let mut run = |mode: &str, kept_as: &str| {
+                        let out = ostrinc(&[mode, &file.to_string_lossy()]);
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        if out.status.code() == Some(101)
+                            || out.status.code().is_none()
+                            || stderr.contains("panicked")
+                        {
+                            crashes.lock().unwrap().push(format!(
+                                "{name} {mode} (round {round}): {}",
+                                stderr.lines().next().unwrap_or("")
+                            ));
+                            let keep = std::env::temp_dir()
+                                .join(format!("{kept_as}_{name}_{round}.ostrin"));
+                            let _ = fs::copy(&file, keep);
+                        }
+                        out.status.success()
+                    };
+                    // Exercise each front-end/lowering boundary. Invalid input is
+                    // expected to return diagnostics, but none of these stages may
+                    // panic or abort the compiler process.
+                    let mut checks = false;
+                    for mode in ["--tokens", "--check", "--ast", "--hir", "--ir"] {
+                        let accepted = run(mode, "ostrin_fuzz_crash");
+                        checks |= mode == "--check" && accepted;
+                    }
+                    // A mutation that still type-checks is valid input for the native
+                    // lowering boundary too. These modes may report an unsupported
+                    // feature, but they must never panic or abort the compiler.
+                    if checks {
+                        for mode in ["--native-type-report", "--emit-c"] {
+                            run(mode, "ostrin_fuzz_native_crash");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let crashes = crashes.into_inner().unwrap();
     let _ = fs::remove_dir_all(&dir);
     assert!(
         crashes.is_empty(),
