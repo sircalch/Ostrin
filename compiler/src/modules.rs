@@ -145,6 +145,7 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
             record_defaults: Some(&RecordDefaults {
                 fields: defaults,
                 filling: RefCell::new(Vec::new()),
+                hidden: RefCell::new(HashSet::new()),
                 position: Cell::new(Span { line: 0, col: 0 }),
                 literals: Cell::new(0),
             }),
@@ -154,8 +155,11 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
 
 struct RecordDefaults {
     fields: HashMap<String, Vec<(String, Expr)>>,
-    /// Records whose defaults are being written now, to stop one that builds itself.
-    filling: RefCell<Vec<String>>,
+    /// The records and fields whose defaults are being written now, to stop one that builds itself.
+    filling: RefCell<Vec<(String, String)>>,
+    /// Local names around the literal being completed. A default is written outside the function, so it must not
+    /// pick them up.
+    hidden: RefCell<HashSet<String>>,
     /// Where the innermost expression being rewritten starts.
     position: Cell<Span>,
     /// How many literals were placed, which gives each its own position.
@@ -181,24 +185,27 @@ fn fill_literal(
         if fields.iter().any(|(given, _)| given == field) {
             continue;
         }
-        if defaults.filling.borrow().iter().any(|open| open == name) {
+        if defaults
+            .filling
+            .borrow()
+            .iter()
+            .any(|(open, _)| open == name)
+        {
             return Err(format!(
                 "The default of field '{name}.{field}' builds another '{name}', without end."
             ));
         }
-        // A default is written outside the function, so a local must not take the place of a name it uses.
-        if crate::ast_scan::expr_any(
-            default,
-            &|e| matches!(e, Expr::Ident(n) if bound.contains(n)),
-        ) {
-            return Err(format!(
-                "The default of field '{name}.{field}' uses a name that a local variable hides here; give the field explicitly."
-            ));
-        }
         let mut value = default.clone();
-        defaults.filling.borrow_mut().push(name.to_string());
+        // Literals inside a default add their own surroundings to those of the outer literal.
+        let outer = defaults.hidden.borrow().clone();
+        defaults.hidden.borrow_mut().extend(bound.iter().cloned());
+        defaults
+            .filling
+            .borrow_mut()
+            .push((name.to_string(), field.clone()));
         let filled = rewrite_expr(&mut value, ctx, &HashSet::new());
         defaults.filling.borrow_mut().pop();
+        *defaults.hidden.borrow_mut() = outer;
         filled?;
         fields.push((field.clone(), value));
     }
@@ -831,6 +838,16 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             rewrite_expr(obj, ctx, bound)
         }
         Expr::Ident(name) => {
+            // `bound` holds what the default itself binds, such as a lambda's parameters.
+            if let Some(defaults) = ctx.record_defaults.filter(|_| !bound.contains(name)) {
+                if let Some((record, field)) = defaults.filling.borrow().last() {
+                    if defaults.hidden.borrow().contains(name) {
+                        return Err(format!(
+                            "The default of field '{record}.{field}' uses '{name}', which a local variable hides here; give the field explicitly."
+                        ));
+                    }
+                }
+            }
             if let Some(resolved) = ctx.resolve_map.get(name).filter(|_| !bound.contains(name)) {
                 *name = resolved.clone();
             }
