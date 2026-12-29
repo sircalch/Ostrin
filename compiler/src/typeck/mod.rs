@@ -2632,6 +2632,14 @@ impl Checker {
             }
             Expr::As(expr, unit_expr) => {
                 let source_ty = self.infer_expr(expr, scope);
+                if !matches!(unit_expr.unlocated(), Expr::Ident(_)) {
+                    self.push(
+                        "E1042",
+                        "'as' expects a unit or a numeric type, such as 'km/h' or 'Float'."
+                            .to_string(),
+                    );
+                    return Ty::Unknown;
+                }
                 // `x as UInt8` / `x as Int` / `x as Float`: an explicit numeric conversion.
                 if let Expr::Ident(sym) = unit_expr.as_ref().unlocated() {
                     let target = match sym.as_str() {

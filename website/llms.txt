@@ -1,0 +1,249 @@
+# Ostrin
+
+> Ostrin is a statically typed language for scientific and general programs. The compiler, `ostrinc`, checks physical
+> units, runs programs directly and compiles them to native executables. This page is written for language models and
+> coding agents: Ostrin is young, so do not guess its syntax from other languages. Every program below is run by the
+> compiler's test suite.
+
+## Work loop
+
+```text
+ostrinc --check --json file.ostrin    one JSON object per error: code, message, line, column
+ostrinc --run file.ostrin             check and run
+ostrinc --test file.ostrin            run every test_* function
+ostrinc --fmt --write file.ostrin     format in place
+ostrinc --compile file.ostrin --out program.exe
+ostrinc --guide                       print this page
+ostrinc --mcp                         MCP server with tools to check, run, test and format
+```
+
+When an error has a `fix`, replace the text from `line`:`column` up to `end_line`:`end_column` (starting at 1, end not
+included) with `replacement`, then check again. Apply the last fix of a line first. All errors are reported at once.
+
+## Differences that matter
+
+- No `let`, `var` or `const`: write `x = 1`. Write `mut x = 1` to be able to change it.
+- No semicolons. Record fields go one per line, without commas.
+- The last expression of a block is its value; `return` is only needed to leave early.
+- `if` and `match` are expressions. Conditions must be `Bool`; use `and`, `or`, `not`.
+- There is no `null` and there are no exceptions: use `Option<T>` and `Result<T, E>`. `try` passes an error on.
+- `0 until n` leaves out `n`; `0 to n` includes it.
+- `Int` and `Float` do not mix on their own: write `n as Float`. `as` converts everything to its left, so use
+  parentheses after another operand: `1.0 + (n as Float)`. Integer overflow stops the program.
+- Text joins with text only: use `"${value}"` or `value.to_string()`.
+- Lambdas are `fn(x) { x + 1 }`. Constructors such as `Circle(1.0)` and `Some(1)` are written without the type name.
+
+## Values, functions and control flow
+
+```ostrin
+fn classify(n: Int) -> String {
+    if n < 0 {
+        "negative"
+    } else if n == 0 {
+        "zero"
+    } else {
+        "positive"
+    }
+}
+
+fn main() -> Void {
+    limit = 3
+    mut total = 0
+    for i in 0 until limit {
+        total = total + i
+    }
+    while total < 10 {
+        total = total + 1
+    }
+    print("total ${total}, ${classify(-4)}")
+    print(7 / 2)
+    print(7 as Float / 2.0)
+}
+```
+
+Output:
+
+```text
+total 10, negative
+3
+3.5
+```
+
+## Records, enums and match
+
+```ostrin
+record Point {
+    x: Float
+    y: Float
+    mut label: String = "point"
+}
+
+enum Shape {
+    Circle(radius: Float)
+    Rect(width: Float, height: Float)
+    Empty
+}
+
+impl Point {
+    fn shifted(self, dx: Float) -> Point {
+        Point { x: self.x + dx, y: self.y }
+    }
+}
+
+fn area(shape: Shape) -> Float {
+    match shape {
+        Circle(radius: r) => 3.0 * r * r,
+        Rect(width: w, height: h) => w * h,
+        Empty => 0.0,
+    }
+}
+
+fn main() -> Void {
+    p = Point { x: 1.0, y: 2.0 }
+    mut q = p.shifted(0.5)
+    q.label = "moved"
+    print("${q.label} ${q.x}")
+    print(area(Rect(width: 2.0, height: 3.5)))
+    print(area(Circle(1.0)) + area(Empty))
+}
+```
+
+Output:
+
+```text
+moved 1.5
+7
+3
+```
+
+`match` must cover every case. Use `_ => ...` for the rest.
+
+## Lists, maps and sets
+
+```ostrin
+fn main() -> Void {
+    mut words = ["pear", "fig"]
+    words.push("apple")
+    print(words.length())
+    print(words[0])
+    print(words.map(fn(w) { w.length() }))
+    print(words.filter(fn(w) { w.length() > 3 }).join(", "))
+    print([1, 2, 3].fold(0, fn(a, b) { a + b }))
+
+    mut stock = Map<String, Int>()
+    stock.set("nails", 40)
+    print(stock.get("nails").unwrap_or(0) + stock.get("screws").unwrap_or(0))
+    print(stock.contains_key("screws"))
+
+    mut seen = Set<Int>()
+    seen.add(4)
+    seen.add(4)
+    print(seen.count())
+}
+```
+
+Output:
+
+```text
+3
+pear
+[4, 3, 5]
+pear, apple
+6
+40
+false
+1
+```
+
+Lists: `length`, `count`, `push`, `set(index, value)`, `remove_at`, `map`, `filter`, `fold`, `find`, `any`, `all`,
+`join`. Maps: `set`, `get` (an `Option`), `remove`, `contains_key`, `keys`, `values`, `count`. Sets: `add`, `contains`,
+`remove`, `count`. Strings: `length`, `is_empty`, `slice`, `char_at`, `trim`, `split`, `lines`, `chars`, `contains`,
+`starts_with`, `ends_with`, `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`).
+
+## Errors
+
+```ostrin
+fn half(text: String) -> Result<Int, String> {
+    n = try text.to_int()
+    if n % 2 == 0 {
+        Ok(n / 2)
+    } else {
+        Err("${n} is odd")
+    }
+}
+
+fn main() -> Void {
+    for text in ["8", "7"] {
+        match half(text) {
+            Ok(value) => print(value),
+            Err(message) => print(message),
+        }
+    }
+}
+```
+
+Output:
+
+```text
+4
+7 is odd
+```
+
+## Units
+
+A number followed by a unit is a quantity. Adding a length to a time is a compile error.
+
+```ostrin
+fn speed(distance: Quantity<Length>, time: Quantity<Time>) -> Quantity<Length / Time> {
+    distance / time
+}
+
+fn main() -> Void {
+    v = speed(100 m, 20 s)
+    print(v)
+    print(1 km + 500 m)
+}
+```
+
+Output:
+
+```text
+5 m/s
+1.5 km
+```
+
+## Tests
+
+A test is a function whose name starts with `test_`. It fails when an `assert` does.
+
+```ostrin
+fn double(n: Int) -> Int {
+    n * 2
+}
+
+fn test_double() -> Void {
+    assert(double(4) == 8)
+}
+
+fn main() -> Void {
+    print(double(21))
+}
+```
+
+Output:
+
+```text
+42
+```
+
+## Modules
+
+`import geometry` loads `geometry.ostrin` next to the entry file: call `geometry.area(...)`. Import types by name:
+`import geometry.{Shape}`. Only items marked `pub` can be imported. The standard library is under `std`, for example
+`import std.data`.
+
+## More
+
+- [Language reference](https://github.com/sircalch/Ostrin/blob/main/docs/design/17-referencia-del-lenguaje.md) (Spanish)
+- [Examples](https://github.com/sircalch/Ostrin/tree/main/examples), all run by the test suite
+- [Source](https://github.com/sircalch/Ostrin)

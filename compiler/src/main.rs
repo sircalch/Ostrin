@@ -12,6 +12,7 @@ mod ir;
 mod ir_c;
 mod lexer;
 mod lsp;
+mod mcp;
 mod modules;
 mod ownership;
 mod package;
@@ -77,6 +78,10 @@ fn real_main() -> ExitCode {
     let locked_packages = args.iter().any(|a| a == "--locked");
     let help = args.iter().any(|a| a == "--help" || a == "-h");
     let version = args.iter().any(|a| a == "--version" || a == "-V");
+    if args.iter().any(|a| a == "--guide") {
+        print!("{}", include_str!("agent_guide.md"));
+        return ExitCode::SUCCESS;
+    }
 
     if help {
         print_help();
@@ -93,6 +98,10 @@ fn real_main() -> ExitCode {
 
     if lsp_server {
         return lsp::run();
+    }
+
+    if args.iter().any(|a| a == "--mcp") {
+        return mcp::run();
     }
 
     if dap_server {
@@ -1249,6 +1258,8 @@ fn print_help() {
     println!("  --out PATH    Output path for --emit-c/--compile (defaults: stdout / target-specific entry output)");
     println!("  --json        Emit machine-readable diagnostics as JSON Lines");
     println!("  -h, --help    Print this help");
+    println!("  --mcp         Run the Model Context Protocol server for coding agents over stdio");
+    println!("  --guide       Print a short guide to Ostrin for language models and coding agents");
     println!("  -V, --version Print the compiler version");
 }
 

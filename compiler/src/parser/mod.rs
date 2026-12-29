@@ -17,6 +17,12 @@ pub struct Parser {
 
 type PResult<T> = Result<T, ParseError>;
 
+/// The types `as` converts numbers to; any other name after `as` is a unit.
+fn is_numeric_type(name: &str) -> bool {
+    matches!(name, "Int" | "Int64" | "Float" | "Float64" | "Float32")
+        || IntKind::from_name(name).is_some()
+}
+
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
         Parser {
@@ -898,6 +904,14 @@ impl Parser {
                     self.unit_tail(&mut unit, line)?;
                     Expr::Ident(unit)
                 }
+                TokenKind::Ident(name) if is_numeric_type(&name) => {
+                    // `n as Float / 2.0` converts and goes on: a number's type is not a unit such as `m/s`.
+                    self.advance();
+                    let converted = Expr::As(Box::new(left), Box::new(Expr::Ident(name)));
+                    let factor = self.continue_multiplicative(converted, true)?;
+                    left = self.continue_additive(factor, true)?;
+                    continue;
+                }
                 _ => self.parse_multiplicative()?,
             };
             left = Expr::As(Box::new(left), Box::new(unit));
@@ -906,7 +920,13 @@ impl Parser {
     }
 
     fn parse_additive(&mut self) -> PResult<Expr> {
-        let mut left = self.parse_multiplicative()?;
+        let left = self.parse_multiplicative()?;
+        self.continue_additive(left, false)
+    }
+
+    /// The rest of a sum after its first term. After a numeric conversion (`converting`), a conversion written
+    /// on a later operand belongs to that operand: `a as Float / b as Float` divides two floats.
+    fn continue_additive(&mut self, mut left: Expr, converting: bool) -> PResult<Expr> {
         loop {
             let op = match self.peek().kind {
                 TokenKind::Plus => BinOp::Add,
@@ -914,14 +934,37 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_multiplicative()?;
+            let first = self.parse_factor(converting)?;
+            let right = self.continue_multiplicative(first, converting)?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
     fn parse_multiplicative(&mut self) -> PResult<Expr> {
-        let mut left = self.parse_unary()?;
+        let left = self.parse_unary()?;
+        self.continue_multiplicative(left, false)
+    }
+
+    fn parse_factor(&mut self, converting: bool) -> PResult<Expr> {
+        let mut factor = self.parse_unary()?;
+        while converting && self.check(&TokenKind::As) {
+            let Some(TokenKind::Ident(name)) =
+                self.tokens.get(self.pos + 1).map(|t| t.kind.clone())
+            else {
+                break;
+            };
+            if !is_numeric_type(&name) {
+                break;
+            }
+            self.advance();
+            self.advance();
+            factor = Expr::As(Box::new(factor), Box::new(Expr::Ident(name)));
+        }
+        Ok(factor)
+    }
+
+    fn continue_multiplicative(&mut self, mut left: Expr, converting: bool) -> PResult<Expr> {
         loop {
             let op = match self.peek().kind {
                 TokenKind::Star => BinOp::Mul,
@@ -930,7 +973,7 @@ impl Parser {
                 TokenKind::At => {
                     // `a @ b` is `a.matmul(b)`: no new AST node, so every later stage already handles it.
                     self.advance();
-                    let right = self.parse_unary()?;
+                    let right = self.parse_factor(converting)?;
                     left = Expr::Call(
                         Box::new(Expr::FieldAccess(Box::new(left), "matmul".to_string())),
                         vec![Arg::Positional(right)],
@@ -940,7 +983,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_unary()?;
+            let right = self.parse_factor(converting)?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
         Ok(left)
