@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-28: el nativo ya no ejecuta dos veces una llamada cuyo resultado se descarta, ni pierde memoria en `for`, comparaciones de texto y claves temporales de `Map`/`Set`. Cuentas: 369 ejemplos, 504 pruebas de integración.*
+
 *Actualización 2026-12-28: corregidas liberaciones dobles y fugas del nativo en interpolación y `match`; `read_file` rechaza en nativo lo que no es UTF-8. Cuentas: 369 ejemplos, 501 pruebas de integración.*
 
 *Actualización 2026-12-27: `text.chars()` devuelve `List<Char>` en intérprete y nativo. Cuentas: 369 ejemplos, 499 pruebas de integración.*
@@ -664,7 +666,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 501 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 504 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
