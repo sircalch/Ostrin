@@ -274,9 +274,9 @@ impl Parser {
         };
         let mut supertraits = Vec::new();
         if self.eat(&TokenKind::Colon) {
-            supertraits.push(self.expect_ident()?);
+            supertraits.push(self.expect_type_name()?);
             while self.eat(&TokenKind::Plus) {
-                supertraits.push(self.expect_ident()?);
+                supertraits.push(self.expect_type_name()?);
             }
         }
         self.expect(&TokenKind::LBrace)?;
@@ -476,14 +476,14 @@ impl Parser {
         } else {
             Vec::new()
         };
-        let first = self.expect_ident()?;
+        let first = self.expect_type_name()?;
         let first_args = if self.check(&TokenKind::Lt) {
             self.parse_type_args()?
         } else {
             Vec::new()
         };
         let (trait_name, trait_args, type_name, type_args) = if self.eat(&TokenKind::For) {
-            let type_name = self.expect_ident()?;
+            let type_name = self.expect_type_name()?;
             let type_args = if self.check(&TokenKind::Lt) {
                 self.parse_type_args()?
             } else {
@@ -566,7 +566,17 @@ impl Parser {
         if self.eat(&TokenKind::Dimension) {
             return Ok("Dimension".to_string());
         }
-        self.expect_ident()
+        self.expect_type_name()
+    }
+
+    /// A type's name, which may say its module: `geometry.Shape`.
+    fn expect_type_name(&mut self) -> PResult<String> {
+        let mut name = self.expect_ident()?;
+        if self.eat(&TokenKind::Dot) {
+            name.push('.');
+            name.push_str(&self.expect_ident()?);
+        }
+        Ok(name)
     }
 
     fn parse_param_list(&mut self) -> PResult<Vec<Param>> {
@@ -639,9 +649,9 @@ impl Parser {
 
     fn parse_type_atom(&mut self) -> PResult<Type> {
         if self.eat(&TokenKind::Dyn) {
-            let mut names = vec![self.expect_ident()?];
+            let mut names = vec![self.expect_type_name()?];
             while self.eat(&TokenKind::Plus) {
-                names.push(self.expect_ident()?);
+                names.push(self.expect_type_name()?);
             }
             return Ok(Type::Dyn(names));
         }
@@ -664,7 +674,7 @@ impl Parser {
         let name = if self.eat(&TokenKind::SelfUpper) {
             "Self".to_string()
         } else {
-            self.expect_ident()?
+            self.expect_type_name()?
         };
         let mut args = Vec::new();
         if self.eat(&TokenKind::Lt) {
@@ -1010,10 +1020,40 @@ impl Parser {
                 } else {
                     self.expect_ident()?
                 };
+                // `geometry.Shape { side: 3 }`
+                if let Expr::Ident(module) = expr.unlocated() {
+                    if !self.no_struct_literal
+                        && self.check(&TokenKind::LBrace)
+                        && self.looks_like_record_literal()
+                    {
+                        let name = format!("{module}.{field}");
+                        expr = self.parse_record_literal(name)?;
+                        continue;
+                    }
+                }
                 expr = Expr::FieldAccess(Box::new(expr), field);
             } else if self.check(&TokenKind::Lt) && !self.newline_breaks_statement() {
                 let checkpoint = self.pos;
                 let type_args = match self.parse_type_args() {
+                    Ok(type_args)
+                        if !self.no_struct_literal
+                            && self.check(&TokenKind::LBrace)
+                            && self.looks_like_record_literal() =>
+                    {
+                        let name = match expr.unlocated() {
+                            Expr::FieldAccess(module, name) => match module.unlocated() {
+                                Expr::Ident(module) => Some(format!("{module}.{name}")),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(name) = name else {
+                            self.pos = checkpoint;
+                            break;
+                        };
+                        expr = self.parse_generic_record_literal(name, type_args)?;
+                        continue;
+                    }
                     Ok(type_args) if self.check(&TokenKind::LParen) => type_args,
                     _ => {
                         self.pos = checkpoint;

@@ -24833,6 +24833,123 @@ fn mcp_server_checks_runs_tests_and_formats() {
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// A module's types can be written with the module's name everywhere a type or a record literal goes.
+#[test]
+fn types_and_records_can_name_their_module() {
+    let folder = std::env::temp_dir().join(format!("ostrin_qualified_{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("geo.ostrin"),
+        r#"pub enum Kind {
+    Red
+    Mix(n: Int)
+}
+
+pub record Box<T> {
+    pub v: T
+    pub n: Int = 2
+}
+
+pub record Shape {
+    pub side: Int
+    pub tag: String = "s"
+}
+
+pub trait Area {
+    fn area(self) -> Int
+}
+
+record Secret {
+    x: Int
+}
+"#,
+    )
+    .unwrap();
+    let main = folder.join("main.ostrin");
+    fs::write(
+        &main,
+        r#"import geo
+import geo as g
+
+record Mine {
+    k: geo.Kind
+    s: g.Shape
+}
+
+impl geo.Area for Mine {
+    fn area(self) -> Int {
+        self.s.side * self.s.side
+    }
+}
+
+fn total<T: geo.Area>(x: T) -> Int {
+    x.area()
+}
+
+fn show(d: dyn geo.Area) -> Int {
+    d.area()
+}
+
+fn first(l: List<geo.Shape>) -> g.Shape {
+    l[0]
+}
+
+fn main() -> Void {
+    s = geo.Shape { side: 3 }
+    print("${s.side} ${s.tag}")
+    b = geo.Box<Int> { v: 4 }
+    c = geo.Box<Int>(v: 5)
+    d = g.Box<Int>(6, 7)
+    print(b.v + b.n + c.v + c.n + d.v + d.n)
+    mine = Mine { k: geo.Mix(8), s: s }
+    print(total(mine) + show(mine))
+    print(first([s, g.Shape { side: 9 }]).side)
+    match mine.k {
+        Mix(n) => print(n),
+        Red => print(0),
+    }
+    if s.side < b.v {
+        print("less")
+    }
+}
+"#,
+    )
+    .unwrap();
+    let path = main.display().to_string();
+    let expected = "3 s\n26\n18\n3\n8\nless\n";
+    let interpreted = run(&["--run", &path]);
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    let program = folder.join("main.exe").display().to_string();
+    let compiled = run(&["--compile", &path, "--out", &program]);
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+    let native = Command::new(&program).output().unwrap();
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    for (value, message) in [
+        ("nope.Shape { side: 1 }", "does not import"),
+        ("geo.Nope { x: 1 }", "Module 'geo' has no 'Nope'"),
+        ("geo.Secret { x: 1 }", "'Secret' is private to module 'geo'"),
+    ] {
+        fs::write(
+            &main,
+            format!("import geo\n\nfn main() -> Void {{\n    x = {value}\n}}\n"),
+        )
+        .unwrap();
+        let out = run(&["--check", &path]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(
+            !out.status.success() && all.contains(message),
+            "{value}: {all}"
+        );
+    }
+    let _ = fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.

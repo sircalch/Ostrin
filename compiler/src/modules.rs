@@ -473,6 +473,30 @@ fn resolve_export(
             target_path.join(".")
         ));
     };
+    // Variants keep their bare name, so one belongs to whoever can see its enum.
+    let is_public_variant = module.items.iter().any(|item| match item {
+        Item::Enum(e) => {
+            module.exported.contains(&e.name) && e.variants.iter().any(|v| v.name == name)
+        }
+        _ => false,
+    });
+    if is_public_variant && !module.exported.contains(name) {
+        return Ok(name.to_string());
+    }
+    let declared = module.items.iter().any(|it| match it {
+        Item::Function(f) => f.name == name,
+        Item::Record(r) => r.name == name,
+        Item::Enum(e) => e.name == name || e.variants.iter().any(|v| v.name == name),
+        Item::Trait(t) => t.name == name,
+        Item::Import(imp) => imp.names.iter().flatten().any(|n| n == name),
+        Item::Impl(_) => false,
+    });
+    if !declared && !module.exported.contains(name) {
+        return Err(format!(
+            "Error OSTRIN-E1049\nModule '{}' has no '{name}'.",
+            target_path.join(".")
+        ));
+    }
     if !module.exported.contains(name) {
         return Err(format!(
             "Error OSTRIN-E1080\n'{name}' is private to module '{}'.\nOnly symbols marked 'pub' are accessible from other modules.",
@@ -620,6 +644,44 @@ fn rewrite_merged(items: &mut [Item], ctx: &RewriteCtx) -> Result<(), String> {
     Ok(())
 }
 
+impl RewriteCtx<'_> {
+    /// Gives a type's name the spelling it has in the merged program. `geometry.Shape` names its module.
+    fn resolve_type_name(&self, name: &mut String) -> Result<(), String> {
+        if let Some(resolved) = self.resolve_map.get(name.as_str()) {
+            *name = resolved.clone();
+        } else if let Some((alias, member)) = name.split_once('.').filter(|_| !name.contains("::"))
+        {
+            let Some(target) = self.alias_map.get(alias) else {
+                return Err(format!(
+                    "Error OSTRIN-E1049\n'{name}' names a module '{alias}' that this file does not import."
+                ));
+            };
+            *name = resolve_export(target, member, self.cache)?;
+        }
+        Ok(())
+    }
+
+    /// Bounds written with their module, such as `T: geometry.Area`.
+    fn resolve_bounds(&self, generics: &mut [crate::ast::GenericParam]) -> Result<(), String> {
+        for bound in generics.iter_mut().flat_map(|param| &mut param.bounds) {
+            self.resolve_type_name(bound)?;
+        }
+        Ok(())
+    }
+
+    /// The fields of a record, by the name it has in the merged program.
+    fn record_fields(&self, name: &str) -> Option<&[crate::ast::FieldDecl]> {
+        self.cache.iter().find_map(|(path, module)| {
+            module.items.iter().find_map(|item| match item {
+                Item::Record(record) if mangled(path, &record.name) == name => {
+                    Some(record.fields.as_slice())
+                }
+                _ => None,
+            })
+        })
+    }
+}
+
 fn rewrite_pattern(pattern: &mut Pattern, ctx: &RewriteCtx) -> Result<(), String> {
     match pattern {
         Pattern::Literal(e) => rewrite_expr(e, ctx, &HashSet::new()),
@@ -641,6 +703,7 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
     match item {
         Item::Function(f) => {
             f.name = mangled(module_path, &f.name);
+            ctx.resolve_bounds(&mut f.generics)?;
             rewrite_signature(&mut f.params, &mut f.return_type, ctx)?;
             let bound: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
             rewrite_block(&mut f.body, ctx, &bound)?;
@@ -648,6 +711,7 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
         Item::Record(r) => {
             r.module_path = module_path.to_vec();
             r.name = mangled(module_path, &r.name);
+            ctx.resolve_bounds(&mut r.generics)?;
             for field in &mut r.fields {
                 rewrite_type(&mut field.ty, ctx)?;
                 if let Some(default) = &mut field.default {
@@ -658,6 +722,7 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
         Item::Enum(e) => {
             e.module_path = module_path.to_vec();
             e.name = mangled(module_path, &e.name);
+            ctx.resolve_bounds(&mut e.generics)?;
             for variant in &mut e.variants {
                 for field in &mut variant.fields {
                     rewrite_type(&mut field.ty, ctx)?;
@@ -666,17 +731,14 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
         }
         Item::Impl(im) => {
             im.module_path = module_path.to_vec();
+            ctx.resolve_bounds(&mut im.generics)?;
             if let Some(trait_name) = &mut im.trait_name {
-                if let Some(resolved) = ctx.resolve_map.get(trait_name) {
-                    *trait_name = resolved.clone();
-                }
+                ctx.resolve_type_name(trait_name)?;
             }
             for trait_arg in &mut im.trait_args {
                 rewrite_type(trait_arg, ctx)?;
             }
-            if let Some(resolved) = ctx.resolve_map.get(&im.type_name) {
-                im.type_name = resolved.clone();
-            }
+            ctx.resolve_type_name(&mut im.type_name)?;
             for type_arg in &mut im.type_args {
                 rewrite_type(type_arg, ctx)?;
             }
@@ -691,9 +753,7 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
         Item::Trait(t) => {
             t.module_path = module_path.to_vec();
             for supertrait in &mut t.supertraits {
-                if let Some(resolved) = ctx.resolve_map.get(supertrait) {
-                    *supertrait = resolved.clone();
-                }
+                ctx.resolve_type_name(supertrait)?;
             }
             t.name = mangled(module_path, &t.name);
             for method in &mut t.methods {
@@ -803,6 +863,32 @@ fn rewrite_stmt(
     }
 }
 
+/// `Pair<Int>(left: 1, right: 2)` builds a record: the same as `Pair<Int> { left: 1, right: 2 }`.
+fn generic_constructor(expr: &Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> Option<Expr> {
+    let Expr::GenericCall(callee, type_args, args) = expr else {
+        return None;
+    };
+    let Expr::Ident(name) = callee.unlocated() else {
+        return None;
+    };
+    if bound.contains(name) {
+        return None;
+    }
+    let declared = ctx.record_fields(name)?;
+    let mut fields = Vec::new();
+    for (position, arg) in args.iter().enumerate() {
+        fields.push(match arg {
+            Arg::Named(field, value) => (field.clone(), value.clone()),
+            Arg::Positional(value) => (declared.get(position)?.name.clone(), value.clone()),
+        });
+    }
+    Some(Expr::GenericRecordLiteral(
+        name.clone(),
+        type_args.clone(),
+        fields,
+    ))
+}
+
 fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> Result<(), String> {
     match expr {
         Expr::Located(inner, range) => {
@@ -887,6 +973,9 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
                     Arg::Positional(e) | Arg::Named(_, e) => rewrite_expr(e, ctx, bound)?,
                 }
             }
+            if let Some(literal) = generic_constructor(expr, ctx, bound) {
+                *expr = literal;
+            }
             Ok(())
         }
         Expr::Index(obj, idx) => {
@@ -945,18 +1034,14 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         }
         Expr::As(e, _) => rewrite_expr(e, ctx, bound),
         Expr::RecordLiteral(name, fields) => {
-            if let Some(resolved) = ctx.resolve_map.get(name.as_str()) {
-                *name = resolved.clone();
-            }
+            ctx.resolve_type_name(name)?;
             for (_, v) in fields.iter_mut() {
                 rewrite_expr(v, ctx, bound)?;
             }
             fill_literal(name, fields, ctx, bound)
         }
         Expr::GenericRecordLiteral(name, type_args, fields) => {
-            if let Some(resolved) = ctx.resolve_map.get(name.as_str()) {
-                *name = resolved.clone();
-            }
+            ctx.resolve_type_name(name)?;
             for type_arg in type_args {
                 rewrite_type(type_arg, ctx)?;
             }
@@ -1008,9 +1093,7 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
 fn rewrite_type(ty: &mut Type, ctx: &RewriteCtx) -> Result<(), String> {
     match ty {
         Type::Named(name, args) => {
-            if let Some(resolved) = ctx.resolve_map.get(name) {
-                *name = resolved.clone();
-            }
+            ctx.resolve_type_name(name)?;
             for arg in args {
                 rewrite_type(arg, ctx)?;
             }
@@ -1028,9 +1111,7 @@ fn rewrite_type(ty: &mut Type, ctx: &RewriteCtx) -> Result<(), String> {
         }
         Type::Dyn(names) => {
             for name in names {
-                if let Some(resolved) = ctx.resolve_map.get(name) {
-                    *name = resolved.clone();
-                }
+                ctx.resolve_type_name(name)?;
             }
         }
     }
