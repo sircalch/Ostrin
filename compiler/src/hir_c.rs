@@ -2319,7 +2319,7 @@ impl Emitter<'_> {
     }
 
     fn empty_collection(&mut self, e: &HirExpr) -> Bail<String> {
-        if !matches!(e.ty, Ty::Map(..) | Ty::Set(_)) {
+        if !matches!(e.ty, Ty::Map(..) | Ty::Set(_) | Ty::List(_)) {
             return Err(());
         }
         Ok(format!("{}_new()", self.mangle_type(&e.ty)?))

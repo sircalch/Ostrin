@@ -1195,7 +1195,7 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 self.advance();
-                if (name == "Map" || name == "Set") && self.check(&TokenKind::Lt) {
+                if matches!(name.as_str(), "List" | "Map" | "Set") && self.check(&TokenKind::Lt) {
                     self.advance();
                     let mut type_args = Vec::new();
                     loop {

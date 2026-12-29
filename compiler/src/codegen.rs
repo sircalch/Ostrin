@@ -5521,6 +5521,7 @@ impl<'a> Codegen<'a> {
                         Box::new(self.resolve_type(v)?),
                     ),
                     ("Set", [t]) => CType::Set(Box::new(self.resolve_type(t)?)),
+                    ("List", [t]) => CType::List(Box::new(self.resolve_type(t)?)),
                     _ => return Err(format!("'{name}' has the wrong number of type arguments")),
                 };
                 self.register_list_types(&ty);
@@ -7902,6 +7903,7 @@ impl<'a> Codegen<'a> {
                         Box::new(self.resolve_type(v)?),
                     ),
                     ("Set", [t]) => CType::Set(Box::new(self.resolve_type(t)?)),
+                    ("List", [t]) => CType::List(Box::new(self.resolve_type(t)?)),
                     _ => return Err(format!("'{name}' has the wrong number of type arguments")),
                 };
                 self.register_list_types(&ty);

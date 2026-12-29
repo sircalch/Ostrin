@@ -2801,6 +2801,8 @@ impl Interpreter {
                     let state = Rc::new(RefCell::new(MapState::new(Vec::new())));
                     self.reindex_map(&state);
                     Ok(Value::Map(state))
+                } else if name == "List" {
+                    self.eval_expr(&Expr::ListLiteral(Vec::new()), env)
                 } else {
                     let state = Rc::new(RefCell::new(SetState::new(Vec::new())));
                     self.reindex_set(&state);

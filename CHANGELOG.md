@@ -13,6 +13,7 @@
 
 ### Language
 
+- `List<T>()` is an empty list, like `Map<K, V>()` and `Set<T>()`. A wrong number of types in any of them is an error.
 - `text.chars()` returns the characters of a `String` as a `List<Char>`, so `for c in text.chars()` works; `join` accepts such a list.
 - `Weak<T>`: a reference to a record that does not keep it alive, for parent pointers and other
   cycles. `Weak(x)` creates it and `w.upgrade()` returns `Option<T>`.
@@ -304,7 +305,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 516-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 517-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

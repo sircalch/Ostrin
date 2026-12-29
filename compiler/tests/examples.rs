@@ -24950,6 +24950,67 @@ fn main() -> Void {
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// `List<T>()` is the empty list, as `Map<K, V>()` and `Set<T>()` are for theirs.
+#[test]
+fn an_empty_list_can_be_written_with_its_type() {
+    let (interpreted, native) = run_both(
+        "empty_list_constructor",
+        r#"record Bag<T> {
+    items: List<T>
+}
+
+fn fresh<T>(x: T) -> List<T> {
+    mut l = List<T>()
+    l.push(x)
+    l
+}
+
+fn squares(n: Int) -> List<Int> {
+    mut out = List<Int>()
+    for i in 0 until n {
+        out.push(i * i)
+    }
+    out
+}
+
+fn main() -> Void {
+    print(squares(4))
+    mut names = List<String>()
+    print(names.length())
+    names.push("a" + "b")
+    print(names)
+    print(fresh("x" + "y"))
+    print(fresh(2.5))
+    b = Bag<Int> { items: List<Int>() }
+    print(b.items.length())
+    mut m = Map<String, List<Int>>()
+    m["k"] = List<Int>()
+    print(m.count())
+    print(List<Int>().length())
+    mut nested = List<List<Int>>()
+    nested.push([1, 2])
+    print(nested)
+}
+"#,
+    );
+    let expected = "[0, 1, 4, 9]\n0\n[ab]\n[xy]\n[2.5]\n0\n1\n0\n[[1, 2]]\n";
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    let file = temp_source(
+        "list-two-types.ostrin",
+        "fn main() -> Void {\n    x = List<Int, Int>()\n}\n",
+    );
+    let text = stderr(&run(&["--check", &file]));
+    assert!(text.contains("'List' expects 1 type argument"), "{text}");
+    let _ = fs::remove_file(file);
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
