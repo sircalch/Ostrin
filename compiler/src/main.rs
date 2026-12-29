@@ -18,6 +18,7 @@ mod package;
 mod parser;
 mod protocol;
 mod provenance;
+mod suggest;
 mod symbols;
 mod typeck;
 mod types;
@@ -671,15 +672,9 @@ fn real_main() -> ExitCode {
     if !errors.is_empty() {
         for e in &errors {
             if json {
-                emit_json_diagnostic(
-                    Some(e.code),
-                    &e.message,
-                    e.source_file.as_deref().or(Some(path)),
-                    e.span.map(|span| span.line),
-                    e.span.map(|span| span.col),
-                );
+                emit_json_type_error(e, path, None);
             } else {
-                eprintln!("error OSTRIN-{}: {}", e.code, e.message);
+                print_type_error(e, path);
             }
         }
         if !json {
@@ -1334,15 +1329,9 @@ fn check_stdin(source_file: &str, json: bool) -> ExitCode {
     let errors = typeck::Checker::new().check_program(&items);
     for error in &errors {
         if json {
-            emit_json_diagnostic(
-                Some(error.code),
-                &error.message,
-                error.source_file.as_deref().or(Some(source_file)),
-                error.span.map(|span| span.line),
-                error.span.map(|span| span.col),
-            );
+            emit_json_type_error(error, source_file, Some(&source));
         } else {
-            eprintln!("error OSTRIN-{}: {}", error.code, error.message);
+            print_type_error(error, source_file);
         }
     }
 
@@ -1360,6 +1349,35 @@ fn check_stdin(source_file: &str, json: bool) -> ExitCode {
     }
 }
 
+fn print_type_error(error: &typeck::TypeError, path: &str) {
+    eprintln!("error OSTRIN-{}: {}", error.code, error.message);
+    if let Some(span) = error.span {
+        let file = error.source_file.as_deref().unwrap_or(path);
+        eprintln!("  --> {file}:{}:{}", span.line, span.col);
+    }
+}
+
+/// Prints a type error with the edit that fixes it, when there is one. `source` is the text of the file being
+/// checked when it comes from an editor; the others are read from disk.
+fn emit_json_type_error(error: &typeck::TypeError, path: &str, source: Option<&str>) {
+    let file = error.source_file.as_deref().unwrap_or(path);
+    let edit = error.fix.as_ref().zip(error.span).and_then(|(fix, span)| {
+        let text = match source {
+            Some(source) if file == path => source.to_string(),
+            _ => fs::read_to_string(file).ok()?,
+        };
+        fix.locate(&text, span.line, span.col)
+    });
+    emit_json_diagnostic_with_fix(
+        Some(error.code),
+        &error.message,
+        Some(file),
+        error.span.map(|span| span.line),
+        error.span.map(|span| span.col),
+        edit.as_ref(),
+    );
+}
+
 fn emit_json_diagnostic(
     code: Option<&str>,
     message: &str,
@@ -1367,17 +1385,39 @@ fn emit_json_diagnostic(
     line: Option<usize>,
     col: Option<usize>,
 ) {
+    emit_json_diagnostic_with_fix(code, message, file, line, col, None);
+}
+
+fn emit_json_diagnostic_with_fix(
+    code: Option<&str>,
+    message: &str,
+    file: Option<&str>,
+    line: Option<usize>,
+    col: Option<usize>,
+    edit: Option<&suggest::Edit>,
+) {
+    let fix = edit.map_or_else(String::new, |edit| {
+        format!(
+            ",\"fix\":{{\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{},\"replacement\":{}}}",
+            edit.line,
+            edit.column,
+            edit.end_line,
+            edit.end_column,
+            json_string(&edit.replacement)
+        )
+    });
     let code = code.map_or_else(|| "null".to_string(), json_string);
     let file = file.map_or_else(|| "null".to_string(), json_string);
     let line = line.map_or_else(|| "null".to_string(), |value| value.to_string());
     let col = col.map_or_else(|| "null".to_string(), |value| value.to_string());
     println!(
-        "{{\"severity\":\"error\",\"code\":{},\"message\":{},\"file\":{},\"line\":{},\"column\":{}}}",
+        "{{\"severity\":\"error\",\"code\":{},\"message\":{},\"file\":{},\"line\":{},\"column\":{}{}}}",
         code,
         json_string(message),
         file,
         line,
-        col
+        col,
+        fix
     );
 }
 
