@@ -21,6 +21,8 @@
 
 ### Performance
 
+- The interpreter takes a short path for operators on two `Int`s and skips work that most nodes and statements do not
+  need: a recursive benchmark runs about 19% faster and an arithmetic loop about 12% faster.
 - The interpreter's values are smaller (128 to 72 bytes) and release builds use link-time optimization: loops run about 15% faster and call-heavy code about 10% faster.
 - Interpreted function calls reuse the frames of finished calls, and blocks that define nothing no
   longer create a scope: a recursive benchmark (`fib(33)`) takes a little over half the time.
@@ -271,7 +273,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 504-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 505-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

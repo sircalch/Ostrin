@@ -24280,6 +24280,33 @@ fn main() -> Void {
 }
 
 #[test]
+fn int_operators_answer_and_overflow_the_same_on_both_backends() {
+    // The interpreter has a short path for two `Int`s; its answers and its errors must not change.
+    let source = r#"fn show(a: Int, b: Int) -> Void {
+    print("${a + b} ${a - b} ${a * b} ${a / b} ${a % b}")
+    print("${a < b} ${a > b} ${a <= b} ${a >= b} ${a == b} ${a != b}")
+}
+
+fn main() -> Void {
+    show(7, 3)
+    show(0 - 7, 3)
+    show(5, 5)
+    big = 9223372036854775807
+    print(big + 1)
+}
+"#;
+    let (interpreted, native) = run_both("int_operators", source);
+    assert!(!interpreted.status.success());
+    assert!(!native.status.success());
+    assert_eq!(stdout(&interpreted), stdout(&native).replace("\r\n", "\n"));
+    assert!(
+        stderr(&interpreted).contains("overflow"),
+        "{}",
+        stderr(&interpreted)
+    );
+}
+
+#[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
     let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
