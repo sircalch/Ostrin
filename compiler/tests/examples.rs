@@ -24358,9 +24358,16 @@ fn main() -> Void {
     );
     assert!(interpreted.status.success(), "{}", stderr(&interpreted));
     assert!(native.status.success(), "{}", stderr(&native));
-    assert_eq!(stdout(&native).replace("\r\n", "\n"), stdout(&interpreted).replace("\r\n", "\n"));
+    assert_eq!(
+        stdout(&native).replace("\r\n", "\n"),
+        stdout(&interpreted).replace("\r\n", "\n")
+    );
     assert!(stdout(&interpreted).contains("n7"));
-    assert!(stderr(&native).contains("live_allocations=0"), "{}", stderr(&native));
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
 }
 
 #[test]

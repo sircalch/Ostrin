@@ -130,8 +130,7 @@ fn compare_example(path: &PathBuf) -> Comparison {
     if !interpreted.status.success() {
         return Comparison::Skipped; // rejected at run time by design (e.g. E1101)
     }
-    let exe =
-        std::env::temp_dir().join(format!("ostrin_diff_{}_{}.exe", std::process::id(), name));
+    let exe = std::env::temp_dir().join(format!("ostrin_diff_{}_{}.exe", std::process::id(), name));
     let exe_str = exe.to_string_lossy().to_string();
     let compile = ostrinc(&["--compile", "--out", &exe_str, &file]);
     if !compile.status.success() {
