@@ -880,6 +880,7 @@ typedef struct OstrinAllocation {\n\
     size_t refs;\n\
     void (*drop)(void*);\n\
     bool moved;\n\
+    unsigned char block_class;\n\
     void* weak;\n\
     struct OstrinAllocation* next;\n\
 } OstrinAllocation;\n\
@@ -1223,28 +1224,97 @@ static void ostrin_clear_task_handles(OstrinTaskExecution* execution, bool relea
     }\n\
 }\n\
 \n\
-static void ostrin_register_allocation_with_drop(void* ptr, size_t bytes, void (*drop)(void*)) {\n\
+/* Small blocks and their entries are kept for reuse instead of going back to malloc, because short-lived\n\
+ * records and strings are created and released constantly. Every block still comes from malloc. Class N holds\n\
+ * blocks of N * 16 bytes; class 0 is never reused. Address-sanitizer builds turn this off, so a use after\n\
+ * release is still reported. All access holds the heap lock. */\n\
+#if defined(__SANITIZE_ADDRESS__)\n\
+#define OSTRIN_REUSE_BLOCKS 0\n\
+#elif defined(__has_feature)\n\
+#if __has_feature(address_sanitizer)\n\
+#define OSTRIN_REUSE_BLOCKS 0\n\
+#endif\n\
+#endif\n\
+#ifndef OSTRIN_REUSE_BLOCKS\n\
+#define OSTRIN_REUSE_BLOCKS 1\n\
+#endif\n\
+#define OSTRIN_BLOCK_CLASSES 9\n\
+#define OSTRIN_SPARE_LIMIT 4096\n\
+typedef struct OstrinSpareBlock { struct OstrinSpareBlock* next; } OstrinSpareBlock;\n\
+static OstrinSpareBlock* ostrin_spare_blocks[OSTRIN_BLOCK_CLASSES];\n\
+static size_t ostrin_spare_block_count[OSTRIN_BLOCK_CLASSES];\n\
+static OstrinAllocation* ostrin_spare_entries = NULL;\n\
+static size_t ostrin_spare_entry_count = 0;\n\
+static void ostrin_block_discard(void* ptr, unsigned char block_class) {\n\
+    if (block_class == 0 || ostrin_spare_block_count[block_class] >= OSTRIN_SPARE_LIMIT) { free(ptr); return; }\n\
+    OstrinSpareBlock* spare = (OstrinSpareBlock*)ptr;\n\
+    spare->next = ostrin_spare_blocks[block_class];\n\
+    ostrin_spare_blocks[block_class] = spare;\n\
+    ostrin_spare_block_count[block_class]++;\n\
+}\n\
+static OstrinAllocation* ostrin_entry_take(void) {\n\
+    OstrinAllocation* entry = ostrin_spare_entries;\n\
+    if (!entry) return (OstrinAllocation*)malloc(sizeof *entry);\n\
+    ostrin_spare_entries = entry->next;\n\
+    ostrin_spare_entry_count--;\n\
+    return entry;\n\
+}\n\
+static void ostrin_entry_discard(OstrinAllocation* entry) {\n\
+    if (!OSTRIN_REUSE_BLOCKS || ostrin_spare_entry_count >= OSTRIN_SPARE_LIMIT) { free(entry); return; }\n\
+    entry->next = ostrin_spare_entries;\n\
+    ostrin_spare_entries = entry;\n\
+    ostrin_spare_entry_count++;\n\
+}\n\
+static void ostrin_spares_free(void) {\n\
+    for (unsigned i = 0; i < OSTRIN_BLOCK_CLASSES; i++) {\n\
+        while (ostrin_spare_blocks[i]) {\n\
+            OstrinSpareBlock* next = ostrin_spare_blocks[i]->next;\n\
+            free(ostrin_spare_blocks[i]);\n\
+            ostrin_spare_blocks[i] = next;\n\
+        }\n\
+        ostrin_spare_block_count[i] = 0;\n\
+    }\n\
+    while (ostrin_spare_entries) {\n\
+        OstrinAllocation* next = ostrin_spare_entries->next;\n\
+        free(ostrin_spare_entries);\n\
+        ostrin_spare_entries = next;\n\
+    }\n\
+    ostrin_spare_entry_count = 0;\n\
+}\n\
+\n\
+static void* ostrin_allocate(size_t bytes, void (*drop)(void*), bool zeroed) {\n\
+    size_t units = bytes == 0 ? 1 : (bytes - 1) / 16 + 1;\n\
+    unsigned char block_class = OSTRIN_REUSE_BLOCKS && units < OSTRIN_BLOCK_CLASSES ? (unsigned char)units : 0;\n\
     ostrin_heap_lock();\n\
-    ostrin_total_bytes += bytes;\n\
-    OstrinAllocation* entry = (OstrinAllocation*)malloc(sizeof *entry);\n\
-    if (!entry) { free(ptr); OSTRIN_OOM(); }\n\
+    void* ptr;\n\
+    if (block_class && ostrin_spare_blocks[block_class]) {\n\
+        OstrinSpareBlock* spare = ostrin_spare_blocks[block_class];\n\
+        ostrin_spare_blocks[block_class] = spare->next;\n\
+        ostrin_spare_block_count[block_class]--;\n\
+        ptr = spare;\n\
+        if (zeroed) memset(ptr, 0, bytes);\n\
+    } else {\n\
+        size_t size = block_class ? units * 16 : (bytes == 0 ? 1 : bytes);\n\
+        ptr = zeroed ? calloc(1, size) : malloc(size);\n\
+    }\n\
+    OstrinAllocation* entry = ptr ? ostrin_entry_take() : NULL;\n\
+    if (!entry) { ostrin_heap_unlock(); free(ptr); OSTRIN_OOM(); }\n\
     entry->ptr = ptr;\n\
     entry->refs = 1;\n\
     entry->drop = drop;\n\
     entry->moved = false;\n\
+    entry->block_class = block_class;\n\
     entry->weak = NULL;\n\
     if ((ostrin_allocation_count + 1) * 4 >= ostrin_bucket_count * 3) ostrin_table_grow();\n\
     ostrin_table_insert(entry);\n\
+    ostrin_total_bytes += bytes;\n\
     ostrin_allocation_count++;\n\
     ostrin_total_allocations++;\n\
     if (ostrin_allocation_count > ostrin_peak_allocation_count) {\n\
         ostrin_peak_allocation_count = ostrin_allocation_count;\n\
     }\n\
     ostrin_heap_unlock();\n\
-}\n\
-\n\
-static void ostrin_register_allocation(void* ptr, size_t bytes) {\n\
-    ostrin_register_allocation_with_drop(ptr, bytes, NULL);\n\
+    return ptr;\n\
 }\n\
 \n\
 /* Cursor cache for long heap strings (see strings_runtime.c). Entries are dropped whenever the\n\
@@ -1264,35 +1334,20 @@ static void ostrin_str_cache_clear(void) {\n\
 }\n\
 \n\
 static void* ostrin_alloc(size_t size) {\n\
-    void* ptr = malloc(size == 0 ? 1 : size);\n\
-    if (!ptr) OSTRIN_OOM();\n\
-    ostrin_register_allocation(ptr, size);\n\
-    return ptr;\n\
+    return ostrin_allocate(size, NULL, false);\n\
 }\n\
 \n\
 static void* ostrin_alloc_with_drop(size_t size, void (*drop)(void*)) {\n\
-    void* ptr = malloc(size == 0 ? 1 : size);\n\
-    if (!ptr) OSTRIN_OOM();\n\
-    ostrin_register_allocation_with_drop(ptr, size, drop);\n\
-    return ptr;\n\
+    return ostrin_allocate(size, drop, false);\n\
 }\n\
 \n\
 static void* ostrin_calloc_with_drop(size_t count, size_t size, void (*drop)(void*)) {\n\
     if (count != 0 && size > SIZE_MAX / count) OSTRIN_OOM();\n\
-    size_t bytes = count * size;\n\
-    void* ptr = calloc(1, bytes == 0 ? 1 : bytes);\n\
-    if (!ptr) OSTRIN_OOM();\n\
-    ostrin_register_allocation_with_drop(ptr, bytes, drop);\n\
-    return ptr;\n\
+    return ostrin_allocate(count * size, drop, true);\n\
 }\n\
 \n\
 static void* ostrin_calloc(size_t count, size_t size) {\n\
-    if (count != 0 && size > SIZE_MAX / count) OSTRIN_OOM();\n\
-    size_t bytes = count * size;\n\
-    void* ptr = calloc(1, bytes == 0 ? 1 : bytes);\n\
-    if (!ptr) OSTRIN_OOM();\n\
-    ostrin_register_allocation(ptr, bytes);\n\
-    return ptr;\n\
+    return ostrin_calloc_with_drop(count, size, NULL);\n\
 }\n\
 \n\
 static void* ostrin_realloc(void* old_ptr, size_t size) {\n\
@@ -1307,13 +1362,14 @@ static void* ostrin_realloc(void* old_ptr, size_t size) {\n\
         OstrinAllocation* moved = *old_link;\n\
         *old_link = moved->next;\n\
         moved->ptr = ptr;\n\
+        moved->block_class = 0;\n\
         ostrin_table_insert(moved);\n\
         ostrin_heap_unlock();\n\
         return ptr;\n\
     }\n\
-    OstrinAllocation* entry = (OstrinAllocation*)malloc(sizeof *entry);\n\
+    OstrinAllocation* entry = ostrin_entry_take();\n\
     if (!entry) { ostrin_heap_unlock(); free(ptr); OSTRIN_OOM(); }\n\
-    entry->ptr = ptr; entry->refs = 1; entry->drop = NULL; entry->moved = false; entry->weak = NULL;\n\
+    entry->ptr = ptr; entry->refs = 1; entry->drop = NULL; entry->moved = false; entry->block_class = 0; entry->weak = NULL;\n\
     if ((ostrin_allocation_count + 1) * 4 >= ostrin_bucket_count * 3) ostrin_table_grow();\n\
     ostrin_table_insert(entry); ostrin_allocation_count++; ostrin_total_allocations++;\n\
     if (ostrin_allocation_count > ostrin_peak_allocation_count) ostrin_peak_allocation_count = ostrin_allocation_count;\n\
@@ -1329,8 +1385,8 @@ static void ostrin_free(void* ptr) {\n\
     if (link) {\n\
         OstrinAllocation* entry = *link;\n\
         *link = entry->next;\n\
-        free(entry->ptr);\n\
-        free(entry);\n\
+        ostrin_block_discard(entry->ptr, entry->block_class);\n\
+        ostrin_entry_discard(entry);\n\
         ostrin_allocation_count--;\n\
         ostrin_heap_unlock();\n\
         return;\n\
@@ -1376,10 +1432,15 @@ static void ostrin_release(void* ptr) {\n\
             *link = entry->next;\n\
             ostrin_allocation_count--;\n\
             void (*drop)(void*) = entry->drop;\n\
-            free(entry);\n\
+            unsigned char block_class = entry->block_class;\n\
+            ostrin_entry_discard(entry);\n\
+            if (drop) {\n\
+                ostrin_heap_unlock();\n\
+                drop(ptr);\n\
+                ostrin_heap_lock();\n\
+            }\n\
+            ostrin_block_discard(ptr, block_class);\n\
             ostrin_heap_unlock();\n\
-            if (drop) drop(ptr);\n\
-            free(ptr);\n\
             return;\n\
         }\n\
     }\n\
@@ -1476,6 +1537,7 @@ static void ostrin_mem_cleanup(void) {\n\
         ostrin_buckets[i] = NULL;\n\
     }\n\
     ostrin_allocation_count = 0;\n\
+    ostrin_spares_free();\n\
     ostrin_heap_unlock();\n\
 }\n\
 \n\

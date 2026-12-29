@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 fn ostrinc(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ostrinc"))
@@ -108,72 +110,105 @@ const STANDARD_LIBRARY_FIXTURES: &[&str] = &[
     "std_tests.ostrin",
 ];
 
+enum Comparison {
+    Skipped,
+    NoCompiler,
+    Agreed,
+    Failed(String),
+}
+
+fn compare_example(path: &PathBuf) -> Comparison {
+    let name = name_of(path);
+    let file = path.to_string_lossy().to_string();
+    if NOT_PROGRAMS.contains(&name.as_str()) {
+        return Comparison::Skipped;
+    }
+    if !ostrinc(&["--check", &file]).status.success() {
+        return Comparison::Skipped; // a negative example: covered by the compile-fail test
+    }
+    let interpreted = ostrinc(&["--run", &file]);
+    if !interpreted.status.success() {
+        return Comparison::Skipped; // rejected at run time by design (e.g. E1101)
+    }
+    let exe =
+        std::env::temp_dir().join(format!("ostrin_diff_{}_{}.exe", std::process::id(), name));
+    let exe_str = exe.to_string_lossy().to_string();
+    let compile = ostrinc(&["--compile", "--out", &exe_str, &file]);
+    if !compile.status.success() {
+        let error = text(&compile.stderr);
+        if error.contains("no GNU-compatible C compiler found") {
+            // CI sets OSTRIN_REQUIRE_CC so a missing compiler can't silently
+            // turn this whole safety net into a no-op.
+            assert!(
+                std::env::var_os("OSTRIN_REQUIRE_CC").is_none(),
+                "OSTRIN_REQUIRE_CC is set but no C compiler was found"
+            );
+            return Comparison::NoCompiler;
+        }
+        if KNOWN_NATIVE_GAPS.iter().any(|(n, _)| *n == name) {
+            return Comparison::Skipped;
+        }
+        return Comparison::Failed(format!(
+            "{name}: native compilation failed: {}",
+            error.lines().next().unwrap_or("")
+        ));
+    }
+    if let Some((_, why)) = KNOWN_NATIVE_GAPS.iter().find(|(n, _)| *n == name) {
+        return Comparison::Failed(format!(
+            "{name}: now compiles natively — remove it from KNOWN_NATIVE_GAPS (was: {why})"
+        ));
+    }
+    let native = Command::new(&exe)
+        .output()
+        .expect("failed to run the compiled program");
+    let _ = fs::remove_file(&exe);
+    if KNOWN_OUTPUT_DIFFERENCES.iter().any(|(n, _)| *n == name) {
+        return Comparison::Skipped;
+    }
+    if !outputs_match(
+        name.as_str(),
+        &text(&interpreted.stdout),
+        &text(&native.stdout),
+    ) {
+        return Comparison::Failed(format!(
+            "{name}: output differs between interpreter and native"
+        ));
+    }
+    Comparison::Agreed
+}
+
 #[test]
 fn every_example_agrees_between_interpreter_and_native() {
+    // Each example is its own program with its own output file, so a few can be compiled and run at a time.
+    let files = examples();
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let result = compare_example(path);
+                    results.lock().unwrap().push(result);
+                }
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    assert_eq!(results.len(), files.len());
     let mut compared = 0usize;
     let mut failures: Vec<String> = Vec::new();
-    for path in examples() {
-        let name = name_of(&path);
-        let file = path.to_string_lossy().to_string();
-        if NOT_PROGRAMS.contains(&name.as_str()) {
-            continue;
-        }
-        if !ostrinc(&["--check", &file]).status.success() {
-            continue; // a negative example: covered by the compile-fail test
-        }
-        let interpreted = ostrinc(&["--run", &file]);
-        if !interpreted.status.success() {
-            continue; // rejected at run time by design (e.g. E1101)
-        }
-        let exe =
-            std::env::temp_dir().join(format!("ostrin_diff_{}_{}.exe", std::process::id(), name));
-        let exe_str = exe.to_string_lossy().to_string();
-        let compile = ostrinc(&["--compile", "--out", &exe_str, &file]);
-        if !compile.status.success() {
-            let error = text(&compile.stderr);
-            if error.contains("no GNU-compatible C compiler found") {
-                // CI sets OSTRIN_REQUIRE_CC so a missing compiler can't silently
-                // turn this whole safety net into a no-op.
-                assert!(
-                    std::env::var_os("OSTRIN_REQUIRE_CC").is_none(),
-                    "OSTRIN_REQUIRE_CC is set but no C compiler was found"
-                );
+    for result in results {
+        match result {
+            Comparison::Skipped => {}
+            Comparison::NoCompiler => {
                 eprintln!("skipping the native comparison: no C compiler available");
                 return;
             }
-            if KNOWN_NATIVE_GAPS.iter().any(|(n, _)| *n == name) {
-                continue;
-            }
-            failures.push(format!(
-                "{name}: native compilation failed: {}",
-                error.lines().next().unwrap_or("")
-            ));
-            continue;
-        }
-        if let Some((_, why)) = KNOWN_NATIVE_GAPS.iter().find(|(n, _)| *n == name) {
-            failures.push(format!(
-                "{name}: now compiles natively — remove it from KNOWN_NATIVE_GAPS (was: {why})"
-            ));
-            continue;
-        }
-        let native = Command::new(&exe)
-            .output()
-            .expect("failed to run the compiled program");
-        let _ = fs::remove_file(&exe);
-        if KNOWN_OUTPUT_DIFFERENCES.iter().any(|(n, _)| *n == name) {
-            continue;
-        }
-        compared += 1;
-        if !outputs_match(
-            name.as_str(),
-            &text(&interpreted.stdout),
-            &text(&native.stdout),
-        ) {
-            failures.push(format!(
-                "{name}: output differs between interpreter and native"
-            ));
+            Comparison::Agreed => compared += 1,
+            Comparison::Failed(message) => failures.push(message),
         }
     }
+    failures.sort();
     assert!(
         failures.is_empty(),
         "differential failures:\n  {}",
