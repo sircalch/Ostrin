@@ -1,8 +1,8 @@
 # Ostrin — estado del proyecto y plan de avance
 
-*Actualización 2026-12-28: los errores proponen el nombre correcto y el JSON trae el arreglo exacto para que lo apliquen editores y agentes de IA. Cuentas: 369 ejemplos, 511 pruebas de integración.*
+*Actualización 2026-12-28: los errores proponen el nombre correcto y el JSON trae el arreglo exacto para que lo apliquen editores y agentes de IA. Cuentas: 369 ejemplos, 512 pruebas de integración.*
 
-*Actualización 2026-12-28: el comprobador valida los registros al construirlos (campos que faltan, sobran, se repiten o tienen otro tipo) y los argumentos con nombre. Cuentas: 369 ejemplos, 509 pruebas de integración.*
+*Actualización 2026-12-28: el comprobador valida los registros al construirlos (campos que faltan, sobran, se repiten o tienen otro tipo) y los argumentos con nombre. Cuentas: 369 ejemplos, 510 pruebas de integración.*
 
 *Actualización 2026-12-28: los programas nativos reutilizan los bloques pequeños de memoria (registros unas 6 veces más rápidos, textos 1,8). Cuentas: 369 ejemplos, 506 pruebas de integración.*
 
@@ -674,7 +674,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 511 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 512 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

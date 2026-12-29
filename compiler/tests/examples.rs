@@ -24467,6 +24467,60 @@ fn record_defaults_that_cannot_work_are_rejected() {
     }
 }
 
+/// Only a name the default leaves free can clash with a local, also in a record built by another default.
+#[test]
+fn record_defaults_keep_the_names_of_their_declaration() {
+    let program = |body: &str| {
+        r#"record Inner {
+    y: Int
+    x: Int = base()
+}
+
+record Outer {
+    id: Int
+    inner: Inner = Inner { y: 1 }
+    f: fn(Int) -> Int = fn(x) { x + 1 }
+}
+
+fn base() -> Int {
+    4
+}
+
+fn main() -> Void {
+    {body}
+}
+"#
+        .replace("{body}", body)
+    };
+    let (interpreted, native) = run_both(
+        "record_defaults_own_names",
+        &program("x = 5\n    o = Outer { id: x }\n    print(o.inner.x + o.id)\n    g = o.f\n    print(g(1))"),
+    );
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        "9\n2\n",
+        "{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), "9\n2\n");
+
+    let file = temp_source(
+        "record-default-nested.ostrin",
+        &program("base = fn() { 9 }\n    o = Outer { id: base() }\n    print(o.inner.x)"),
+    );
+    let out = run(&["--check", &file]);
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(
+        !out.status.success(),
+        "a local took the place of a function in a default"
+    );
+    assert!(
+        all.contains("The default of field 'Inner.x' uses 'base'"),
+        "{all}"
+    );
+    let _ = fs::remove_file(file);
+}
+
 /// Defaults may be left out, and named constructor arguments may come in any order. The native backend used to
 /// ignore defaults and leave the field zeroed.
 #[test]
