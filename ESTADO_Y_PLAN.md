@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-28: el comprobador valida los registros al construirlos (campos que faltan, sobran, se repiten o tienen otro tipo) y los argumentos con nombre. Cuentas: 369 ejemplos, 510 pruebas de integración.*
+
 *Actualización 2026-12-28: los programas nativos reutilizan los bloques pequeños de memoria (registros unas 6 veces más rápidos, textos 1,8). Cuentas: 369 ejemplos, 506 pruebas de integración.*
 
 *Actualización 2026-12-28: el intérprete es un 19 % más rápido en recursión y un 12 % en bucles aritméticos; sigue unas 3 a 4 veces por detrás de CPython. Cuentas: 369 ejemplos, 505 pruebas de integración.*
@@ -670,7 +672,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 506 de integración + 40 unitarias
+    cargo test                                   # 6 diferenciales + 510 de integración + 40 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

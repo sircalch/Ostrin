@@ -105,6 +105,8 @@ pub struct Checker {
     enum_generics: HashMap<String, Vec<GenericParam>>,
     record_fields: HashMap<String, Vec<(String, Type)>>,
     record_field_mutability: HashMap<String, HashMap<String, bool>>,
+    /// Fields with a default value, which a record literal may leave out.
+    record_default_fields: HashMap<String, HashSet<String>>,
     record_derives: HashMap<String, Vec<String>>,
     enum_derives: HashMap<String, Vec<String>>,
     record_generics: HashMap<String, Vec<GenericParam>>,
@@ -218,6 +220,7 @@ impl Checker {
             enum_generics,
             record_fields: HashMap::new(),
             record_field_mutability: HashMap::new(),
+            record_default_fields: HashMap::new(),
             record_derives: HashMap::new(),
             enum_derives: HashMap::new(),
             record_generics: HashMap::new(),
@@ -349,6 +352,15 @@ impl Checker {
                             .map(|field| (field.name.clone(), field.ty.clone()))
                             .collect(),
                     );
+                    self.record_default_fields.insert(
+                        record.name.clone(),
+                        record
+                            .fields
+                            .iter()
+                            .filter(|field| field.default.is_some())
+                            .map(|field| field.name.clone())
+                            .collect(),
+                    );
                     self.record_field_mutability.insert(
                         record.name.clone(),
                         record
@@ -444,8 +456,8 @@ impl Checker {
                         self.check_impl_method(method, im);
                     }
                 }
-                // Records e imports todavía no se verifican semánticamente de forma completa.
-                Item::Record(_) | Item::Enum(_) | Item::Import(_) | Item::Trait(_) => {}
+                Item::Record(record) => self.check_record_defaults(record),
+                Item::Enum(_) | Item::Import(_) | Item::Trait(_) => {}
             }
         }
         // Node types recorded for the copies' default arguments would outlive the
@@ -471,6 +483,36 @@ impl Checker {
             self.call_substs_by_node,
             self.expected_types_by_node,
         )
+    }
+
+    /// The default of a field must have the field's type, whether or not anything uses it.
+    fn check_record_defaults(&mut self, record: &RecordDecl) {
+        self.current_source_file = record.source_file.clone();
+        self.current_span = Some(record.span);
+        for field in &record.fields {
+            let Some(default) = &field.default else {
+                continue;
+            };
+            let declared = self.resolve_type_in_context(&field.ty);
+            // The type parameters of a generic record are only known where it is built.
+            let expected = record.generics.is_empty().then_some(&declared);
+            let actual = self.infer_expr_with_expected(default, expected, &mut Scope::new());
+            if record.generics.is_empty()
+                && !compatible(&declared, &actual)
+                && !self.adapt_literals(default, &declared, &actual)
+            {
+                self.push(
+                    "E1041",
+                    format!(
+                        "Default value for '{}.{}' expects '{}', got '{}'.",
+                        record.name,
+                        field.name,
+                        declared.describe(),
+                        actual.describe()
+                    ),
+                );
+            }
+        }
     }
 
     fn check_function(&mut self, f: &FunctionDecl) {
@@ -2785,6 +2827,92 @@ impl Checker {
         }
     }
 
+    /// Checks that a record literal names a declared record and gives each field exactly once.
+    /// Returns false when the record itself is unknown, so nothing else can be said about it.
+    fn check_record_literal_fields(&mut self, name: &str, fields: &[(String, Expr)]) -> bool {
+        let Some(declared) = self.record_fields.get(name).cloned() else {
+            self.push("E1049", format!("Undefined record '{name}'."));
+            return false;
+        };
+        let mut given = HashSet::new();
+        for (field_name, _) in fields {
+            if !declared.iter().any(|(n, _)| n == field_name) {
+                self.push(
+                    "E1043",
+                    format!("Type '{name}' has no field '{field_name}'."),
+                );
+            } else if !given.insert(field_name.as_str()) {
+                self.push(
+                    "E1061",
+                    format!("Field '{field_name}' is given more than once in '{name}'."),
+                );
+            }
+        }
+        let missing: Vec<String> = declared
+            .iter()
+            .filter(|(n, _)| {
+                !given.contains(n.as_str())
+                    && !self
+                        .record_default_fields
+                        .get(name)
+                        .is_some_and(|defaults| defaults.contains(n))
+            })
+            .map(|(n, _)| format!("'{n}'"))
+            .collect();
+        if !missing.is_empty() {
+            self.push(
+                "E1061",
+                format!("Record '{name}' is missing {}.", missing.join(", ")),
+            );
+        }
+        true
+    }
+
+    /// Puts a constructor's arguments in declaration order, so named arguments are checked against
+    /// their own field. Returns None after reporting a name that does not fit.
+    fn constructor_argument_order(&mut self, name: &str, args: &[Arg]) -> Option<Vec<usize>> {
+        let owner = self.variant_owners.get(name).cloned()?;
+        let names = self
+            .variant_field_names
+            .get(&(owner, name.to_string()))
+            .cloned()
+            .unwrap_or_default();
+        let mut slots: Vec<Option<usize>> = vec![None; names.len()];
+        for (index, arg) in args.iter().enumerate() {
+            let slot = match arg {
+                Arg::Positional(_) => index,
+                Arg::Named(field, _) => {
+                    let found = names
+                        .iter()
+                        .position(|n| n.as_deref() == Some(field.as_str()));
+                    let Some(slot) = found else {
+                        self.push(
+                            "E1061",
+                            format!("Constructor '{name}' has no field '{field}'."),
+                        );
+                        return None;
+                    };
+                    slot
+                }
+            };
+            if slots.get(slot).is_some_and(|taken| taken.is_some()) {
+                self.push(
+                    "E1061",
+                    format!("Constructor '{name}' receives the same field more than once."),
+                );
+                return None;
+            }
+            if let Some(empty) = slots.get_mut(slot) {
+                *empty = Some(index);
+            }
+        }
+        // A wrong number of arguments is reported by the constructor check itself.
+        if args.len() != names.len() {
+            return Some((0..args.len()).collect());
+        }
+        Some(slots.into_iter().flatten().collect())
+    }
+
     fn check_record_literal(
         &mut self,
         name: &str,
@@ -2863,6 +2991,9 @@ impl Checker {
                 }
             }
         }
+        if !self.check_record_literal_fields(name, fields) {
+            return Ty::Unknown;
+        }
         let Some(generics) = self.record_generics.get(name).cloned() else {
             return Ty::Named(name.to_string());
         };
@@ -2875,6 +3006,29 @@ impl Checker {
                         name
                     ),
                 );
+            }
+            for (field_name, field_type) in
+                self.record_fields.get(name).cloned().unwrap_or_default()
+            {
+                let Some((_, value)) = fields.iter().find(|(n, _)| *n == field_name) else {
+                    continue;
+                };
+                let declared = self.resolve_type_in_context(&field_type);
+                let actual = value_types.get(&field_name).cloned().unwrap_or(Ty::Unknown);
+                if !compatible(&declared, &actual)
+                    && !self.adapt_literals(value, &declared, &actual)
+                {
+                    self.push(
+                        "E1041",
+                        format!(
+                            "Field '{}.{}' expects '{}', got '{}'.",
+                            name,
+                            field_name,
+                            declared.describe(),
+                            actual.describe()
+                        ),
+                    );
+                }
             }
             return Ty::Named(name.to_string());
         }
@@ -3905,7 +4059,12 @@ impl Checker {
             ) {
                 return return_type;
             }
-            if self.variant_owners.contains_key(name) {
+            if let Some(owner) = self.variant_owners.get(name).cloned() {
+                let Some(order) = self.constructor_argument_order(name, args) else {
+                    return self.variant_type(&owner, &[]);
+                };
+                let arg_types: Vec<Ty> = order.iter().map(|&i| arg_types[i].clone()).collect();
+                let arg_exprs: Vec<&Expr> = order.iter().map(|&i| arg_exprs[i]).collect();
                 return self.check_variant_constructor(
                     name,
                     &arg_types,

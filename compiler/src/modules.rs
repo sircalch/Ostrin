@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -99,6 +100,7 @@ pub fn load_project(
             alias_map: &alias_map,
             cache: &cache,
             chars_as_strings: false,
+            record_defaults: None,
         };
         for item in &module.items {
             let mut item = item.clone();
@@ -109,7 +111,105 @@ pub fn load_project(
             }
         }
     }
+    fill_record_defaults(&mut merged).map_err(|e| vec![ModuleDiagnostic::message(e)])?;
     Ok(merged)
+}
+
+/// Writes the default of every field a record literal leaves out into the literal, so the checker, the
+/// interpreter and the native backend all see the same complete record.
+fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
+    let mut defaults = HashMap::new();
+    for item in items.iter() {
+        if let Item::Record(record) = item {
+            let fields: Vec<(String, Expr)> = record
+                .fields
+                .iter()
+                .filter_map(|field| Some((field.name.clone(), field.default.clone()?)))
+                .collect();
+            if !fields.is_empty() {
+                defaults.insert(record.name.clone(), fields);
+            }
+        }
+    }
+    if defaults.is_empty() {
+        return Ok(());
+    }
+    let (resolve_map, alias_map, cache) = (HashMap::new(), HashMap::new(), HashMap::new());
+    rewrite_merged(
+        items,
+        &RewriteCtx {
+            resolve_map: &resolve_map,
+            alias_map: &alias_map,
+            cache: &cache,
+            chars_as_strings: false,
+            record_defaults: Some(&RecordDefaults {
+                fields: defaults,
+                filling: RefCell::new(Vec::new()),
+                hidden: RefCell::new(HashSet::new()),
+                position: Cell::new(Span { line: 0, col: 0 }),
+                literals: Cell::new(0),
+            }),
+        },
+    )
+}
+
+struct RecordDefaults {
+    fields: HashMap<String, Vec<(String, Expr)>>,
+    /// The records and fields whose defaults are being written now, to stop one that builds itself.
+    filling: RefCell<Vec<(String, String)>>,
+    /// Local names around the literal being completed. A default is written outside the function, so it must not
+    /// pick them up.
+    hidden: RefCell<HashSet<String>>,
+    /// Where the innermost expression being rewritten starts.
+    position: Cell<Span>,
+    /// How many literals were placed, which gives each its own position.
+    literals: Cell<usize>,
+}
+
+/// Columns from here on mark literals that come from a record's defaults.
+const DEFAULT_LITERAL_COLUMN: usize = 1_000_000;
+
+fn fill_literal(
+    name: &str,
+    fields: &mut Vec<(String, Expr)>,
+    ctx: &RewriteCtx,
+    bound: &HashSet<String>,
+) -> Result<(), String> {
+    let Some(defaults) = ctx.record_defaults else {
+        return Ok(());
+    };
+    let Some(declared) = defaults.fields.get(name) else {
+        return Ok(());
+    };
+    for (field, default) in declared {
+        if fields.iter().any(|(given, _)| given == field) {
+            continue;
+        }
+        if defaults
+            .filling
+            .borrow()
+            .iter()
+            .any(|(open, _)| open == name)
+        {
+            return Err(format!(
+                "The default of field '{name}.{field}' builds another '{name}', without end."
+            ));
+        }
+        let mut value = default.clone();
+        // Literals inside a default add their own surroundings to those of the outer literal.
+        let outer = defaults.hidden.borrow().clone();
+        defaults.hidden.borrow_mut().extend(bound.iter().cloned());
+        defaults
+            .filling
+            .borrow_mut()
+            .push((name.to_string(), field.clone()));
+        let filled = rewrite_expr(&mut value, ctx, &HashSet::new());
+        defaults.filling.borrow_mut().pop();
+        *defaults.hidden.borrow_mut() = outer;
+        filled?;
+        fields.push((field.clone(), value));
+    }
+    Ok(())
 }
 
 /// Si el primer segmento de la ruta del módulo coincide con el alias local
@@ -475,6 +575,8 @@ struct RewriteCtx<'a> {
     cache: &'a HashMap<Vec<String>, Module>,
     /// Turns every `Char` into a one-character `String` (see [`chars_as_strings`]).
     chars_as_strings: bool,
+    /// Defaults to write into record literals (see [`fill_record_defaults`]).
+    record_defaults: Option<&'a RecordDefaults>,
 }
 
 /// The native backend's view of `Char`: a one-character `String`. UTF-8 bytes order like code points and a string
@@ -488,9 +590,16 @@ pub fn chars_as_strings(items: &[Item]) -> Result<Vec<Item>, String> {
         alias_map: &alias_map,
         cache: &cache,
         chars_as_strings: true,
+        record_defaults: None,
     };
     let mut lowered = items.to_vec();
-    for item in &mut lowered {
+    rewrite_merged(&mut lowered, &ctx)?;
+    Ok(lowered)
+}
+
+/// Rewrites a program whose modules are already merged.
+fn rewrite_merged(items: &mut [Item], ctx: &RewriteCtx) -> Result<(), String> {
+    for item in items {
         // An empty module path keeps names; the path a declaration already has must survive.
         let path = match item {
             Item::Record(r) => r.module_path.clone(),
@@ -499,7 +608,7 @@ pub fn chars_as_strings(items: &[Item]) -> Result<Vec<Item>, String> {
             Item::Impl(im) => im.module_path.clone(),
             _ => Vec::new(),
         };
-        rewrite_item(item, &[], &ctx)?;
+        rewrite_item(item, &[], ctx)?;
         match item {
             Item::Record(r) => r.module_path = path,
             Item::Enum(e) => e.module_path = path,
@@ -508,7 +617,7 @@ pub fn chars_as_strings(items: &[Item]) -> Result<Vec<Item>, String> {
             _ => {}
         }
     }
-    Ok(lowered)
+    Ok(())
 }
 
 fn rewrite_pattern(pattern: &mut Pattern, ctx: &RewriteCtx) -> Result<(), String> {
@@ -696,7 +805,26 @@ fn rewrite_stmt(
 
 fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> Result<(), String> {
     match expr {
-        Expr::Located(inner, _) => rewrite_expr(inner, ctx, bound),
+        Expr::Located(inner, range) => {
+            let Some(defaults) = ctx.record_defaults else {
+                return rewrite_expr(inner, ctx, bound);
+            };
+            if !defaults.filling.borrow().is_empty() {
+                // A default is reported where the record is built. The type of a number is remembered by file,
+                // line and column, so each one gets a column no written literal can have.
+                range.start = defaults.position.get();
+                if matches!(**inner, Expr::IntLiteral(_) | Expr::FloatLiteral(_)) {
+                    defaults.literals.set(defaults.literals.get() + 1);
+                    range.start.col = DEFAULT_LITERAL_COLUMN + defaults.literals.get();
+                }
+                range.end = range.start;
+                return rewrite_expr(inner, ctx, bound);
+            }
+            let outer = defaults.position.replace(range.start);
+            let result = rewrite_expr(inner, ctx, bound);
+            defaults.position.set(outer);
+            result
+        }
         Expr::FieldAccess(obj, member) => {
             if let Expr::Ident(alias) = obj.as_ref() {
                 if let Some(target_path) =
@@ -710,6 +838,16 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             rewrite_expr(obj, ctx, bound)
         }
         Expr::Ident(name) => {
+            // `bound` holds what the default itself binds, such as a lambda's parameters.
+            if let Some(defaults) = ctx.record_defaults.filter(|_| !bound.contains(name)) {
+                if let Some((record, field)) = defaults.filling.borrow().last() {
+                    if defaults.hidden.borrow().contains(name) {
+                        return Err(format!(
+                            "The default of field '{record}.{field}' uses '{name}', which a local variable hides here; give the field explicitly."
+                        ));
+                    }
+                }
+            }
             if let Some(resolved) = ctx.resolve_map.get(name).filter(|_| !bound.contains(name)) {
                 *name = resolved.clone();
             }
@@ -810,10 +948,10 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             if let Some(resolved) = ctx.resolve_map.get(name.as_str()) {
                 *name = resolved.clone();
             }
-            for (_, v) in fields {
+            for (_, v) in fields.iter_mut() {
                 rewrite_expr(v, ctx, bound)?;
             }
-            Ok(())
+            fill_literal(name, fields, ctx, bound)
         }
         Expr::GenericRecordLiteral(name, type_args, fields) => {
             if let Some(resolved) = ctx.resolve_map.get(name.as_str()) {
@@ -822,10 +960,10 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             for type_arg in type_args {
                 rewrite_type(type_arg, ctx)?;
             }
-            for (_, v) in fields {
+            for (_, v) in fields.iter_mut() {
                 rewrite_expr(v, ctx, bound)?;
             }
-            Ok(())
+            fill_literal(name, fields, ctx, bound)
         }
         Expr::Match(scrutinee, arms) => {
             rewrite_expr(scrutinee, ctx, bound)?;

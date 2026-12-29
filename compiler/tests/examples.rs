@@ -24370,6 +24370,223 @@ fn main() -> Void {
     );
 }
 
+/// A record literal must name a declared record and give each field once, with a value of its type.
+#[test]
+fn record_literals_are_checked_against_their_declaration() {
+    let cases = [
+        ("P { x: 1 }", "OSTRIN-E1061", "Record 'P' is missing 'z'."),
+        (
+            "P { x: 1, z: 2, y: 3 }",
+            "OSTRIN-E1043",
+            "Type 'P' has no field 'y'.",
+        ),
+        (
+            "P { x: 1, x: 2, z: 3 }",
+            "OSTRIN-E1061",
+            "Field 'x' is given more than once in 'P'.",
+        ),
+        (
+            "P { x: \"a\", z: 2 }",
+            "OSTRIN-E1041",
+            "Field 'P.x' expects 'Int', got 'String'.",
+        ),
+        (
+            "P { x: 1.5, z: 2 }",
+            "OSTRIN-E1041",
+            "Field 'P.x' expects 'Int', got 'Float'.",
+        ),
+        (
+            "Box<Int> { other: 1 }",
+            "OSTRIN-E1061",
+            "Record 'Box' is missing 'item'.",
+        ),
+        (
+            "Missing { x: 1 }",
+            "OSTRIN-E1049",
+            "Undefined record 'Missing'.",
+        ),
+        (
+            "A(n: 1, nope: 2)",
+            "OSTRIN-E1061",
+            "Constructor 'A' has no field 'nope'.",
+        ),
+        (
+            "A(1, n: 2)",
+            "OSTRIN-E1061",
+            "Constructor 'A' receives the same field more than once.",
+        ),
+    ];
+    for (index, (literal, code, message)) in cases.iter().enumerate() {
+        let file = temp_source(
+            &format!("record-literal-{index}.ostrin"),
+            &format!(
+                "record P {{\n    x: Int\n    z: Int\n    name: String = \"d\"\n}}\n\nrecord Box<T> {{\n    item: T\n}}\n\nenum E {{\n    A(n: Int, s: String)\n}}\n\nfn main() -> Void {{\n    value = {literal}\n    print(\"built\")\n}}\n"
+            ),
+        );
+        let out = run(&["--check", &file]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{literal} was accepted");
+        assert!(
+            all.contains(code) && all.contains(message),
+            "{literal}: {all}"
+        );
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// A default has the field's type, cannot build its own record without end, and never picks up a local variable.
+#[test]
+fn record_defaults_that_cannot_work_are_rejected() {
+    let cases = [
+        (
+            "x: Int = \"a\"",
+            "print(1)",
+            "Default value for 'P.x' expects 'Int', got 'String'.",
+        ),
+        (
+            "x: List<P> = [P { y: 2 }]",
+            "p = P { y: 1 }",
+            "builds another 'P', without end",
+        ),
+        (
+            "x: Int = base()",
+            "base = 3\n    p = P { y: base }",
+            "a local variable hides",
+        ),
+    ];
+    for (index, (field, body, message)) in cases.iter().enumerate() {
+        let file = temp_source(
+            &format!("record-default-{index}.ostrin"),
+            &format!("record P {{\n    {field}\n    y: Int\n}}\n\nfn base() -> Int {{\n    4\n}}\n\nfn main() -> Void {{\n    {body}\n}}\n"),
+        );
+        let out = run(&["--check", &file]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{field} was accepted");
+        assert!(all.contains(message), "{field}: {all}");
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// Only a name the default leaves free can clash with a local, also in a record built by another default.
+#[test]
+fn record_defaults_keep_the_names_of_their_declaration() {
+    let program = |body: &str| {
+        r#"record Inner {
+    y: Int
+    x: Int = base()
+}
+
+record Outer {
+    id: Int
+    inner: Inner = Inner { y: 1 }
+    f: fn(Int) -> Int = fn(x) { x + 1 }
+}
+
+fn base() -> Int {
+    4
+}
+
+fn main() -> Void {
+    {body}
+}
+"#
+        .replace("{body}", body)
+    };
+    let (interpreted, native) = run_both(
+        "record_defaults_own_names",
+        &program("x = 5\n    o = Outer { id: x }\n    print(o.inner.x + o.id)\n    g = o.f\n    print(g(1))"),
+    );
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        "9\n2\n",
+        "{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), "9\n2\n");
+
+    let file = temp_source(
+        "record-default-nested.ostrin",
+        &program("base = fn() { 9 }\n    o = Outer { id: base() }\n    print(o.inner.x)"),
+    );
+    let out = run(&["--check", &file]);
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(
+        !out.status.success(),
+        "a local took the place of a function in a default"
+    );
+    assert!(
+        all.contains("The default of field 'Inner.x' uses 'base'"),
+        "{all}"
+    );
+    let _ = fs::remove_file(file);
+}
+
+/// Defaults may be left out, and named constructor arguments may come in any order. The native backend used to
+/// ignore defaults and leave the field zeroed.
+#[test]
+fn record_defaults_and_named_constructor_arguments_agree_on_both_backends() {
+    let (interpreted, native) = run_both(
+        "record_defaults_named_arguments",
+        r#"record P {
+    x: Int
+    name: String = "default"
+}
+
+record Inner {
+    n: Int = 4
+    f: Float = 2.5
+}
+
+record Outer {
+    id: Int
+    b: UInt8 = 200
+    tags: List<String> = [tag(), "b"]
+    inner: Inner = Inner { n: 9 }
+    opt: Option<Int> = None
+}
+
+record Box<T> {
+    item: T
+    name: String = "box"
+}
+
+enum E {
+    A(n: Int, s: String)
+}
+
+fn tag() -> String {
+    "a"
+}
+
+fn main() -> Void {
+    p = P { x: 1 }
+    print("${p.x} ${p.name}")
+    q = P { name: "given", x: 2 }
+    print("${q.x} ${q.name}")
+    e = A(s: "text", n: 7)
+    match e {
+        A(n: n, s: s) => print("${n} ${s}"),
+    }
+    o = Outer { id: 1 }
+    print("${o.b} ${o.tags} ${o.inner.n} ${o.inner.f} ${o.opt}")
+    print("${Box { item: 3 }.name} ${Box<String> { item: "s" }.item}")
+    print(Inner { f: 1.5, n: 2 })
+}
+"#,
+    );
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert!(native.status.success(), "{}", stderr(&native));
+    let expected =
+        "1 default\n2 given\n7 text\n200 [a, b] 9 2.5 None\nbox s\nInner { n: 2, f: 1.5 }\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.

@@ -2504,6 +2504,40 @@ impl Interpreter {
         }
     }
 
+    /// The values of a record literal, in the order the record declares its fields. Loading a project already
+    /// writes the omitted defaults into the literal; an expression typed in the debugger still needs them here.
+    fn record_literal_fields(
+        &mut self,
+        name: &str,
+        fields: &[(String, Expr)],
+        env: &Env,
+    ) -> Result<Vec<(String, Value)>, RuntimeError> {
+        let mut data: Vec<(String, Value)> = Vec::with_capacity(fields.len());
+        for (field, value) in fields {
+            let value = self.eval_expr(value, env)?;
+            fields_set(&mut data, field, value);
+        }
+        let Some(decl) = self.records.get(name).cloned() else {
+            return Ok(data);
+        };
+        for (index, field) in decl.fields.iter().enumerate() {
+            if data
+                .get(index)
+                .is_some_and(|(given, _)| *given == field.name)
+            {
+                continue;
+            }
+            if let Some(at) = data.iter().position(|(given, _)| *given == field.name) {
+                let entry = data.remove(at);
+                data.insert(index.min(data.len()), entry);
+            } else if let Some(default) = &field.default {
+                let value = self.eval_expr(default, &Env::root())?;
+                data.insert(index.min(data.len()), (field.name.clone(), value));
+            }
+        }
+        Ok(data)
+    }
+
     fn eval_iterable(&mut self, expr: &Expr, env: &Env) -> Result<Vec<Value>, RuntimeError> {
         match expr.unlocated() {
             Expr::Range(..) => {
@@ -2909,19 +2943,7 @@ impl Interpreter {
                 }
             },
             Expr::RecordLiteral(name, fields) => {
-                let mut data: Vec<(String, Value)> = Vec::new();
-                if let Some(decl) = self.records.get(name).cloned() {
-                    for field in &decl.fields {
-                        if let Some(default) = &field.default {
-                            let v = self.eval_expr(default, &Env::root())?;
-                            data.push((field.name.clone(), v));
-                        }
-                    }
-                }
-                for (fname, fexpr) in fields {
-                    let v = self.eval_expr(fexpr, env)?;
-                    fields_set(&mut data, fname, v);
-                }
+                let data = self.record_literal_fields(name, fields, env)?;
                 let type_args = self.infer_record_type_args(name, &data);
                 let storage = Rc::new(RefCell::new(data));
                 self.runtime_record_type_args
@@ -2929,19 +2951,7 @@ impl Interpreter {
                 Ok(Value::Record(name.clone(), storage))
             }
             Expr::GenericRecordLiteral(name, type_args, fields) => {
-                let mut data: Vec<(String, Value)> = Vec::new();
-                if let Some(decl) = self.records.get(name).cloned() {
-                    for field in &decl.fields {
-                        if let Some(default) = &field.default {
-                            let v = self.eval_expr(default, &Env::root())?;
-                            data.push((field.name.clone(), v));
-                        }
-                    }
-                }
-                for (fname, fexpr) in fields {
-                    let v = self.eval_expr(fexpr, env)?;
-                    fields_set(&mut data, fname, v);
-                }
+                let data = self.record_literal_fields(name, fields, env)?;
                 let storage = Rc::new(RefCell::new(data));
                 self.runtime_record_type_args
                     .insert(Rc::as_ptr(&storage) as usize, type_args.clone());
