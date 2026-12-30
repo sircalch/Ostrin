@@ -5065,7 +5065,7 @@ mod frame_tests {
             .borrow()
             .live_vars()
             .iter()
-            .map(|(n, _)| n.clone())
+            .map(|(n, _)| n.to_string())
             .collect();
         assert_eq!(names, vec!["s0".to_string(), "s1".to_string()]);
     }
