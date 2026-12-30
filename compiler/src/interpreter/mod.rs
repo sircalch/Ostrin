@@ -3179,12 +3179,18 @@ impl Interpreter {
                 Ok(values_equal(&lit_v, value))
             }
             Pattern::Range(start, kind, end) => {
-                let s = as_f64(&self.eval_expr(start, env)?)?;
-                let e = as_f64(&self.eval_expr(end, env)?)?;
-                let v = as_f64(value)?;
+                let start = self.eval_expr(start, env)?;
+                let end = self.eval_expr(end, env)?;
+                // `compare` finds NaN equal to every number, but a range with NaN holds none.
+                if [value, &start, &end].into_iter().any(is_nan_value)
+                    || compare(value, &start)? < 0
+                {
+                    return Ok(false);
+                }
+                let above = compare(value, &end)?;
                 Ok(match kind {
-                    RangeKind::To => v >= s && v <= e,
-                    RangeKind::Until => v >= s && v < e,
+                    RangeKind::To => above <= 0,
+                    RangeKind::Until => above < 0,
                 })
             }
             Pattern::Ident(name) => {
@@ -4951,6 +4957,7 @@ fn compare(lv: &Value, rv: &Value) -> Result<i32, RuntimeError> {
             1
         }),
         (Value::Char(a), Value::Char(b)) => Ok(a.cmp(b) as i8 as _),
+        (Value::Int(a), Value::Int(b)) => Ok(a.cmp(b) as i8 as _),
         (Value::Bool(a), Value::Bool(b)) => Ok(if a == b {
             0
         } else if !*a {

@@ -4732,6 +4732,7 @@ impl<'a> Codegen<'a> {
             Expr::Call(..)
                 | Expr::GenericCall(..)
                 | Expr::Ident(_)
+                | Expr::ListLiteral(_)
                 | Expr::RecordLiteral(..)
                 | Expr::GenericRecordLiteral(..)
         ) {
@@ -4743,7 +4744,19 @@ impl<'a> Codegen<'a> {
             end: range.end,
         };
         let checker_ty = types.get(&key)?;
-        if crate::types::ty_contains_unknown(checker_ty) || !matches!(checker_ty, Ty::Applied(..)) {
+        if crate::types::ty_contains_unknown(checker_ty) {
+            return None;
+        }
+        // The elements of `[Nil, One(1)]` or `[None, Some(1)]` only agree on the type that the checker gave the list.
+        if let (Expr::ListLiteral(_), Ty::List(element)) = (inner.as_ref(), checker_ty) {
+            if !matches!(element.as_ref(), Ty::Applied(..)) {
+                return None;
+            }
+            let ctype = self.ty_to_ctype(checker_ty)?;
+            let wrapped = matches!(&ctype, CType::List(element) if matches!(**element, CType::Enum(_) | CType::Option(_) | CType::Result(..)));
+            return wrapped.then_some(ctype);
+        }
+        if !matches!(checker_ty, Ty::Applied(..)) {
             return None;
         }
         let ctype = self.ty_to_ctype(checker_ty)?;
@@ -6073,7 +6086,7 @@ impl<'a> Codegen<'a> {
         let mut owned_temporaries = Vec::new();
         let mut elem_ty: Option<CType> = expected.cloned();
         for item in items {
-            let (mut code, mut ty) = self.gen_expr(item)?;
+            let (mut code, mut ty) = self.gen_expr_hint(item, expected.cloned())?;
             if let Some(expected) = expected {
                 code = self.coerce(&code, &ty, expected)?;
                 ty = expected.clone();
@@ -6368,15 +6381,16 @@ impl<'a> Codegen<'a> {
                     (format!("!{scrutinee_var}.ok"), "error", err)
                 };
                 condition.push_str(&format!(" && ({flag})"));
-                match fields.as_slice() {
-                    [(_, Pattern::Ident(b))] => {
-                        bindings.push_str(&format!("{} {} = {}.{field}; ", c_type_name(ty), b, scrutinee_var));
-                        self.define(b, (**ty).clone());
-                        Ok(())
-                    }
-                    [(_, Pattern::Wildcard)] => Ok(()),
-                    _ => Err("only 'Ok(name)' / 'Err(name)' patterns are supported by the native backend yet".to_string()),
-                }
+                let [(_, part)] = fields.as_slice() else {
+                    return Err(format!("'{name}' holds one value"));
+                };
+                self.gen_pattern(
+                    part,
+                    &format!("{scrutinee_var}.{field}"),
+                    ty,
+                    condition,
+                    bindings,
+                )
             }
             Pattern::Ident(name) if name == "None" && matches!(scrutinee_ty, CType::Option(_)) => {
                 condition.push_str(&format!(" && (!{scrutinee_var}.has)"));
@@ -6389,15 +6403,16 @@ impl<'a> Codegen<'a> {
                     unreachable!()
                 };
                 condition.push_str(&format!(" && ({scrutinee_var}.has)"));
-                match fields.as_slice() {
-                    [(_, Pattern::Ident(b))] => {
-                        bindings.push_str(&format!("{} {} = {}.value; ", c_type_name(inner), b, scrutinee_var));
-                        self.define(b, (**inner).clone());
-                        Ok(())
-                    }
-                    [(_, Pattern::Wildcard)] => Ok(()),
-                    _ => Err("only 'Some(name)' / 'Some(_)' patterns are supported by the native backend yet".to_string()),
-                }
+                let [(_, part)] = fields.as_slice() else {
+                    return Err("'Some' holds one value".to_string());
+                };
+                self.gen_pattern(
+                    part,
+                    &format!("{scrutinee_var}.value"),
+                    inner,
+                    condition,
+                    bindings,
+                )
             }
             Pattern::Ident(name)
                 if self
@@ -6465,9 +6480,15 @@ impl<'a> Codegen<'a> {
                     RangeKind::To => "<=",
                     RangeKind::Until => "<",
                 };
-                condition.push_str(&format!(
-                    " && ({scrutinee_var} >= {start_code} && {scrutinee_var} {upper} {end_code})"
-                ));
+                condition.push_str(&if *scrutinee_ty == CType::Str {
+                    format!(
+                        " && (strcmp({scrutinee_var}, {start_code}) >= 0 && strcmp({scrutinee_var}, {end_code}) {upper} 0)"
+                    )
+                } else {
+                    format!(
+                        " && ({scrutinee_var} >= {start_code} && {scrutinee_var} {upper} {end_code})"
+                    )
+                });
                 Ok(())
             }
             Pattern::Variant(name, fields) => {
@@ -12480,26 +12501,30 @@ fn generate_impl(
         }
         out.push_str("};\n\n");
     };
-    for e in &enums {
-        let variants: Vec<VariantInfo> = e
-            .variants
+    let mut enum_bodies: Vec<(String, Vec<VariantInfo>)> = enums
+        .iter()
+        .map(|e| {
+            let variants = e
+                .variants
+                .iter()
+                .map(|v| codegen.variants[&v.name].clone())
+                .collect();
+            (e.name.clone(), variants)
+        })
+        .collect();
+    enum_bodies.extend(
+        codegen
+            .instance_order
             .iter()
-            .map(|v| codegen.variants[&v.name].clone())
-            .collect();
-        emit_enum(&mut out, &e.name, &variants);
-    }
-    for (is_enum, name) in &codegen.instance_order {
-        if *is_enum {
-            emit_enum(&mut out, name, &codegen.instance_variants[name]);
-        }
-    }
-    // Option/Result values are embedded by value in records, so their
-    // complete typedefs must follow any enum bodies they embed and precede
-    // record bodies. Their payloads can refer to records through the forward
-    // typedefs above and to list instances through the list forward typedefs.
-    // Nested wrappers add a by-value dependency (`Result<Option<T>, E>` needs
-    // `Option_T` first), so emit this small graph in dependency order instead
-    // of relying on the order in which the discovery queues were drained.
+            .filter(|(is_enum, _)| *is_enum)
+            .map(|(_, name)| (name.clone(), codegen.instance_variants[name].clone())),
+    );
+    // Enums, Options and Results are C values: each one has to follow the ones that it holds by value. An enum may hold
+    // a wrapper and a wrapper an enum, so they are ordered together. Their payloads can refer to records and lists
+    // through the forward typedefs above.
+    let is_value_type =
+        |ty: &CType| matches!(ty, CType::Enum(_) | CType::Option(_) | CType::Result(..));
+    let mut pending: HashSet<String> = enum_bodies.iter().map(|(name, _)| name.clone()).collect();
     let mut wrapper_types = Vec::new();
     for (ok, err) in std::mem::take(&mut result_pairs) {
         wrapper_types.push(CType::Result(Box::new(ok), Box::new(err)));
@@ -12507,8 +12532,22 @@ fn generate_impl(
     for inner in std::mem::take(&mut option_inners) {
         wrapper_types.push(CType::Option(Box::new(inner)));
     }
-    let mut emitted_wrappers = HashSet::new();
-    while !wrapper_types.is_empty() {
+    pending.extend(wrapper_types.iter().map(mangle_ctype));
+    while !wrapper_types.is_empty() || !enum_bodies.is_empty() {
+        let ready_enum = enum_bodies.iter().position(|(name, variants)| {
+            variants
+                .iter()
+                .flat_map(|variant| &variant.fields)
+                .filter(|(_, ty)| is_value_type(ty))
+                .filter(|(_, ty)| !enum_field_is_boxed(name, &c_type_name(ty)))
+                .all(|(_, ty)| !pending.contains(&mangle_ctype(ty)))
+        });
+        if let Some(index) = ready_enum {
+            let (name, variants) = enum_bodies.remove(index);
+            emit_enum(&mut out, &name, &variants);
+            pending.remove(&name);
+            continue;
+        }
         let ready = wrapper_types.iter().position(|ty| {
             let dependencies = match ty {
                 CType::Option(inner) => vec![inner.as_ref()],
@@ -12516,8 +12555,7 @@ fn generate_impl(
                 _ => Vec::new(),
             };
             dependencies.iter().all(|dependency| {
-                !matches!(dependency, CType::Option(_) | CType::Result(..))
-                    || emitted_wrappers.contains(&mangle_ctype(dependency))
+                !is_value_type(dependency) || !pending.contains(&mangle_ctype(dependency))
             })
         });
         let Some(index) = ready else {
@@ -12525,6 +12563,9 @@ fn generate_impl(
             // keep the generated output deterministic so the C compiler can
             // report the unsupported recursive shape rather than silently
             // changing its representation.
+            for (name, variants) in &enum_bodies {
+                emit_enum(&mut out, name, variants);
+            }
             break;
         };
         let wrapper = wrapper_types.remove(index);
@@ -12551,7 +12592,7 @@ fn generate_impl(
             )),
             _ => unreachable!("wrapper queue only contains Option and Result"),
         }
-        emitted_wrappers.insert(name);
+        pending.remove(&name);
     }
     let emit_record = |out: &mut String, name: &str, fields: &[(String, CType)]| {
         out.push_str(&format!("struct {name} {{\n"));

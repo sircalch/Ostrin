@@ -32,6 +32,7 @@ pub enum IrScalarValue {
     Float(f64),
     Float32(f32),
     Bool(bool),
+    Str(String),
 }
 
 /// The method of a list, not writable in a program, that copies it for a loop whose body may change it.
@@ -767,6 +768,7 @@ impl Builder {
             (Expr::FloatLiteral(value), Ty::Float) => Some(IrScalarValue::Float(*value)),
             (Expr::Float32Literal(value), Ty::Float32) => Some(IrScalarValue::Float32(*value)),
             (Expr::BoolLiteral(value), Ty::Bool) => Some(IrScalarValue::Bool(*value)),
+            (Expr::StringLiteral(value), Ty::String) => Some(IrScalarValue::Str(value.clone())),
             (Expr::Unary(UnaryOp::Neg, operand), Ty::Int) => {
                 let IrScalarValue::Int(value) = Self::scalar_pattern_value(operand, ty)? else {
                     return None;
@@ -824,6 +826,38 @@ impl Builder {
         Some(ty)
     }
 
+    /// Whether the tests made for `pattern` check all of it. Only plain enums are tested in depth; inside an `Option`, a
+    /// `Result`, a record or a generic enum every part has to accept any value.
+    fn tests_whole_pattern(&self, ty: &Ty, pattern: &crate::ast::Pattern) -> bool {
+        use crate::ast::Pattern;
+        match pattern {
+            Pattern::Wildcard | Pattern::Ident(_) => true,
+            Pattern::Literal(literal) => Self::scalar_pattern_value(literal, ty).is_some(),
+            Pattern::Range(start, _, end) => {
+                *ty != Ty::String
+                    && Self::scalar_pattern_value(start, ty).is_some()
+                    && Self::scalar_pattern_value(end, ty).is_some()
+            }
+            Pattern::Variant(name, fields) => match self.enum_variant_fields(ty, name) {
+                Some(declared) => fields.iter().enumerate().all(|(index, (field, part))| {
+                    declared
+                        .get(field_position(declared, field, index))
+                        .is_some_and(|(_, field_ty)| {
+                            accepts_any_value(part)
+                                || (self.is_declared_enum(field_ty)
+                                    || !matches!(part, Pattern::Ident(_) | Pattern::Variant(..)))
+                                    && self.tests_whole_pattern(field_ty, part)
+                        })
+                }),
+                None => fields.iter().all(|(_, part)| accepts_any_value(part)),
+            },
+        }
+    }
+
+    fn is_declared_enum(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(name) if self.enum_variants.keys().any(|(owner, _)| owner == name))
+    }
+
     /// Collect discriminant tests for nested plain enum patterns.  Payloads
     /// remain by-value, so this does not introduce ownership operations.  A
     /// later `PatternBind` check still rejects managed or generic payloads,
@@ -847,7 +881,8 @@ impl Builder {
                     return;
                 };
                 tests.push((path.clone(), name.clone()));
-                for (index, (_, subpattern)) in fields.iter().enumerate() {
+                for (index, (field, subpattern)) in fields.iter().enumerate() {
+                    let index = field_position(variant_fields, field, index);
                     let Some((_, field_ty)) = variant_fields.get(index) else {
                         return;
                     };
@@ -1932,10 +1967,19 @@ impl Builder {
                 &mut enum_tests,
                 &mut scalar_tests,
             );
+            // A test that would leave out a part of the pattern is not emitted: the C emitter refuses this text, and the
+            // function goes to the next emitter.
+            let pattern = if self.tests_whole_pattern(&subject.ty, &arm.pattern) {
+                format!("{:?}", arm.pattern)
+            } else {
+                enum_tests.clear();
+                scalar_tests.clear();
+                "Unsupported".to_string()
+            };
             self.emit(IrInstr::PatternTest {
                 dst: test,
                 subject: subject_value,
-                pattern: format!("{:?}", arm.pattern),
+                pattern,
                 enum_tests,
                 scalar_tests,
             });
@@ -2358,7 +2402,13 @@ impl Builder {
                     crate::ast::Pattern::Variant(name, _) if result_variant => Some(name.clone()),
                     _ => None,
                 };
+                let declared = self
+                    .known_value_type(subject)
+                    .and_then(|subject_ty| self.pattern_path_type(subject_ty, &path))
+                    .and_then(|ty| self.enum_variant_fields(&ty, pattern_variant).cloned())
+                    .unwrap_or_default();
                 for (index, (field, subpattern)) in fields.iter().enumerate() {
+                    let index = field_position(&declared, field, index);
                     let mut nested = path.clone();
                     if let Some(variant) = &variant_name {
                         nested.push(variant.clone());
@@ -4082,5 +4132,22 @@ fn display_terminator(terminator: &IrTerminator) -> String {
             |value| format!("region_ret %{value}"),
         ),
         IrTerminator::Unreachable => "unreachable".to_string(),
+    }
+}
+
+/// Where the field that a pattern calls `name` is declared; a field without a name goes by its position.
+fn field_position(declared: &[(Option<String>, Ty)], name: &str, position: usize) -> usize {
+    declared
+        .iter()
+        .position(|(field, _)| field.as_deref() == Some(name))
+        .unwrap_or(position)
+}
+
+/// Whether `pattern` is `_` or a new name. A name with a capital letter may be a constructor.
+fn accepts_any_value(pattern: &crate::ast::Pattern) -> bool {
+    match pattern {
+        crate::ast::Pattern::Wildcard => true,
+        crate::ast::Pattern::Ident(name) => !name.starts_with(|c: char| c.is_uppercase()),
+        _ => false,
     }
 }
