@@ -123,6 +123,12 @@ fn distance(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
+/// The only item, or None: when a word appears twice, as in `x.len.len()`, an edit could change the valid one.
+fn only(mut places: impl Iterator<Item = usize>) -> Option<usize> {
+    let first = places.next()?;
+    places.next().is_none().then_some(first)
+}
+
 impl Fix {
     /// Finds the word in the source. Returns None when it is not exactly where the diagnostic implies.
     pub fn locate(&self, source: &str, line: usize, column: usize) -> Option<Edit> {
@@ -155,13 +161,15 @@ impl Fix {
             .collect();
         let at = match self.place {
             Place::Here => Some(from).filter(|at| matches_at(*at)),
-            Place::Member => (from.max(1)..text.len())
-                .find(|at| code[*at] && text[at - 1] == '.' && matches_at(*at)),
-            Place::FieldName => (from..text.len()).find(|at| {
+            Place::Member => only(
+                (from.max(1)..text.len())
+                    .filter(|at| code[*at] && text[at - 1] == '.' && matches_at(*at)),
+            ),
+            Place::FieldName => only((from..text.len()).filter(|at| {
                 code[*at]
                     && matches_at(*at)
                     && text[at + old.len()..].iter().find(|c| !c.is_whitespace()) == Some(&':')
-            }),
+            })),
         }?;
         let mut end = at + old.len();
         if self.new.is_empty() {
@@ -223,5 +231,9 @@ mod tests {
             .locate("f(\".b\").b", 1, 1)
             .unwrap();
         assert_eq!(after_text.column, 9);
+        let member = fix(Place::Member, "len", "length");
+        assert_eq!(member.locate("x.len.len()", 1, 1), None);
+        let nested = fix(Place::FieldName, "nam", "name");
+        assert_eq!(nested.locate("P { q: Q { nam: 1 }, nam: 2 }", 1, 1), None);
     }
 }
