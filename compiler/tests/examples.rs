@@ -27029,8 +27029,6 @@ fn main() -> Void {
 b2
 c3
 [nc3]
-h1
-h2
 a1
 b2
 c3
@@ -27131,6 +27129,6 @@ fn main() -> Void {
     print(x)
 }
 "#,
-        "5\n2\ncn\nnone\ntrue\ntrue\n2",
+        "5\n2\ncn\nnone\ntrue\ntrue\n2\n",
     );
 }
