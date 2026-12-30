@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-30: las tareas nativas conservan su resultado (se puede recoger dos veces) y las terminadas se olvidan, sin crecer en programas largos. Cuentas: 369 ejemplos, 560 pruebas de integración.*
+
 *Actualización 2026-12-29: en el código nativo, un valor leído de un campo sigue siendo válido aunque su dueño lo reemplace (`p.name + rename(p)` leía memoria liberada), y se liberan los argumentos creados para métodos incorporados. Cuentas: 369 ejemplos, 554 pruebas de integración.*
 
 *Actualización 2026-12-29: los patrones comprueban todas las partes del valor en el código nativo (`Some(3)` aceptaba cualquier `Some`), aceptan números negativos y rangos de letras, y una lista toma el tipo de todos sus elementos. Cuentas: 369 ejemplos, 549 pruebas de integración.*
@@ -700,7 +702,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 554 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 560 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
