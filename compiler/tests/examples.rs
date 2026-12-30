@@ -24930,6 +24930,56 @@ fn main() -> Void {
     let native = Command::new(&program).output().unwrap();
     assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
 
+    // A bound on a method or on a trait names its module too.
+    fs::write(
+        &main,
+        r#"import geo
+
+record Mine {
+    s: Int
+}
+
+impl geo.Area for Mine {
+    fn area(self) -> Int { self.s * self.s }
+}
+
+record Meter {
+    z: Int
+}
+
+impl Meter {
+    fn total<T: geo.Area>(self, x: T) -> Int { x.area() + self.z }
+}
+
+trait Twice {
+    fn twice<T: geo.Area>(self, x: T) -> Int { x.area() * 2 }
+}
+
+impl Twice for Meter {}
+
+trait Weigher<T: geo.Area> {
+    fn weigh(self, x: T) -> Int { x.area() * 3 }
+}
+
+impl Weigher<Mine> for Meter {}
+
+fn main() -> Void {
+    m = Meter { z: 1 }
+    print(m.total(Mine { s: 3 }))
+    print(m.twice(Mine { s: 3 }))
+    print(m.weigh(Mine { s: 3 }))
+}
+"#,
+    )
+    .unwrap();
+    let bounds = run(&["--run", &path]);
+    assert_eq!(
+        stdout(&bounds).replace("\r\n", "\n"),
+        "10\n18\n27\n",
+        "{}",
+        stderr(&bounds)
+    );
+
     for (value, message) in [
         ("nope.Shape { side: 1 }", "does not import"),
         ("geo.Nope { x: 1 }", "Module 'geo' has no 'Nope'"),
