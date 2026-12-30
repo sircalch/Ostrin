@@ -27354,6 +27354,449 @@ b2
     );
 }
 
+/// Through a match, an argument, a method and a closure: each used to read freed memory in native programs.
+#[test]
+fn a_value_outlives_the_owner_that_replaces_it() {
+    assert_every_emitter_agrees(
+        "a_value_outlives_the_owner_that_replaces_it",
+        r#"record Box {
+    mut items: List<String>
+}
+
+trait Grow {
+    fn grow(self, s: String) -> Void
+    fn peek(self) -> Int
+}
+
+impl Grow for Box {
+    fn grow(self, s: String) -> Void {
+        mut me = self
+        me.items.push("g${s}")
+    }
+    fn peek(self) -> Int { self.items.length() }
+}
+
+enum Holder {
+    Full(xs: List<String>)
+    Empty
+}
+
+fn fresh() -> Box {
+    Box { items: ["a${1}", "b${2}", "c${3}"] }
+}
+
+fn show_all(xs: List<String>, b: Box) -> Void {
+    mut c = b
+    for x in xs {
+        c.items = ["r${x}"]
+        print(x)
+    }
+    print(xs)
+}
+
+fn drop_last(xs: List<String>) -> Void {
+    mut ys = xs
+    if ys.length() > 1 { ys.remove_at(ys.length() - 1) }
+}
+
+fn odd(n: Int, xs: List<String>) -> Bool {
+    if n == 0 { return false }
+    even(n - 1, xs)
+}
+
+fn even(n: Int, xs: List<String>) -> Bool {
+    mut ys = xs
+    if n == 0 {
+        ys.push("end")
+        return true
+    }
+    odd(n - 1, xs)
+}
+
+fn apply(f: fn(String) -> Void, s: String) -> Void {
+    f(s)
+}
+
+fn main() -> Void {
+    mut b = fresh()
+    for x in b.items {
+        b = Box { items: ["n${x}"] }
+        print(x)
+    }
+    print(b.items)
+    mut h = Full(["h${1}", "h${2}"])
+    match h {
+        Full(xs) => {
+            for x in xs {
+                h = Empty
+                print(x)
+            }
+            print(xs)
+        },
+        Empty => print("empty"),
+    }
+    c = fresh()
+    show_all(c.items, c)
+    print(c.items)
+    d = fresh()
+    for x in d.items {
+        d.grow(x)
+        print("${x} ${d.peek()}")
+    }
+    e = ["1", "2", "3"]
+    for x in e {
+        drop_last(e)
+        print(x)
+    }
+    print(e)
+    g = ["1", "2", "3"]
+    for x in g {
+        print(even(4, g))
+        print(x)
+    }
+    print(g)
+    mut k = ["k${1}", "k${2}"]
+    for x in k {
+        apply(fn(s) { k.push(s) }, "k+${x}")
+        print(x)
+    }
+    print(k)
+    mut q = ["q${1}", "q${2}"]
+    for x in q {
+        q.push("p${x}")
+        print("${x} ${q.length()}")
+    }
+    print(q)
+    mut nested = [["a${1}"], ["b${2}"]]
+    for row in nested {
+        nested.set(0, ["z"])
+        for x in row { print(x) }
+    }
+    print(nested)
+}
+"#,
+        r#"a1
+b2
+c3
+[nc3]
+h1
+h2
+[h1, h2]
+a1
+b2
+c3
+[a1, b2, c3]
+[rc3]
+a1 4
+b2 5
+c3 6
+1
+2
+3
+[1]
+true
+1
+true
+2
+true
+3
+[1, 2, 3, end, end, end]
+k1
+k2
+[k1, k2, k+k1, k+k2]
+q1 3
+q2 4
+[q1, q2, pq1, pq2]
+a1
+b2
+[[z], [b2]]
+"#,
+    );
+}
+
+/// The arm, or a function that it calls, can replace the value being matched.
+#[test]
+fn a_matched_payload_outlives_its_enum() {
+    assert_every_emitter_agrees(
+        "a_matched_payload_outlives_its_enum",
+        r#"record Box {
+    mut items: List<String>
+}
+
+enum Holder {
+    Full(xs: List<String>)
+    Empty
+}
+
+record Keeper {
+    mut h: Holder
+    mut o: Option<List<String>>
+}
+
+fn swap(xs: List<String>, b: Box) -> Void {
+    mut c = b
+    c.items = ["r${xs.length()}"]
+    print(xs)
+}
+
+fn clear(k: Keeper) -> Void {
+    mut m = k
+    m.h = Empty
+    m.o = None
+}
+
+fn main() -> Void {
+    mut h = Full(["h${1}", "h${2}"])
+    match h {
+        Full(xs) => {
+            h = Empty
+            print(xs)
+        },
+        Empty => print("empty"),
+    }
+    mut l = Full(["l${1}", "l${2}"])
+    match l {
+        Full(xs) => {
+            for x in xs {
+                l = Empty
+                print(x)
+            }
+        },
+        Empty => print("empty"),
+    }
+    c = Box { items: ["a${1}", "b${2}"] }
+    swap(c.items, c)
+    print(c.items)
+    k = Keeper { h: Full(["k${1}"]), o: Some(["o${1}"]) }
+    match k.h {
+        Full(xs) => {
+            clear(k)
+            print(xs)
+        },
+        Empty => print("empty"),
+    }
+    k2 = Keeper { h: Full(["k${1}"]), o: Some(["o${1}"]) }
+    match k2.o {
+        Some(xs) => {
+            clear(k2)
+            print(xs)
+        },
+        None => print("empty"),
+    }
+}
+"#,
+        r#"[h1, h2]
+l1
+l2
+[a1, b2]
+[r2]
+[k1]
+[o1]
+"#,
+    );
+    // A function value can replace the variable that is being matched.
+    assert_every_emitter_agrees(
+        "a_matched_payload_outlives_its_variable",
+        r#"record Box {
+    mut items: List<String>
+}
+
+enum Holder {
+    Full(b: Box)
+    Empty
+}
+
+fn swap(b: Box) -> Void {
+    mut c = b
+    c.items = ["s${1}"]
+}
+
+fn main() -> Void {
+    mut h = Full(Box { items: ["a${1}"] })
+    f = fn(n) { h = Empty }
+    match h {
+        Full(b) => {
+            f(1)
+            swap(b)
+            print(b.items)
+        },
+        Empty => print("empty"),
+    }
+    k = Full(Box { items: ["k${1}"] })
+    match k {
+        Full(b) => {
+            match b.items[0] {
+                "z" => print("z"),
+                s => {
+                    swap(b)
+                    print(s)
+                },
+            }
+            print(b.items)
+        },
+        Empty => print("empty"),
+    }
+}
+"#,
+        "[s1]\nk1\n[s1]\n",
+    );
+}
+
+/// `p.name + rename(p)` printed freed memory.
+#[test]
+fn an_operand_outlives_the_field_it_came_from() {
+    assert_every_emitter_agrees(
+        "an_operand_outlives_the_field_it_came_from",
+        r#"record P {
+    mut name: String
+    mut tags: List<String>
+}
+
+record Pair {
+    a: String
+    b: String
+}
+
+fn rename(p: P, n: String) -> String {
+    mut q = p
+    q.name = "n${n}"
+    q.tags = ["t${n}"]
+    "done${n}"
+}
+
+fn show(name: String, p: P) -> Void {
+    rename(p, "x")
+    print(name)
+}
+
+fn main() -> Void {
+    p = P { name: "a${1}", tags: ["g${1}"] }
+    show(p.name, p)
+    print(p.name + rename(p, "y"))
+    print(p.name == rename(p, "z"))
+    print("${p.name} ${rename(p, "w")}")
+    print([p.name, rename(p, "v")])
+    pair = Pair { a: p.name, b: rename(p, "u") }
+    print(pair)
+    print([p.tags, [rename(p, "s")]])
+    print(p.name.contains(rename(p, "r")))
+    list = [p]
+    show(list[0].name, list[0])
+    print(p)
+}
+"#,
+        r#"a1
+nxdoney
+false
+nz donew
+[nw, donev]
+Pair { a: nv, b: doneu }
+[[tu], [dones]]
+false
+nr
+P { name: nx, tags: [tx] }
+"#,
+    );
+}
+
+/// The same inside other calls, conditions and loops.
+#[test]
+fn held_operands_can_be_nested() {
+    assert_every_emitter_agrees(
+        "held_operands_can_be_nested",
+        r#"record P {
+    mut name: String
+    mut tags: List<String>
+}
+
+fn mk(n: Int) -> String {
+    "v${n}"
+}
+
+fn size(xs: List<String>) -> Int {
+    xs.length()
+}
+
+fn show(name: String, p: P) -> String {
+    mut q = p
+    q.name = "new${name}"
+    q.tags = [name]
+    "shown${name}"
+}
+
+fn main() -> Void {
+    keep = mk(0)
+    p = P { name: mk(1), tags: [keep] }
+    show(p.name, p)
+    print(show(p.name, p).length())
+    print(show(p.name, p) + show(p.name, p))
+    print([show(p.name, p)].length())
+    for t in p.tags {
+        print(show(p.name, p) == t)
+    }
+    r = if show(p.name, p).contains("n") { p.name + show(p.name, p) } else { keep }
+    print(r)
+    print(p)
+}
+"#,
+        r#"10
+shownnewnewv1shownnewnewnewv1
+1
+false
+newnewnewnewnewnewnewv1shownnewnewnewnewnewnewnewv1
+P { name: newnewnewnewnewnewnewnewv1, tags: [newnewnewnewnewnewnewv1] }
+"#,
+    );
+}
+
+/// Texts, lists and options made only to be passed or compared.
+#[test]
+fn built_in_methods_release_the_values_made_for_them() {
+    assert_every_emitter_agrees(
+        "built_in_methods_release_the_values_made_for_them",
+        r#"fn mk(n: Int) -> String {
+    "v${n}"
+}
+
+fn ml(n: Int) -> List<String> {
+    ["v${n}", "w${n}"]
+}
+
+fn main() -> Void {
+    s = mk(1)
+    xs = ml(1)
+    print(s.contains(mk(1)))
+    print(mk(1).starts_with(mk(1)))
+    print(s.ends_with(mk(1)))
+    print(s.split(mk(1)))
+    print(s.replace(mk(1), mk(2)))
+    print(xs.join(mk(1)))
+    print(ml(2).join(mk(1)))
+    print(ml(2).join(","))
+    print(ml(1).fold(mk(9), fn(a, b) { a + b }))
+    print(ml(1) == ml(1))
+    print(ml(1) != xs)
+    print(Some(mk(1)) == Some(mk(1)))
+    print([1, 2].map(fn(x) { x + s.length() }))
+}
+"#,
+        r#"true
+true
+true
+[, ]
+v2
+v1v1w1
+v2v1w2
+v2,w2
+v9v1w1
+true
+false
+true
+[3, 4]
+"#,
+    );
+}
+
 /// The last expression of a block can read the block's own values, also when its result is a number or nothing.
 #[test]
 fn a_block_keeps_its_values_until_its_last_expression_ends() {

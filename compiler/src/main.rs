@@ -1,5 +1,6 @@
 mod ast;
 mod ast_scan;
+mod borrowed;
 mod capture_cells;
 mod codegen;
 mod dap;

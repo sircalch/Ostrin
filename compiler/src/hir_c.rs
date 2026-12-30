@@ -1045,7 +1045,7 @@ impl Emitter<'_> {
                     Vec::new()
                 });
                 // Elements that the body adds at the end are not visited.
-                let (length, end) = if effect == crate::order::ListEffect::Append {
+                let (length, end) = if effect != crate::order::ListEffect::None {
                     let length = self.next_temp();
                     (format!("int64_t {length} = {list_temp}->length; "), length)
                 } else {
@@ -2601,7 +2601,6 @@ impl Emitter<'_> {
             return Err(());
         }
         let elem_c = self.c_type(elem)?;
-        let recv_c = self.c_type(&recv.ty)?;
         let name = self.mangle_type(&recv.ty)?;
         if matches!(method, "map" | "filter" | "fold" | "any" | "all" | "find") {
             return self.list_combinator(e, recv, method, args);
@@ -2655,11 +2654,16 @@ impl Emitter<'_> {
                 if args[0].value.ty != Ty::String {
                     return Err(());
                 }
+                // The separator, and a list made for this call, are released after it.
                 let separator = self.expr(&args[0].value)?;
-                let temp = self.next_temp();
-                Ok(format!(
-                    "({{ {recv_c} {temp} = {recv_code}; ostrin_s_join({temp}->items, {temp}->length, {separator}); }})"
-                ))
+                self.with_operands(
+                    (recv, recv_code),
+                    (&args[0].value, separator),
+                    &Ty::String,
+                    |list, separator| {
+                        format!("ostrin_s_join(({list})->items, ({list})->length, {separator})")
+                    },
+                )
             }
             _ => Err(()),
         }
@@ -2743,7 +2747,9 @@ impl Emitter<'_> {
                 let Ty::Fn(params, ret) = &closure.value.ty else {
                     return Err(());
                 };
-                if params.len() != 2 || params[1] != **elem || **ret != e.ty {
+                // The other emitter releases the accumulator that each step replaces.
+                if params.len() != 2 || params[1] != **elem || **ret != e.ty || self.managed(&e.ty)
+                {
                     return Err(());
                 }
                 if !c_compatible(&self.c_type(&initial.value.ty)?, &self.c_type(&e.ty)?) {
