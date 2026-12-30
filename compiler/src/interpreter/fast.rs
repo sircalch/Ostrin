@@ -1,11 +1,18 @@
-//! A register machine for the numeric part of a program.
+//! A register machine for the common part of a program.
 //!
-//! Walking the syntax tree costs far more than the arithmetic it performs. A function, or a loop, that only works with
-//! `Int`, `Float`, `Bool` and lists of them is translated once to compact instructions over numbered registers. Anything
-//! else makes the translation give up, and the tree walker runs that code as always; it still uses this machine for the
-//! numeric functions and loops inside it. Results, evaluation order and error messages are the same in both.
+//! Walking the syntax tree costs far more than the work it performs. A function, or a loop, that only works with `Int`,
+//! `Float`, `Bool`, `String`, records and enums without type parameters, and lists of them, is translated once to compact
+//! instructions over numbered registers. Anything else makes the translation give up, and the tree walker runs that code
+//! as always; it still uses this machine for the functions and loops inside it that qualify. Results, evaluation order
+//! and error messages are the same in both.
+//!
+//! There are two files of registers: numbers and `Bool` are plain 64-bit words, and everything else is a `Value`. The type
+//! of an operand, known when translating, says which file its register is in.
 
-use super::{convert_numeric, detmath, math, regress, Env, NameMap, RuntimeError, Value};
+use super::{
+    convert_numeric, detmath, find_method, math, regress, Env, Fields, Name, NameMap, RuntimeError,
+    RuntimeImpl, TypeArgs, Value,
+};
 use crate::ast::*;
 use crate::ast_scan::{block_any, expr_any};
 use crate::typeck::ExprKey;
@@ -13,13 +20,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-type SharedList = Rc<RefCell<Vec<Value>>>;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Elem {
     Int,
     Float,
     Bool,
+    Str,
+    /// A record or an enum: a position in the table of types.
+    Rec(u16),
+    Enum(u16),
     /// The list was empty when its loop was translated, and nothing has said what it holds yet.
     Unknown,
 }
@@ -29,8 +38,42 @@ enum Ty {
     Int,
     Float,
     Bool,
-    /// The register holds a position in the run's table of lists.
+    Str,
+    Rec(u16),
+    Enum(u16),
     List(Elem),
+}
+
+impl Ty {
+    /// True when the register of such a value is in the file of objects.
+    fn is_object(self) -> bool {
+        !matches!(self, Ty::Int | Ty::Float | Ty::Bool)
+    }
+}
+
+/// A register of each file, while the type of the result that goes to one of them is not known.
+#[derive(Debug, Clone, Copy)]
+struct Dest {
+    number: u16,
+    object: u16,
+}
+
+impl Dest {
+    /// The place of a variable: its type says which of the two registers is the real one.
+    fn at(register: u16) -> Dest {
+        Dest {
+            number: register,
+            object: register,
+        }
+    }
+
+    fn of(self, ty: Ty) -> u16 {
+        if ty.is_object() {
+            self.object
+        } else {
+            self.number
+        }
+    }
 }
 
 /// `K` instructions take a small constant instead of a second register. `N` jumps are taken when the comparison is
@@ -99,9 +142,29 @@ enum Op {
     ListGet(u16, u16, u16, Elem),
     ListSet(u16, u16, u16, Elem),
     ListPush(u16, u16, Elem),
-    /// Calls a function whose arguments, and then its result, are at the given register of the caller.
-    Call(u32, u16),
+    MoveObj(u16, u16),
+    /// Takes a prepared value: a text, or a variant without fields.
+    ConstObj(u16, u32),
+    ListCopy(u16, u16),
+    ListGetObj(u16, u16, u16),
+    ListSetObj(u16, u16, u16),
+    ListPushObj(u16, u16),
+    /// Builds a record, an enum value or a list as its description says.
+    Make(u16, u32),
+    Get(u16, u16, u16, Elem),
+    GetObj(u16, u16, u16),
+    Set(u16, u16, u16, Elem),
+    SetObj(u16, u16, u16),
+    JNotVariant(u16, u16, u32),
+    NoMatch,
+    Concat(u16, u16, u16),
+    EqS(u16, u16, u16),
+    ToText(u16, u16, Elem),
+    ToTextObj(u16, u16),
+    /// Calls a function whose arguments, and then its result, are at the given registers of the caller.
+    Call(u32, u16, u16),
     Return(u16),
+    ReturnObj(u16),
     /// The end of a loop, or of a function without a result.
     End,
 }
@@ -113,6 +176,167 @@ struct Code {
     ops: Vec<Op>,
     consts: Vec<u64>,
     registers: usize,
+    /// How many registers of the file of objects it uses.
+    objects: usize,
+    values: Vec<Value>,
+    makes: Vec<Make>,
+    /// The fields that its instructions read and write: the name, and the position where it should be.
+    fields: Vec<(Name, usize)>,
+    variants: Vec<Name>,
+}
+
+/// A value to build, and the registers that its parts are in.
+struct Make {
+    kind: Made,
+    parts: Vec<(Name, Ty, u16)>,
+}
+
+enum Made {
+    Record(Name),
+    Enum(Name, Name),
+    List,
+}
+
+/// The records and enums that translated code works with.
+#[derive(Default)]
+struct Types {
+    shapes: Vec<Shape>,
+    by_name: HashMap<String, Ty>,
+}
+
+struct Shape {
+    name: Name,
+    decl: ShapeDecl,
+}
+
+#[derive(Clone)]
+enum ShapeDecl {
+    Record(Rc<RecordDecl>),
+    Enum(Rc<EnumDecl>),
+}
+
+impl Types {
+    /// A record or an enum of the program, without type parameters.
+    fn named(&mut self, name: &str, world: &World) -> Option<Ty> {
+        if let Some(ty) = self.by_name.get(name) {
+            return Some(*ty);
+        }
+        let index = u16::try_from(self.shapes.len()).ok()?;
+        let (ty, decl) = if let Some(decl) = world.records.get(name) {
+            if !decl.generics.is_empty() {
+                return None;
+            }
+            (Ty::Rec(index), ShapeDecl::Record(Rc::clone(decl)))
+        } else {
+            let decl = world.enums.get(name)?;
+            // The tree walker knows some methods of these names by heart.
+            if !decl.generics.is_empty() || name == "Option" || name == "Result" {
+                return None;
+            }
+            (Ty::Enum(index), ShapeDecl::Enum(Rc::clone(decl)))
+        };
+        self.shapes.push(Shape {
+            name: Name::of(name),
+            decl,
+        });
+        self.by_name.insert(name.to_string(), ty);
+        Some(ty)
+    }
+
+    /// `owner` is the type that `Self` means.
+    fn of(&mut self, ty: &Type, world: &World, owner: Option<&str>) -> Option<Ty> {
+        let Type::Named(name, args) = ty else {
+            return None;
+        };
+        match (name.as_str(), args.as_slice()) {
+            ("Int", []) => Some(Ty::Int),
+            ("Float", []) => Some(Ty::Float),
+            ("Bool", []) => Some(Ty::Bool),
+            ("String", []) => Some(Ty::Str),
+            ("List", [element]) => type_elem(self.of(element, world, owner)?).map(Ty::List),
+            ("Self", []) => self.named(owner?, world),
+            (name, []) => self.named(name, world),
+            _ => None,
+        }
+    }
+
+    fn signature(&mut self, decl: &Rc<FunctionDecl>, world: &World) -> Option<Signature> {
+        if !decl.generics.is_empty() {
+            return None;
+        }
+        let owner = match world.owners.get(&(Rc::as_ptr(decl) as usize)) {
+            // A method of a generic type: a name in it can be a type parameter.
+            Some(None) => return None,
+            Some(Some(owner)) => Some(owner.as_str()),
+            None => None,
+        };
+        let params = decl
+            .params
+            .iter()
+            .map(|p| self.of(&p.ty, world, owner))
+            .collect::<Option<_>>()?;
+        let result = match &decl.return_type {
+            Type::Named(name, args) if name == "Void" && args.is_empty() => None,
+            other => Some(self.of(other, world, owner)?),
+        };
+        Some(Signature { params, result })
+    }
+
+    fn of_value(&mut self, value: &Value, world: &World) -> Option<Ty> {
+        match value {
+            Value::Int(_) => Some(Ty::Int),
+            Value::Float(_) => Some(Ty::Float),
+            Value::Bool(_) => Some(Ty::Bool),
+            Value::String(_) => Some(Ty::Str),
+            Value::Record(name, _) => self
+                .named(name.as_str(), world)
+                .filter(|ty| matches!(ty, Ty::Rec(_))),
+            Value::EnumInstance(name, ..) => self
+                .named(name.as_str(), world)
+                .filter(|ty| matches!(ty, Ty::Enum(_))),
+            Value::List(items) => match items.borrow().first() {
+                None => Some(Ty::List(Elem::Unknown)),
+                Some(first) => type_elem(self.of_value(first, world)?).map(Ty::List),
+            },
+            _ => None,
+        }
+    }
+
+    /// True when a value can go where the translation expected this type.
+    fn fits(&self, ty: Ty, value: &Value) -> bool {
+        match (ty, value) {
+            (Ty::Int, Value::Int(_))
+            | (Ty::Float, Value::Float(_))
+            | (Ty::Bool, Value::Bool(_))
+            | (Ty::Str, Value::String(_)) => true,
+            (Ty::Rec(index), Value::Record(name, _))
+            | (Ty::Enum(index), Value::EnumInstance(name, ..)) => {
+                self.shapes[index as usize].name == *name
+            }
+            (Ty::List(elem), Value::List(items)) => {
+                let items = items.borrow();
+                match elem {
+                    Elem::Unknown => items.is_empty(),
+                    _ => items
+                        .first()
+                        .is_none_or(|item| elem_type(elem).is_some_and(|ty| self.fits(ty, item))),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The same for a variable whose declared type is not known: the values of a `List<dyn Trait>` can be of several
+    /// types.
+    fn fits_entirely(&self, ty: Ty, value: &Value) -> bool {
+        match (ty, value) {
+            (Ty::List(elem @ (Elem::Rec(_) | Elem::Enum(_))), Value::List(items)) => items
+                .borrow()
+                .iter()
+                .all(|item| elem_type(elem).is_some_and(|ty| self.fits(ty, item))),
+            _ => self.fits(ty, value),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -155,6 +379,11 @@ pub struct World<'a> {
     pub functions: &'a NameMap<String, Rc<FunctionDecl>>,
     pub variant_to_enum: &'a NameMap<String, String>,
     pub literal_kinds: &'a HashMap<ExprKey, LitKind>,
+    pub records: &'a NameMap<String, Rc<RecordDecl>>,
+    pub enums: &'a NameMap<String, Rc<EnumDecl>>,
+    pub impls: &'a NameMap<String, Vec<RuntimeImpl>>,
+    pub owners: &'a HashMap<usize, Option<String>, PointerHash>,
+    pub default_methods: &'a HashMap<String, Vec<Rc<FunctionDecl>>>,
 }
 
 #[derive(Default)]
@@ -167,8 +396,18 @@ pub struct Engine {
     /// being used again for another loop.
     regions: HashMap<usize, (RegionState, Rc<FunctionDecl>), PointerHash>,
     registers: Vec<u64>,
-    frames: Vec<(u32, u32, usize)>,
-    lists: Vec<SharedList>,
+    objects: Vec<Value>,
+    frames: Vec<Frame>,
+    types: RefCell<Types>,
+}
+
+/// Where a call goes back to: the code, the position in it, and its first register of each file.
+#[derive(Clone, Copy)]
+struct Frame {
+    code: u32,
+    pc: u32,
+    base: usize,
+    object_base: usize,
 }
 
 pub type PointerHash = std::hash::BuildHasherDefault<PointerHasher>;
@@ -196,6 +435,7 @@ const CAPTURE_REGISTERS: u16 = 32;
 const MAX_REGISTERS: u16 = 4000;
 const MAX_DEPTH: usize = 10_000_000;
 const MAX_STACK: usize = 16 * 1024 * 1024;
+const MAX_OBJECTS: usize = 4 * 1024 * 1024;
 const UNDECIDED_ATTEMPTS: u8 = 8;
 
 /// Built-in functions that win over a declared function of the same name.
@@ -226,75 +466,14 @@ const RESERVED: &[&str] = &[
     "assert_eq",
 ];
 
-fn type_of(ty: &Type) -> Option<Ty> {
-    let Type::Named(name, args) = ty else {
-        return None;
-    };
-    match (name.as_str(), args.as_slice()) {
-        ("Int", []) => Some(Ty::Int),
-        ("Float", []) => Some(Ty::Float),
-        ("Bool", []) => Some(Ty::Bool),
-        ("List", [element]) => match type_of(element)? {
-            Ty::Int => Some(Ty::List(Elem::Int)),
-            Ty::Float => Some(Ty::List(Elem::Float)),
-            Ty::Bool => Some(Ty::List(Elem::Bool)),
-            Ty::List(_) => None,
-        },
-        _ => None,
-    }
-}
-
-fn result_of(ty: &Type) -> Option<Option<Ty>> {
-    match ty {
-        Type::Named(name, args) if name == "Void" && args.is_empty() => Some(None),
-        other => type_of(other).map(Some),
-    }
-}
-
-fn signature(decl: &FunctionDecl) -> Option<Signature> {
-    if !decl.generics.is_empty() {
-        return None;
-    }
-    Some(Signature {
-        params: decl
-            .params
-            .iter()
-            .map(|p| type_of(&p.ty))
-            .collect::<Option<_>>()?,
-        result: result_of(&decl.return_type)?,
-    })
-}
-
-fn type_of_value(value: &Value) -> Option<Ty> {
-    match value {
-        Value::Int(_) => Some(Ty::Int),
-        Value::Float(_) => Some(Ty::Float),
-        Value::Bool(_) => Some(Ty::Bool),
-        Value::List(items) => match items.borrow().first() {
-            None => Some(Ty::List(Elem::Unknown)),
-            Some(Value::Int(_)) => Some(Ty::List(Elem::Int)),
-            Some(Value::Float(_)) => Some(Ty::List(Elem::Float)),
-            Some(Value::Bool(_)) => Some(Ty::List(Elem::Bool)),
-            Some(_) => None,
-        },
-        _ => None,
-    }
-}
-
-/// True when a value of type `given` can go where the translation expected `expected`.
-fn accepts(expected: Ty, given: Ty) -> bool {
-    expected == given
-        || matches!(
-            (expected, given),
-            (Ty::List(_), Ty::List(Elem::Unknown)) | (Ty::List(Elem::Unknown), Ty::List(_))
-        )
-}
-
 fn elem_type(elem: Elem) -> Option<Ty> {
     match elem {
         Elem::Int => Some(Ty::Int),
         Elem::Float => Some(Ty::Float),
         Elem::Bool => Some(Ty::Bool),
+        Elem::Str => Some(Ty::Str),
+        Elem::Rec(index) => Some(Ty::Rec(index)),
+        Elem::Enum(index) => Some(Ty::Enum(index)),
         Elem::Unknown => None,
     }
 }
@@ -304,6 +483,9 @@ fn type_elem(ty: Ty) -> Option<Elem> {
         Ty::Int => Some(Elem::Int),
         Ty::Float => Some(Elem::Float),
         Ty::Bool => Some(Elem::Bool),
+        Ty::Str => Some(Elem::Str),
+        Ty::Rec(index) => Some(Elem::Rec(index)),
+        Ty::Enum(index) => Some(Elem::Enum(index)),
         Ty::List(_) => None,
     }
 }
@@ -334,6 +516,7 @@ fn expr_diverges(expr: &Expr) -> bool {
     match expr.unlocated() {
         Expr::If(_, yes, Some(no)) => diverges(yes) && diverges(no),
         Expr::Block(block) => diverges(block),
+        Expr::Match(_, arms) => arms.iter().all(|arm| diverges(&arm.body)),
         _ => false,
     }
 }
@@ -352,12 +535,14 @@ struct Pending {
 
 struct Translator<'a> {
     world: &'a World<'a>,
+    types: &'a RefCell<Types>,
     done: &'a HashMap<usize, Option<Function>, PointerHash>,
     pending: &'a mut Pending,
     file: Option<String>,
     code: Code,
     scopes: Vec<Vec<(String, Ty, u16)>>,
-    next: u16,
+    /// The first free register of each file.
+    next: Dest,
     loops: Vec<Loop>,
     result: Option<Ty>,
     /// Loop counters and sources, which the body must not assign.
@@ -370,6 +555,7 @@ struct Translator<'a> {
 impl<'a> Translator<'a> {
     fn new(
         world: &'a World<'a>,
+        types: &'a RefCell<Types>,
         done: &'a HashMap<usize, Option<Function>, PointerHash>,
         pending: &'a mut Pending,
         file: Option<String>,
@@ -377,12 +563,13 @@ impl<'a> Translator<'a> {
     ) -> Self {
         Translator {
             world,
+            types,
             done,
             pending,
             file,
             code: Code::default(),
             scopes: vec![Vec::new()],
-            next: 0,
+            next: Dest::at(0),
             loops: Vec::new(),
             result,
             fixed: Vec::new(),
@@ -401,22 +588,106 @@ impl<'a> Translator<'a> {
     }
 
     fn alloc(&mut self) -> Option<u16> {
-        let register = self.next;
+        let register = self.next.number;
         if register >= MAX_REGISTERS {
             return None;
         }
-        self.next += 1;
-        self.code.registers = self.code.registers.max(self.next as usize);
+        self.next.number += 1;
+        self.code.registers = self.code.registers.max(self.next.number as usize);
         Some(register)
     }
 
+    /// Sets a register of the file of objects aside. It counts for the code only once something is written to it, so that
+    /// numeric code uses none.
+    fn alloc_object(&mut self) -> Option<u16> {
+        let register = self.next.object;
+        if register >= MAX_REGISTERS {
+            return None;
+        }
+        self.next.object += 1;
+        Some(register)
+    }
+
+    fn writes_object(&mut self, register: u16) {
+        self.code.objects = self.code.objects.max(register as usize + 1);
+    }
+
+    fn alloc_for(&mut self, ty: Ty) -> Option<u16> {
+        if ty.is_object() {
+            let register = self.alloc_object()?;
+            self.writes_object(register);
+            Some(register)
+        } else {
+            self.alloc()
+        }
+    }
+
+    /// A place for a result whose type is not known yet; `keep` then frees the register that it does not need.
+    fn alloc_any(&mut self) -> Option<Dest> {
+        Some(Dest {
+            number: self.alloc()?,
+            object: self.alloc_object()?,
+        })
+    }
+
+    /// Frees all that was set aside since `mark`, except the register of `dest` for a result of this type.
+    fn keep(&mut self, mark: Dest, dest: Dest, ty: Ty) -> u16 {
+        self.next = mark;
+        let register = dest.of(ty);
+        if ty.is_object() {
+            self.next.object = register + 1;
+        } else {
+            self.next.number = register + 1;
+        }
+        register
+    }
+
     /// Frees the temporaries above `mark` and gives the register for the result: the one asked for, or a new one.
-    fn target(&mut self, want: Option<u16>, mark: u16) -> Option<u16> {
+    fn target(&mut self, want: Option<Dest>, mark: Dest) -> Option<u16> {
         self.next = mark;
         match want {
-            Some(register) => Some(register),
+            Some(dest) => Some(dest.number),
             None => self.alloc(),
         }
+    }
+
+    /// The same for a result of the file of objects.
+    fn target_object(&mut self, want: Option<Dest>, mark: Dest) -> Option<u16> {
+        self.next = mark;
+        let register = match want {
+            Some(dest) => dest.object,
+            None => self.alloc_object()?,
+        };
+        self.writes_object(register);
+        Some(register)
+    }
+
+    fn target_for(&mut self, ty: Ty, want: Option<Dest>, mark: Dest) -> Option<u16> {
+        if ty.is_object() {
+            self.target_object(want, mark)
+        } else {
+            self.target(want, mark)
+        }
+    }
+
+    fn move_to(&mut self, ty: Ty, to: u16, from: u16) {
+        if ty.is_object() {
+            self.writes_object(to);
+            self.emit(Op::MoveObj(to, from));
+        } else {
+            self.emit(Op::Move(to, from));
+        }
+    }
+
+    fn type_of(&self, ty: &Type) -> Option<Ty> {
+        // `Self` cannot appear here: the parser accepts it only in signatures.
+        self.types.borrow_mut().of(ty, self.world, None)
+    }
+
+    fn shape(&self, index: u16) -> (Name, ShapeDecl) {
+        let types = self.types.borrow();
+        let shape = &types.shapes[index as usize];
+        (shape.name.clone(), shape.decl.clone())
     }
 
     fn constant(&mut self, register: u16, bits: u64) {
@@ -452,6 +723,7 @@ impl<'a> Translator<'a> {
                 | Op::JNeF(_, _, to)
                 | Op::JNLtF(_, _, to)
                 | Op::JNLeF(_, _, to)
+                | Op::JNotVariant(_, _, to)
                 | Op::Step(_, _, to) => *to = target,
                 other => unreachable!("{other:?} is not a jump"),
             }
@@ -473,10 +745,13 @@ impl<'a> Translator<'a> {
         }
         // A variable of the code around the loop.
         let value = self.env?.get(name)?;
-        let ty = type_of_value(&value)?;
+        let ty = self.types.borrow_mut().of_value(&value, self.world)?;
         let register = self.captures.len() as u16;
         if register >= CAPTURE_REGISTERS {
             return None;
+        }
+        if ty.is_object() {
+            self.writes_object(register);
         }
         self.captures.push(Capture {
             name: name.to_string(),
@@ -508,14 +783,14 @@ impl<'a> Translator<'a> {
     }
 
     fn assign(&mut self, ty: Ty, register: u16, value: &Expr) -> Option<()> {
-        if self.fixed.contains(&register) {
+        if !ty.is_object() && self.fixed.contains(&register) {
             return None;
         }
-        if self.into(value, register)? != ty || ty == Ty::List(Elem::Unknown) {
+        if self.into(value, Dest::at(register))? != ty || ty == Ty::List(Elem::Unknown) {
             return None;
         }
         for capture in &mut self.captures {
-            if capture.register == register {
+            if capture.register == register && capture.ty.is_object() == ty.is_object() {
                 capture.written = true;
             }
         }
@@ -530,17 +805,19 @@ impl<'a> Translator<'a> {
             .find(|(n, _, _)| n == name)
             .map(|(_, ty, r)| (*ty, *r));
         if let Some((ty, register)) = existing {
-            if annotation.is_some_and(|a| type_of(a) != Some(ty)) {
+            if annotation.is_some_and(|a| self.type_of(a) != Some(ty)) {
                 return None;
             }
             return self.assign(ty, register, value);
         }
-        let register = self.alloc()?;
-        let ty = self.into(value, register)?;
-        if ty == Ty::List(Elem::Unknown) || annotation.is_some_and(|a| type_of(a) != Some(ty)) {
+        let mark = self.next;
+        let dest = self.alloc_any()?;
+        let ty = self.into(value, dest)?;
+        if ty == Ty::List(Elem::Unknown) || annotation.is_some_and(|a| self.type_of(a) != Some(ty))
+        {
             return None;
         }
-        self.next = register + 1;
+        let register = self.keep(mark, dest, ty);
         self.scopes[scope].push((name.to_string(), ty, register));
         Some(())
     }
@@ -591,7 +868,7 @@ impl<'a> Translator<'a> {
                             return None;
                         }
                         self.next = mark;
-                        self.emit(Op::Return(register));
+                        self.emit_return(ty, register);
                     }
                     // Inside a loop, `End` would only leave the loop.
                     (None, None) if self.env.is_none() => self.emit(Op::End),
@@ -623,9 +900,42 @@ impl<'a> Translator<'a> {
                 }
                 _ => self.list_loop(pattern, iter, body),
             },
-            Stmt::FieldAssign { .. } => None,
+            Stmt::FieldAssign { target, value } => self.field_assign(target, value),
             Stmt::Expr(e) => self.discard(e),
         }
+    }
+
+    fn emit_return(&mut self, ty: Ty, register: u16) {
+        self.emit(if ty.is_object() {
+            Op::ReturnObj(register)
+        } else {
+            Op::Return(register)
+        });
+    }
+
+    /// `object.field = value`: the value is evaluated first.
+    fn field_assign(&mut self, target: &Expr, value: &Expr) -> Option<()> {
+        let Expr::FieldAccess(object, field) = target.unlocated() else {
+            return None;
+        };
+        let mark = self.next;
+        let (ty, mut from) = self.expr(value, None)?;
+        if may_assign(object) {
+            from = self.copy(ty, from)?;
+        }
+        let (Ty::Rec(index), record) = self.expr(object, None)? else {
+            return None;
+        };
+        let (at, field_type) = self.record_field(index, field)?;
+        if field_type != ty {
+            return None;
+        }
+        self.emit(match type_elem(ty).filter(|_| !ty.is_object()) {
+            Some(elem) => Op::Set(record, at, from, elem),
+            None => Op::SetObj(record, at, from),
+        });
+        self.next = mark;
+        Some(())
     }
 
     fn enter_loop(&mut self) {
@@ -672,7 +982,9 @@ impl<'a> Translator<'a> {
         self.scoped(|t| {
             let counter = t.alloc()?;
             let limit = t.alloc()?;
-            if t.into(start, counter)? != Ty::Int || t.into(end, limit)? != Ty::Int {
+            if t.into(start, Dest::at(counter))? != Ty::Int
+                || t.into(end, Dest::at(limit))? != Ty::Int
+            {
                 return None;
             }
             t.scopes
@@ -707,21 +1019,22 @@ impl<'a> Translator<'a> {
     /// `for x in xs`. The tree walker iterates a copy of the list; without a call or a change to a list in the body, the
     /// list itself gives the same elements.
     fn list_loop(&mut self, pattern: &str, iter: &Expr, body: &Block) -> Option<()> {
-        if block_any(body, &|e| matches!(e, Expr::Call(..))) {
-            return None;
-        }
+        let may_change = block_any(body, &|e| matches!(e, Expr::Call(..)));
         self.scoped(|t| {
-            let list = t.alloc()?;
-            let Ty::List(elem) = t.into(iter, list)? else {
+            let list = t.alloc_object()?;
+            let Ty::List(elem) = t.into(iter, Dest::at(list))? else {
                 return None;
             };
             let Some(item_type) = elem_type(elem) else {
                 t.undecided = true;
                 return None;
             };
+            if may_change {
+                t.emit(Op::ListCopy(list, list));
+            }
             let counter = t.alloc()?;
             let limit = t.alloc()?;
-            let item = t.alloc()?;
+            let item = t.alloc_for(item_type)?;
             t.constant(counter, 0);
             t.emit(Op::ListLen(limit, list));
             t.scopes
@@ -730,7 +1043,11 @@ impl<'a> Translator<'a> {
             let mut to_test = Vec::new();
             t.jump(Op::Jump(0), &mut to_test);
             let top = t.here();
-            t.emit(Op::ListGet(item, list, counter, elem));
+            t.emit(if item_type.is_object() {
+                Op::ListGetObj(item, list, counter)
+            } else {
+                Op::ListGet(item, list, counter, elem)
+            });
             t.enter_loop();
             t.block(body)?;
             let mut exits = t.loops.pop()?;
@@ -767,6 +1084,9 @@ impl<'a> Translator<'a> {
                 }
             }
             Expr::Block(block) => self.block(block)?,
+            Expr::Match(scrutinee, arms) => {
+                self.match_arms(scrutinee, arms, &mut |t, body| t.block(body))?;
+            }
             Expr::Loop(body) => {
                 let top = self.here();
                 self.enter_loop();
@@ -799,20 +1119,28 @@ impl<'a> Translator<'a> {
             ("push", [Arg::Positional(item)]) => {
                 let (list_type, list, item_type, item) = self.pair(object, item)?;
                 let elem = self.stored(list_type, list, item_type)?;
-                self.emit(Op::ListPush(list, item, elem));
+                self.emit(if item_type.is_object() {
+                    Op::ListPushObj(list, item)
+                } else {
+                    Op::ListPush(list, item, elem)
+                });
                 Some(true)
             }
             ("set", [Arg::Positional(index), Arg::Positional(item)]) => {
                 let (list_type, mut list) = self.expr(object, None)?;
                 if may_assign(index) || may_assign(item) {
-                    list = self.copy(list)?;
+                    list = self.copy(list_type, list)?;
                 }
                 let (index_type, index, item_type, item) = self.pair(index, item)?;
                 if index_type != Ty::Int {
                     return None;
                 }
                 let elem = self.stored(list_type, list, item_type)?;
-                self.emit(Op::ListSet(list, index, item, elem));
+                self.emit(if item_type.is_object() {
+                    Op::ListSetObj(list, index, item)
+                } else {
+                    Op::ListSet(list, index, item, elem)
+                });
                 Some(true)
             }
             _ => Some(false),
@@ -858,6 +1186,9 @@ impl<'a> Translator<'a> {
                 self.returning(no)
             }
             Expr::Block(block) => self.returning(block),
+            Expr::Match(scrutinee, arms) => {
+                self.match_arms(scrutinee, arms, &mut |t, body| t.returning(body))
+            }
             _ => {
                 let mark = self.next;
                 let (ty, register) = self.expr(expr, None)?;
@@ -865,7 +1196,7 @@ impl<'a> Translator<'a> {
                     return None;
                 }
                 self.next = mark;
-                self.emit(Op::Return(register));
+                self.emit_return(ty, register);
                 Some(())
             }
         }
@@ -873,18 +1204,18 @@ impl<'a> Translator<'a> {
 
     // ---- expressions ----
 
-    fn copy(&mut self, register: u16) -> Option<u16> {
-        let to = self.alloc()?;
-        self.emit(Op::Move(to, register));
+    fn copy(&mut self, ty: Ty, register: u16) -> Option<u16> {
+        let to = self.alloc_for(ty)?;
+        self.move_to(ty, to, register);
         Some(to)
     }
 
-    /// Evaluates into a given register. The register is written last, so the expression can read its old value.
-    fn into(&mut self, expr: &Expr, register: u16) -> Option<Ty> {
+    /// Evaluates into a given place. Its register is written last, so the expression can read its old value.
+    fn into(&mut self, expr: &Expr, dest: Dest) -> Option<Ty> {
         let mark = self.next;
-        let (ty, at) = self.expr(expr, Some(register))?;
-        if at != register {
-            self.emit(Op::Move(register, at));
+        let (ty, at) = self.expr(expr, Some(dest))?;
+        if at != dest.of(ty) {
+            self.move_to(ty, dest.of(ty), at);
         }
         self.next = mark;
         Some(ty)
@@ -894,7 +1225,7 @@ impl<'a> Translator<'a> {
     fn pair(&mut self, left: &Expr, right: &Expr) -> Option<(Ty, u16, Ty, u16)> {
         let (left_type, mut a) = self.expr(left, None)?;
         if may_assign(right) {
-            a = self.copy(a)?;
+            a = self.copy(left_type, a)?;
         }
         let (right_type, b) = self.expr(right, None)?;
         Some((left_type, a, right_type, b))
@@ -928,7 +1259,7 @@ impl<'a> Translator<'a> {
         self.int_literal(expr).and_then(|n| i32::try_from(n).ok())
     }
 
-    fn expr(&mut self, expr: &Expr, want: Option<u16>) -> Option<(Ty, u16)> {
+    fn expr(&mut self, expr: &Expr, want: Option<Dest>) -> Option<(Ty, u16)> {
         let mark = self.next;
         if let Some(n) = self.int_literal(expr) {
             let to = self.target(want, mark)?;
@@ -954,7 +1285,42 @@ impl<'a> Translator<'a> {
                 self.constant(to, *b as u64);
                 Some((Ty::Bool, to))
             }
-            Expr::Ident(name) => self.lookup(name),
+            Expr::StringLiteral(text) => {
+                let to = self.target_object(want, mark)?;
+                self.value(to, Value::String(text.clone()));
+                Some((Ty::Str, to))
+            }
+            Expr::Ident(name) => {
+                if self.is_variable(name) {
+                    return self.lookup(name);
+                }
+                self.construct(name, &[], want)
+            }
+            Expr::RecordLiteral(name, fields) => self.record_literal(name, fields, want),
+            Expr::ListLiteral(items) if !items.is_empty() => {
+                let mut parts = Vec::with_capacity(items.len());
+                for (at, item) in items.iter().enumerate() {
+                    let (ty, from) = self.part(item, &items[at + 1..])?;
+                    parts.push((Name::of(""), ty, from));
+                }
+                let first = parts[0].1;
+                let elem = type_elem(first)?;
+                if parts.iter().any(|(_, ty, _)| *ty != first) {
+                    return None;
+                }
+                let to = self.target_object(want, mark)?;
+                self.make(to, Made::List, parts);
+                Some((Ty::List(elem), to))
+            }
+            Expr::Match(scrutinee, arms) => {
+                let dest = self.alloc_any()?;
+                let mut ty = None;
+                self.match_arms(scrutinee, arms, &mut |t, body| {
+                    t.branch(body, dest, &mut ty)
+                })?;
+                let ty = ty?;
+                Some((ty, self.keep(mark, dest, ty)))
+            }
             Expr::Unary(op, inner) => {
                 let (ty, a) = self.expr(inner, None)?;
                 let to = self.target(want, mark)?;
@@ -975,30 +1341,33 @@ impl<'a> Translator<'a> {
                 self.constant(to, 1);
                 let end = self.here();
                 self.patch(to_end, end);
-                self.next = to + 1;
+                self.next = mark;
+                self.next.number = to + 1;
                 Some((Ty::Bool, to))
             }
             Expr::Binary(op, left, right) => self.binary(*op, left, right, want),
             Expr::If(cond, yes, Some(no)) => {
-                let to = self.alloc()?;
+                let dest = self.alloc_any()?;
+                let mut ty = None;
                 let mut to_else = Vec::new();
                 self.cond(cond, false, &mut to_else)?;
-                let yes_type = self.block_value(yes, to)?;
+                self.branch(yes, dest, &mut ty)?;
                 let mut to_end = Vec::new();
                 self.jump(Op::Jump(0), &mut to_end);
                 let at = self.here();
                 self.patch(to_else, at);
-                let no_type = self.block_value(no, to)?;
+                self.branch(no, dest, &mut ty)?;
                 let end = self.here();
                 self.patch(to_end, end);
-                self.next = to + 1;
-                (yes_type == no_type).then_some((yes_type, to))
+                let ty = ty?;
+                Some((ty, self.keep(mark, dest, ty)))
             }
             Expr::Block(block) => {
-                let to = self.alloc()?;
-                let ty = self.block_value(block, to)?;
-                self.next = to + 1;
-                Some((ty, to))
+                let dest = self.alloc_any()?;
+                let mut ty = None;
+                self.branch(block, dest, &mut ty)?;
+                let ty = ty?;
+                Some((ty, self.keep(mark, dest, ty)))
             }
             Expr::As(value, target) => {
                 let Expr::Ident(target) = target.unlocated() else {
@@ -1032,11 +1401,31 @@ impl<'a> Translator<'a> {
                 if index_type != Ty::Int {
                     return None;
                 }
-                let to = self.target(want, mark)?;
-                self.emit(Op::ListGet(to, a, b, elem));
+                let to = self.target_for(ty, want, mark)?;
+                self.emit(if ty.is_object() {
+                    Op::ListGetObj(to, a, b)
+                } else {
+                    Op::ListGet(to, a, b, elem)
+                });
                 Some((ty, to))
             }
-            Expr::FieldAccess(list, field) if field == "length" => self.length(list, want),
+            Expr::FieldAccess(object, field) => {
+                let (ty, a) = self.expr(object, None)?;
+                match ty {
+                    Ty::List(_) if field == "length" => {
+                        let to = self.target(want, mark)?;
+                        self.emit(Op::ListLen(to, a));
+                        Some((Ty::Int, to))
+                    }
+                    Ty::Rec(index) => {
+                        let (at, ty) = self.record_field(index, field)?;
+                        let to = self.target_for(ty, want, mark)?;
+                        self.get(ty, to, a, at);
+                        Some((ty, to))
+                    }
+                    _ => None,
+                }
+            }
             Expr::Call(callee, args) => {
                 let (ty, at) = self.call(callee, args, want)?;
                 Some((ty?, at))
@@ -1045,27 +1434,366 @@ impl<'a> Translator<'a> {
         }
     }
 
-    fn length(&mut self, list: &Expr, want: Option<u16>) -> Option<(Ty, u16)> {
-        let mark = self.next;
-        let (Ty::List(_), a) = self.expr(list, None)? else {
-            return None;
-        };
-        let to = self.target(want, mark)?;
-        self.emit(Op::ListLen(to, a));
-        Some((Ty::Int, to))
-    }
-
-    fn block_value(&mut self, block: &Block, to: u16) -> Option<Ty> {
-        let tail = block.tail.as_ref()?;
-        let mut ty = None;
+    /// The value of a block goes to `dest`. A block that never ends normally has none; the others must agree on the type.
+    fn branch(&mut self, block: &Block, dest: Dest, ty: &mut Option<Ty>) -> Option<()> {
         self.scoped(|t| {
             for stmt in &block.stmts {
                 t.statement(&stmt.stmt)?;
             }
-            ty = Some(t.into(tail, to)?);
+            match &block.tail {
+                Some(tail) if expr_diverges(tail) => t.discard(tail),
+                Some(tail) => {
+                    let made = t.into(tail, dest)?;
+                    (made != Ty::List(Elem::Unknown) && *ty.get_or_insert(made) == made)
+                        .then_some(())
+                }
+                None => diverges(block).then_some(()),
+            }
+        })
+    }
+
+    // ---- objects ----
+
+    fn value(&mut self, to: u16, value: Value) {
+        self.code.values.push(value);
+        self.emit(Op::ConstObj(to, self.code.values.len() as u32 - 1));
+    }
+
+    fn make(&mut self, to: u16, kind: Made, parts: Vec<(Name, Ty, u16)>) {
+        self.code.makes.push(Make { kind, parts });
+        self.emit(Op::Make(to, self.code.makes.len() as u32 - 1));
+    }
+
+    /// A part of a value, evaluated before the ones in `rest`.
+    fn part(&mut self, expr: &Expr, rest: &[Expr]) -> Option<(Ty, u16)> {
+        let (ty, from) = self.expr(expr, None)?;
+        if ty == Ty::List(Elem::Unknown) {
+            return None;
+        }
+        if rest.iter().any(may_assign) {
+            return Some((ty, self.copy(ty, from)?));
+        }
+        Some((ty, from))
+    }
+
+    fn field_index(&mut self, name: Name, position: usize) -> Option<u16> {
+        let field = (name, position);
+        let index = match self.code.fields.iter().position(|f| *f == field) {
+            Some(index) => index,
+            None => {
+                self.code.fields.push(field);
+                self.code.fields.len() - 1
+            }
+        };
+        u16::try_from(index).ok()
+    }
+
+    /// The field of a record: how the instructions name it, and its type.
+    fn record_field(&mut self, record: u16, field: &str) -> Option<(u16, Ty)> {
+        let (_, ShapeDecl::Record(decl)) = self.shape(record) else {
+            return None;
+        };
+        let position = decl.fields.iter().position(|f| f.name == field)?;
+        let ty = self.type_of(&decl.fields[position].ty)?;
+        Some((self.field_index(Name::of(field), position)?, ty))
+    }
+
+    fn get(&mut self, ty: Ty, to: u16, object: u16, field: u16) {
+        self.emit(match type_elem(ty).filter(|_| !ty.is_object()) {
+            Some(elem) => Op::Get(to, object, field, elem),
+            None => Op::GetObj(to, object, field),
+        });
+    }
+
+    fn record_literal(
+        &mut self,
+        name: &str,
+        fields: &[(String, Expr)],
+        want: Option<Dest>,
+    ) -> Option<(Ty, u16)> {
+        let mark = self.next;
+        let ty = self.types.borrow_mut().named(name, self.world)?;
+        let Ty::Rec(index) = ty else {
+            return None;
+        };
+        let (name, ShapeDecl::Record(decl)) = self.shape(index) else {
+            return None;
+        };
+        // The loader has written the omitted defaults into the literal.
+        if fields.len() != decl.fields.len() {
+            return None;
+        }
+        let mut parts: Vec<Option<(Name, Ty, u16)>> = decl.fields.iter().map(|_| None).collect();
+        for (at, (field, value)) in fields.iter().enumerate() {
+            let position = decl.fields.iter().position(|f| f.name == *field)?;
+            let (ty, mut from) = self.expr(value, None)?;
+            if ty == Ty::List(Elem::Unknown) {
+                return None;
+            }
+            if fields[at + 1..].iter().any(|(_, later)| may_assign(later)) {
+                from = self.copy(ty, from)?;
+            }
+            if self
+                .type_of(&decl.fields[position].ty)
+                .is_some_and(|expected| expected != ty)
+            {
+                return None;
+            }
+            parts[position] = Some((Name::of(field), ty, from));
+        }
+        let parts = parts.into_iter().collect::<Option<Vec<_>>>()?;
+        let to = self.target_object(want, mark)?;
+        self.make(to, Made::Record(name), parts);
+        Some((ty, to))
+    }
+
+    /// A value of an enum: `Variant` or `Variant(…)`.
+    fn construct(&mut self, variant: &str, args: &[Arg], want: Option<Dest>) -> Option<(Ty, u16)> {
+        let mark = self.next;
+        let owner = self.world.variant_to_enum.get(variant)?;
+        let ty = self.types.borrow_mut().named(owner, self.world)?;
+        let Ty::Enum(index) = ty else {
+            return None;
+        };
+        let (name, ShapeDecl::Enum(decl)) = self.shape(index) else {
+            return None;
+        };
+        let declared = decl.variants.iter().find(|v| v.name == variant)?;
+        if args.len() != declared.fields.len() {
+            return None;
+        }
+        let variant = Name::of(variant);
+        if args.is_empty() {
+            let to = self.target_object(want, mark)?;
+            self.value(
+                to,
+                Value::EnumInstance(name, variant, Fields::default(), TypeArgs::default()),
+            );
+            return Some((ty, to));
+        }
+        let mut parts: Vec<Option<(Name, Ty, u16)>> = args.iter().map(|_| None).collect();
+        for (at, arg) in args.iter().enumerate() {
+            let (position, value) = match arg {
+                Arg::Positional(value) => (at, value),
+                Arg::Named(field, value) => (
+                    declared
+                        .fields
+                        .iter()
+                        .position(|f| f.name.as_ref() == Some(field))?,
+                    value,
+                ),
+            };
+            let (ty, mut from) = self.expr(value, None)?;
+            if ty == Ty::List(Elem::Unknown) {
+                return None;
+            }
+            let later = args[at + 1..].iter().any(|arg| match arg {
+                Arg::Positional(e) | Arg::Named(_, e) => may_assign(e),
+            });
+            if later {
+                from = self.copy(ty, from)?;
+            }
+            let field = &declared.fields[position];
+            if self
+                .type_of(&field.ty)
+                .is_some_and(|expected| expected != ty)
+            {
+                return None;
+            }
+            parts[position] = Some((part_name(field, position), ty, from));
+        }
+        let parts = parts.into_iter().collect::<Option<Vec<_>>>()?;
+        let to = self.target_object(want, mark)?;
+        self.make(to, Made::Enum(name, variant), parts);
+        Some((ty, to))
+    }
+
+    // ---- match ----
+
+    /// Tries the arms in order, and translates the body of each one with `body`.
+    fn match_arms(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        body: &mut dyn FnMut(&mut Self, &Block) -> Option<()>,
+    ) -> Option<()> {
+        // A guard that assigns the variable being matched would change what the next arms see.
+        if arms
+            .iter()
+            .any(|arm| arm.guard.as_ref().is_some_and(may_assign))
+        {
+            return None;
+        }
+        self.scoped(|t| {
+            let (ty, value) = t.expr(scrutinee, None)?;
+            let mut done = Vec::new();
+            for arm in arms {
+                let mut fails = Vec::new();
+                t.scoped(|t| {
+                    t.pattern(&arm.pattern, ty, value, &mut fails)?;
+                    if let Some(guard) = &arm.guard {
+                        t.cond(guard, false, &mut fails)?;
+                    }
+                    body(t, &arm.body)
+                })?;
+                t.jump(Op::Jump(0), &mut done);
+                let next = t.here();
+                t.patch(fails, next);
+            }
+            t.emit(Op::NoMatch);
+            let end = t.here();
+            t.patch(done, end);
             Some(())
-        })?;
-        ty
+        })
+    }
+
+    /// Jumps to `fails` when the value does not match; otherwise defines the names of the pattern.
+    fn pattern(
+        &mut self,
+        pattern: &Pattern,
+        ty: Ty,
+        value: u16,
+        fails: &mut Vec<usize>,
+    ) -> Option<()> {
+        match pattern {
+            Pattern::Wildcard => Some(()),
+            Pattern::Ident(name) if self.world.variant_to_enum.contains_key(name) => {
+                self.variant_test(name, ty, value, fails).map(|_| ())
+            }
+            Pattern::Ident(name) => {
+                if ty == Ty::List(Elem::Unknown) {
+                    return None;
+                }
+                let register = self.copy(ty, value)?;
+                self.scopes.last_mut()?.push((name.clone(), ty, register));
+                Some(())
+            }
+            Pattern::Literal(literal) => {
+                if let Some(n) = self.small_literal(literal) {
+                    if ty != Ty::Int {
+                        return None;
+                    }
+                    self.jump(Op::JNeK(value, n, 0), fails);
+                    return Some(());
+                }
+                match (literal.unlocated(), ty) {
+                    (Expr::BoolLiteral(true), Ty::Bool) => {
+                        self.jump(Op::JumpFalse(value, 0), fails)
+                    }
+                    (Expr::BoolLiteral(false), Ty::Bool) => {
+                        self.jump(Op::JumpTrue(value, 0), fails)
+                    }
+                    (Expr::StringLiteral(_), Ty::Str) => {
+                        let mark = self.next;
+                        let (_, text) = self.expr(literal, None)?;
+                        let equal = self.alloc()?;
+                        self.emit(Op::EqS(equal, value, text));
+                        self.jump(Op::JumpFalse(equal, 0), fails);
+                        self.next = mark;
+                    }
+                    _ => return None,
+                }
+                Some(())
+            }
+            Pattern::Range(start, kind, end) => {
+                let (start, end) = (self.small_literal(start)?, self.small_literal(end)?);
+                if ty != Ty::Int {
+                    return None;
+                }
+                self.jump(Op::JLtK(value, start, 0), fails);
+                self.jump(
+                    match kind {
+                        RangeKind::To => Op::JGtK(value, end, 0),
+                        RangeKind::Until => Op::JGeK(value, end, 0),
+                    },
+                    fails,
+                );
+                Some(())
+            }
+            Pattern::Variant(name, subpatterns) => {
+                let fields: Vec<(Name, Type)> = match ty {
+                    Ty::Enum(_) => self
+                        .variant_test(name, ty, value, fails)?
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(at, field)| (part_name(field, at), field.ty.clone()))
+                        .collect(),
+                    Ty::Rec(index) => {
+                        let (record, ShapeDecl::Record(decl)) = self.shape(index) else {
+                            return None;
+                        };
+                        if record != *name {
+                            return None;
+                        }
+                        decl.fields
+                            .iter()
+                            .map(|field| (Name::of(&field.name), field.ty.clone()))
+                            .collect()
+                    }
+                    _ => return None,
+                };
+                for (at, (field, subpattern)) in subpatterns.iter().enumerate() {
+                    let numbered = field
+                        .strip_prefix('@')
+                        .and_then(|index| index.parse::<usize>().ok());
+                    let position = match numbered {
+                        Some(index) => (index < fields.len()).then_some(index),
+                        // Without a field of that name, the position counts, but only for a field without a name.
+                        None => fields
+                            .iter()
+                            .position(|(name, _)| name == field)
+                            .or_else(|| {
+                                let (name, _) = fields.get(at)?;
+                                (matches!(ty, Ty::Rec(_)) || *name == at.to_string()).then_some(at)
+                            }),
+                    }?;
+                    if matches!(subpattern, Pattern::Wildcard) {
+                        continue;
+                    }
+                    let (name, declared) = &fields[position];
+                    let part_type = self.type_of(declared)?;
+                    let part = self.alloc_for(part_type)?;
+                    let index = self.field_index(name.clone(), position)?;
+                    self.get(part_type, part, value, index);
+                    match subpattern {
+                        Pattern::Ident(name) if !self.world.variant_to_enum.contains_key(name) => {
+                            self.scopes
+                                .last_mut()?
+                                .push((name.clone(), part_type, part));
+                        }
+                        _ => self.pattern(subpattern, part_type, part, fails)?,
+                    }
+                }
+                Some(())
+            }
+        }
+    }
+
+    fn variant_test(
+        &mut self,
+        variant: &str,
+        ty: Ty,
+        value: u16,
+        fails: &mut Vec<usize>,
+    ) -> Option<VariantDecl> {
+        let Ty::Enum(index) = ty else {
+            return None;
+        };
+        let (_, ShapeDecl::Enum(decl)) = self.shape(index) else {
+            return None;
+        };
+        let declared = decl.variants.iter().find(|v| v.name == variant)?.clone();
+        let name = Name::of(variant);
+        let at = match self.code.variants.iter().position(|v| *v == name) {
+            Some(at) => at,
+            None => {
+                self.code.variants.push(name);
+                self.code.variants.len() - 1
+            }
+        };
+        self.jump(Op::JNotVariant(value, u16::try_from(at).ok()?, 0), fails);
+        Some(declared)
     }
 
     fn binary(
@@ -1073,7 +1801,7 @@ impl<'a> Translator<'a> {
         op: BinOp,
         left: &Expr,
         right: &Expr,
-        want: Option<u16>,
+        want: Option<Dest>,
     ) -> Option<(Ty, u16)> {
         let mark = self.next;
         let arithmetic = matches!(
@@ -1097,6 +1825,24 @@ impl<'a> Translator<'a> {
         let (left_type, a, right_type, b) = self.pair(left, right)?;
         if left_type != right_type {
             return None;
+        }
+        if left_type == Ty::Str {
+            return match op {
+                BinOp::Add => {
+                    let to = self.target_object(want, mark)?;
+                    self.emit(Op::Concat(to, a, b));
+                    Some((Ty::Str, to))
+                }
+                BinOp::Eq | BinOp::NotEq => {
+                    let to = self.target(want, mark)?;
+                    self.emit(Op::EqS(to, a, b));
+                    if op == BinOp::NotEq {
+                        self.emit(Op::Not(to, to));
+                    }
+                    Some((Ty::Bool, to))
+                }
+                _ => None,
+            };
         }
         let to = self.target(want, mark)?;
         use BinOp::*;
@@ -1187,6 +1933,20 @@ impl<'a> Translator<'a> {
                 if left_type != right_type {
                     return None;
                 }
+                if left_type == Ty::Str && matches!(whole, Eq | NotEq) {
+                    let equal = self.alloc()?;
+                    self.emit(Op::EqS(equal, a, b));
+                    self.jump(
+                        if whole == Eq {
+                            Op::JumpTrue(equal, 0)
+                        } else {
+                            Op::JumpFalse(equal, 0)
+                        },
+                        jumps,
+                    );
+                    self.next = mark;
+                    return Some(());
+                }
                 let made = match (left_type, whole) {
                     (Ty::Int, Lt) => Op::JLtI(a, b, 0),
                     (Ty::Int, Gt) => Op::JLtI(b, a, 0),
@@ -1233,25 +1993,22 @@ impl<'a> Translator<'a> {
         &mut self,
         callee: &Expr,
         args: &[Arg],
-        want: Option<u16>,
+        want: Option<Dest>,
     ) -> Option<(Option<Ty>, u16)> {
         let mark = self.next;
-        if let Expr::FieldAccess(list, method) = callee.unlocated() {
-            if method == "length" && args.is_empty() {
-                let (ty, at) = self.length(list, want)?;
-                return Some((Some(ty), at));
-            }
-            return None;
+        if let Expr::FieldAccess(object, method) = callee.unlocated() {
+            return self.method_call(object, method, args, want);
         }
         // Only a bare name is a global function here, as in the tree walker.
         let Expr::Ident(name) = callee.unlocated() else {
             return None;
         };
-        if self.is_variable(name)
-            || RESERVED.contains(&name.as_str())
-            || self.world.variant_to_enum.contains_key(name)
-        {
+        if self.is_variable(name) || RESERVED.contains(&name.as_str()) {
             return None;
+        }
+        if self.world.variant_to_enum.contains_key(name) {
+            let (ty, at) = self.construct(name, args, want)?;
+            return Some((Some(ty), at));
         }
         let args = args
             .iter()
@@ -1261,21 +2018,7 @@ impl<'a> Translator<'a> {
             })
             .collect::<Option<Vec<_>>>()?;
         if let Some(decl) = self.world.functions.get(name) {
-            let signature = signature(decl)?;
-            if signature.params.len() != args.len() {
-                return None;
-            }
-            let code = self.function_code(decl)?;
-            let base = self.alloc()?;
-            for (at, (arg, param)) in args.iter().zip(&signature.params).enumerate() {
-                let register = if at == 0 { base } else { self.alloc()? };
-                if self.into(arg, register)? != *param {
-                    return None;
-                }
-            }
-            self.emit(Op::Call(code, base));
-            self.next = base + 1;
-            return Some((signature.result, base));
+            return self.function_call(&Rc::clone(decl), None, &args);
         }
         if regress::is_regress(name, args.len()) || !math::is_math(name, args.len()) {
             return None;
@@ -1322,6 +2065,100 @@ impl<'a> Translator<'a> {
         Some((Some(ty), to))
     }
 
+    /// The arguments go to consecutive registers of their file, where the function finds them as its first ones. The
+    /// receiver of a method is already there: its type, the first registers, and what was in use before it.
+    fn function_call(
+        &mut self,
+        decl: &Rc<FunctionDecl>,
+        receiver: Option<(Ty, Dest, Dest)>,
+        args: &[&Expr],
+    ) -> Option<(Option<Ty>, u16)> {
+        let signature = self.types.borrow_mut().signature(decl, self.world)?;
+        let mut params = signature.params.as_slice();
+        let (base, mark) = match receiver {
+            Some((ty, base, mark)) => {
+                let (first, rest) = params.split_first()?;
+                if *first != ty {
+                    return None;
+                }
+                params = rest;
+                (base, mark)
+            }
+            None => {
+                let mark = self.next;
+                let base = self.alloc_any()?;
+                self.next = mark;
+                (base, mark)
+            }
+        };
+        if params.len() != args.len() {
+            return None;
+        }
+        let code = self.function_code(decl)?;
+        for (arg, param) in args.iter().zip(params) {
+            let register = self.alloc_for(*param)?;
+            if self.into(arg, Dest::at(register))? != *param {
+                return None;
+            }
+        }
+        self.emit(Op::Call(code, base.number, base.object));
+        let Some(ty) = signature.result else {
+            self.next = mark;
+            return Some((None, base.number));
+        };
+        if ty.is_object() {
+            self.writes_object(base.object);
+        }
+        Some((Some(ty), self.keep(mark, base, ty)))
+    }
+
+    fn method_call(
+        &mut self,
+        object: &Expr,
+        method: &str,
+        args: &[Arg],
+        want: Option<Dest>,
+    ) -> Option<(Option<Ty>, u16)> {
+        let mark = self.next;
+        // If this is a call to a function of the program, the receiver goes where the first argument does.
+        let base = self.alloc_any()?;
+        let (ty, a) = self.expr(object, Some(base))?;
+        if method == "to_string" && args.is_empty() {
+            let elem = type_elem(ty)?;
+            let to = self.target_object(want, mark)?;
+            self.emit(if ty.is_object() {
+                Op::ToTextObj(to, a)
+            } else {
+                Op::ToText(to, a, elem)
+            });
+            return Some((Some(Ty::Str), to));
+        }
+        let index = match ty {
+            Ty::List(_) if method == "length" && args.is_empty() => {
+                let to = self.target(want, mark)?;
+                self.emit(Op::ListLen(to, a));
+                return Some((Some(Ty::Int), to));
+            }
+            Ty::Rec(index) | Ty::Enum(index) => index,
+            _ => return None,
+        };
+        let (name, _) = self.shape(index);
+        let implementations = self.world.impls.get(name.as_str())?;
+        let decl = find_method(implementations, self.world.default_methods, &[], method)?;
+        let args = args
+            .iter()
+            .map(|arg| match arg {
+                Arg::Positional(e) => Some(e),
+                Arg::Named(..) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if a != base.object {
+            self.move_to(ty, base.object, a);
+        }
+        self.keep(mark, base, ty);
+        self.function_call(&decl, Some((ty, base, mark)), &args)
+    }
+
     fn function_code(&mut self, decl: &Rc<FunctionDecl>) -> Option<u32> {
         let key = Rc::as_ptr(decl) as usize;
         match self.done.get(&key) {
@@ -1340,10 +2177,19 @@ impl<'a> Translator<'a> {
     }
 }
 
+/// The name that a field of a variant has in its values.
+fn part_name(field: &VariantFieldDecl, position: usize) -> Name {
+    match &field.name {
+        Some(name) => Name::of(name),
+        None => Name::of(&position.to_string()),
+    }
+}
+
 /// How a run ended.
 enum Outcome {
     End,
     Return(u64),
+    ReturnObject(Value),
 }
 
 impl Engine {
@@ -1352,25 +2198,40 @@ impl Engine {
         &mut self,
         decl: &Rc<FunctionDecl>,
         args: &[Value],
+        unmoved: bool,
     ) -> Option<Result<Value, RuntimeError>> {
         let function = self.functions.get(&(Rc::as_ptr(decl) as usize))?.as_ref()?;
         let types = &function.signature.params;
+        let known = self.types.borrow();
         if types.len() != args.len()
-            || !types
-                .iter()
-                .zip(args)
-                .all(|(ty, arg)| type_of_value(arg).is_some_and(|given| accepts(*ty, given)))
+            || !types.iter().zip(args).all(|(ty, arg)| known.fits(*ty, arg))
+            // The tree walker checks each use of a record that was sent through a channel.
+            || !unmoved && types.iter().any(|ty| ty.is_object())
         {
             return None;
         }
+        drop(known);
         let (code, result) = (function.code, function.signature.result);
-        self.reserve(0, code);
-        for (at, arg) in args.iter().enumerate() {
-            self.registers[at] = self.load(arg);
+        let mut next = Dest::at(0);
+        let places: Vec<u16> = types
+            .iter()
+            .map(|ty| {
+                let register = next.of(*ty);
+                if ty.is_object() {
+                    next.object += 1;
+                } else {
+                    next.number += 1;
+                }
+                register
+            })
+            .collect();
+        self.reserve(code);
+        for (register, arg) in places.into_iter().zip(args) {
+            self.load(register, arg);
         }
         let outcome = self.run(code);
-        let value = outcome.map(|outcome| self.outcome_value(outcome, result));
-        self.lists.clear();
+        let value = outcome.map(|outcome| outcome_value(outcome, result));
+        self.objects.clear();
         Some(value.map_err(RuntimeError::Error))
     }
 
@@ -1380,7 +2241,7 @@ impl Engine {
         if let Some(function) = self.functions.get(&key) {
             return function.is_some();
         }
-        if signature(decl).is_none() {
+        if self.types.borrow_mut().signature(decl, world).is_none() {
             self.reject(decl);
             return false;
         }
@@ -1421,7 +2282,11 @@ impl Engine {
             .resize_with(pending.next_code as usize, Code::default);
         for (decl, code, translated) in made {
             self.codes[code as usize] = translated;
-            let signature = signature(&decl).expect("translated functions have a signature");
+            let signature = self
+                .types
+                .borrow_mut()
+                .signature(&decl, world)
+                .expect("translated functions have a signature");
             self.functions.insert(
                 Rc::as_ptr(&decl) as usize,
                 Some(Function {
@@ -1440,16 +2305,17 @@ impl Engine {
         pending: &mut Pending,
         world: &World,
     ) -> Option<Code> {
-        let signature = signature(decl)?;
+        let signature = self.types.borrow_mut().signature(decl, world)?;
         let mut t = Translator::new(
             world,
+            &self.types,
             &self.functions,
             pending,
             decl.source_file.clone(),
             signature.result,
         );
         for (param, ty) in decl.params.iter().zip(&signature.params) {
-            let register = t.alloc()?;
+            let register = t.alloc_for(*ty)?;
             t.scopes[0].push((param.name.clone(), *ty, register));
         }
         // A result always has a register to go to.
@@ -1478,6 +2344,7 @@ impl Engine {
         env: &Env,
         decl: &Rc<FunctionDecl>,
         world: &World,
+        unmoved: bool,
     ) -> Option<Result<Value, RuntimeError>> {
         let key = stmt as *const Stmt as usize;
         let attempts = match self.regions.get(&key).map(|(state, _)| state) {
@@ -1502,7 +2369,7 @@ impl Engine {
         let Some((RegionState::Ready(region), owner)) = self.regions.remove(&key) else {
             unreachable!("the loop was translated");
         };
-        let result = self.run_region(&region, env);
+        let result = self.run_region(&region, env, unmoved);
         self.regions
             .insert(key, (RegionState::Ready(region), owner));
         result
@@ -1521,16 +2388,21 @@ impl Engine {
             queue: Vec::new(),
             next_code: code + 1,
         };
-        let result = result_of(&decl.return_type).flatten();
+        let result = self
+            .types
+            .borrow_mut()
+            .signature(decl, world)
+            .and_then(|signature| signature.result);
         let mut t = Translator::new(
             world,
+            &self.types,
             &self.functions,
             &mut pending,
             decl.source_file.clone(),
             result,
         );
         t.env = Some(env);
-        t.next = CAPTURE_REGISTERS;
+        t.next = Dest::at(CAPTURE_REGISTERS);
         t.code.registers = CAPTURE_REGISTERS as usize;
         if t.statement(stmt).is_none() {
             return Err(t.undecided);
@@ -1548,68 +2420,63 @@ impl Engine {
         })
     }
 
-    fn run_region(&mut self, region: &Region, env: &Env) -> Option<Result<Value, RuntimeError>> {
-        self.reserve(0, region.code);
+    fn run_region(
+        &mut self,
+        region: &Region,
+        env: &Env,
+        unmoved: bool,
+    ) -> Option<Result<Value, RuntimeError>> {
+        if !unmoved && region.captures.iter().any(|c| c.ty.is_object()) {
+            return None;
+        }
+        self.reserve(region.code);
         for capture in &region.captures {
             let value = env
                 .get(&capture.name)
-                .filter(|v| type_of_value(v).is_some_and(|given| accepts(capture.ty, given)));
+                .filter(|value| self.types.borrow().fits_entirely(capture.ty, value));
             let Some(value) = value else {
-                self.lists.clear();
+                self.objects.clear();
                 return None;
             };
-            self.registers[capture.register as usize] = self.load(&value);
+            self.load(capture.register, &value);
         }
         let outcome = self.run(region.code);
         // Also after an error: a closure that outlives the failure can still read these variables.
         for capture in region.captures.iter().filter(|c| c.written) {
-            let value = self.value(self.registers[capture.register as usize], capture.ty);
+            let register = capture.register as usize;
+            let value = if capture.ty.is_object() {
+                self.objects[register].clone()
+            } else {
+                number(self.registers[register], capture.ty)
+            };
             env.assign(&capture.name, value);
         }
         let result = match outcome {
             Ok(Outcome::End) => Ok(Value::Void),
-            Ok(returned) => Err(RuntimeError::Return(
-                self.outcome_value(returned, region.result),
-            )),
+            Ok(returned) => Err(RuntimeError::Return(outcome_value(returned, region.result))),
             Err(message) => Err(RuntimeError::Error(message)),
         };
-        self.lists.clear();
+        self.objects.clear();
         Some(result)
     }
 
-    fn load(&mut self, value: &Value) -> u64 {
+    fn load(&mut self, register: u16, value: &Value) {
+        let register = register as usize;
         match value {
-            Value::Int(n) => *n as u64,
-            Value::Float(x) => x.to_bits(),
-            Value::Bool(b) => *b as u64,
-            Value::List(items) => {
-                self.lists.push(Rc::clone(items));
-                self.lists.len() as u64 - 1
-            }
-            _ => unreachable!("checked by type_of_value"),
+            Value::Int(n) => self.registers[register] = *n as u64,
+            Value::Float(x) => self.registers[register] = x.to_bits(),
+            Value::Bool(b) => self.registers[register] = *b as u64,
+            object => self.objects[register] = object.clone(),
         }
     }
 
-    fn value(&self, bits: u64, ty: Ty) -> Value {
-        match ty {
-            Ty::Int => Value::Int(bits as i64),
-            Ty::Float => Value::Float(f64::from_bits(bits)),
-            Ty::Bool => Value::Bool(bits != 0),
-            Ty::List(_) => Value::List(Rc::clone(&self.lists[bits as usize])),
+    fn reserve(&mut self, code: u32) {
+        let code = &self.codes[code as usize];
+        if self.registers.len() < code.registers {
+            self.registers.resize(code.registers.max(256), 0);
         }
-    }
-
-    fn outcome_value(&self, outcome: Outcome, result: Option<Ty>) -> Value {
-        match (outcome, result) {
-            (Outcome::Return(bits), Some(ty)) => self.value(bits, ty),
-            _ => Value::Void,
-        }
-    }
-
-    fn reserve(&mut self, base: usize, code: u32) {
-        let needed = base + self.codes[code as usize].registers;
-        if self.registers.len() < needed {
-            self.registers.resize(needed.max(256), 0);
+        if self.objects.len() < code.objects {
+            self.objects.resize(code.objects, Value::Void);
         }
     }
 
@@ -1618,8 +2485,8 @@ impl Engine {
         let result = execute(
             &self.codes,
             &mut self.registers,
+            &mut self.objects,
             &mut self.frames,
-            &self.lists,
             code,
         );
         // A very deep recursion should not hold its memory for the rest of the program.
@@ -1627,6 +2494,10 @@ impl Engine {
             self.registers.truncate(1 << 16);
             self.registers.shrink_to_fit();
             self.frames = Vec::new();
+        }
+        if self.objects.len() > 1 << 16 {
+            self.objects.truncate(1 << 12);
+            self.objects.shrink_to_fit();
         }
         result
     }
@@ -1673,26 +2544,143 @@ fn to_int(x: f64) -> Result<i64, String> {
     }
 }
 
+/// The value in a register of numbers.
+fn number(bits: u64, ty: Ty) -> Value {
+    match ty {
+        Ty::Float => Value::Float(f64::from_bits(bits)),
+        Ty::Bool => Value::Bool(bits != 0),
+        _ => Value::Int(bits as i64),
+    }
+}
+
 fn element(bits: u64, elem: Elem) -> Value {
     match elem {
-        Elem::Int | Elem::Unknown => Value::Int(bits as i64),
         Elem::Float => Value::Float(f64::from_bits(bits)),
         Elem::Bool => Value::Bool(bits != 0),
+        _ => Value::Int(bits as i64),
+    }
+}
+
+/// What a register of numbers holds for this value.
+#[inline(always)]
+fn bits_of(value: &Value, elem: Elem) -> Result<u64, String> {
+    match (elem, value) {
+        (Elem::Int, Value::Int(n)) => Ok(*n as u64),
+        (Elem::Float, Value::Float(x)) => Ok(x.to_bits()),
+        (Elem::Bool, Value::Bool(b)) => Ok(*b as u64),
+        _ => Err(unexpected(value)),
+    }
+}
+
+fn outcome_value(outcome: Outcome, result: Option<Ty>) -> Value {
+    match (outcome, result) {
+        (Outcome::Return(bits), Some(ty)) => number(bits, ty),
+        (Outcome::ReturnObject(value), _) => value,
+        _ => Value::Void,
+    }
+}
+
+#[cold]
+fn unexpected(value: &Value) -> String {
+    format!("internal error: unexpected value '{value}'")
+}
+
+/// The items of a list that the translation knows is one.
+#[inline(always)]
+fn items(value: &Value) -> Result<&RefCell<Vec<Value>>, String> {
+    match value {
+        Value::List(items) => Ok(items),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// Position of a field: normally the declared one.
+#[inline(always)]
+fn find_field(fields: &[(Name, Value)], (name, position): &(Name, usize)) -> Result<usize, String> {
+    if fields.get(*position).is_some_and(|(n, _)| n == name) {
+        return Ok(*position);
+    }
+    fields
+        .iter()
+        .position(|(n, _)| n == name)
+        .ok_or_else(|| format!("internal error: no field '{name}'"))
+}
+
+/// Reads a field of a record or of an enum value.
+#[inline(always)]
+fn with_field<T>(
+    object: &Value,
+    field: &(Name, usize),
+    read: impl FnOnce(&Value) -> Result<T, String>,
+) -> Result<T, String> {
+    match object {
+        Value::Record(_, data) => {
+            let data = data.borrow();
+            read(&data[find_field(&data, field)?].1)
+        }
+        Value::EnumInstance(_, _, fields, _) => {
+            let fields = fields.as_slice();
+            read(&fields[find_field(fields, field)?].1)
+        }
+        other => Err(unexpected(other)),
+    }
+}
+
+fn set_field(object: &Value, field: &(Name, usize), value: Value) -> Result<(), String> {
+    let Value::Record(_, data) = object else {
+        return Err(unexpected(object));
+    };
+    let mut data = data.borrow_mut();
+    let at = find_field(&data, field)?;
+    data[at].1 = value;
+    Ok(())
+}
+
+fn build(make: &Make, numbers: &[u64], objects: &[Value]) -> Value {
+    let part = |ty: Ty, from: u16| {
+        if ty.is_object() {
+            objects[from as usize].clone()
+        } else {
+            number(numbers[from as usize], ty)
+        }
+    };
+    let named = || {
+        make.parts
+            .iter()
+            .map(|(name, ty, from)| (name.clone(), part(*ty, *from)))
+            .collect()
+    };
+    match &make.kind {
+        Made::Record(name) => Value::Record(name.clone(), Rc::new(RefCell::new(named()))),
+        Made::Enum(name, variant) => Value::EnumInstance(
+            name.clone(),
+            variant.clone(),
+            Fields::new(named()),
+            TypeArgs::default(),
+        ),
+        Made::List => Value::List(Rc::new(RefCell::new(
+            make.parts
+                .iter()
+                .map(|(_, ty, from)| part(*ty, *from))
+                .collect(),
+        ))),
     }
 }
 
 fn execute(
     codes: &[Code],
     stack: &mut Vec<u64>,
-    frames: &mut Vec<(u32, u32, usize)>,
-    lists: &[SharedList],
+    objects: &mut Vec<Value>,
+    frames: &mut Vec<Frame>,
     start: u32,
 ) -> Result<Outcome, String> {
     let mut current = start;
     let mut code = &codes[start as usize];
     let mut base = 0usize;
     let mut pc = 0usize;
+    let mut object_base = 0usize;
     let mut r: &mut [u64] = &mut stack[..code.registers];
+    let mut o: &mut [Value] = &mut objects[..code.objects];
 
     macro_rules! int {
         ($a:expr) => {
@@ -1729,6 +2717,37 @@ fn execute(
         ($test:expr, $to:expr) => {
             if $test {
                 pc = $to as usize;
+            }
+        };
+    }
+
+    // Ends the run when there is no caller. The registers can then hold variables of the code around a loop, which still
+    // have to be written back. A function called from here releases its objects; the caller finds the result where the
+    // first argument of its file was.
+    macro_rules! leave {
+        ($result:expr) => {
+            if frames.is_empty() {
+                return Ok($result);
+            }
+            if code.objects > 0 {
+                for object in o.iter_mut() {
+                    *object = Value::Void;
+                }
+            }
+        };
+    }
+    macro_rules! back {
+        () => {
+            if let Some(caller) = frames.pop() {
+                current = caller.code;
+                code = &codes[current as usize];
+                base = caller.base;
+                object_base = caller.object_base;
+                pc = caller.pc as usize;
+                r = &mut stack[base..base + code.registers];
+                if code.objects > 0 {
+                    o = &mut objects[object_base..object_base + code.objects];
+                }
             }
         };
     }
@@ -1811,70 +2830,150 @@ fn execute(
                 Some(value) => set!(counter, value),
                 None => pc = exit as usize,
             },
-            Op::ListLen(to, list) => {
-                set!(to, lists[r[list as usize] as usize].borrow().len())
-            }
+            Op::ListLen(to, list) => set!(to, items(&o[list as usize])?.borrow().len()),
             Op::ListGet(to, list, index, elem) => {
                 let index = int!(index);
-                let items = lists[r[list as usize] as usize].borrow();
-                let bits = match (elem, items.get(index as usize)) {
-                    (Elem::Int, Some(Value::Int(n))) => *n as u64,
-                    (Elem::Float, Some(Value::Float(x))) => x.to_bits(),
-                    (Elem::Bool, Some(Value::Bool(b))) => *b as u64,
-                    (_, None) => return Err(out_of_bounds(index)),
-                    (_, Some(other)) => {
-                        return Err(format!("internal error: unexpected list element '{other}'"))
-                    }
-                };
-                r[to as usize] = bits;
+                match items(&o[list as usize])?.borrow().get(index as usize) {
+                    Some(item) => r[to as usize] = bits_of(item, elem)?,
+                    None => return Err(out_of_bounds(index)),
+                }
             }
             Op::ListSet(list, index, item, elem) => {
                 let index = int!(index);
-                let mut items = lists[r[list as usize] as usize].borrow_mut();
-                match items.get_mut(index as usize) {
+                match items(&o[list as usize])?
+                    .borrow_mut()
+                    .get_mut(index as usize)
+                {
                     Some(slot) => *slot = element(r[item as usize], elem),
                     None => return Err(out_of_bounds(index)),
                 }
             }
-            Op::ListPush(list, item, elem) => lists[r[list as usize] as usize]
+            Op::ListPush(list, item, elem) => items(&o[list as usize])?
                 .borrow_mut()
                 .push(element(r[item as usize], elem)),
-            Op::Call(function, arguments) => {
-                if frames.len() >= MAX_DEPTH || base >= MAX_STACK {
+            Op::MoveObj(to, a) => o[to as usize] = o[a as usize].clone(),
+            Op::ConstObj(to, index) => o[to as usize] = code.values[index as usize].clone(),
+            Op::ListCopy(to, list) => {
+                let copy = items(&o[list as usize])?.borrow().clone();
+                o[to as usize] = Value::List(Rc::new(RefCell::new(copy)));
+            }
+            Op::ListGetObj(to, list, index) => {
+                let index = int!(index);
+                let item = items(&o[list as usize])?
+                    .borrow()
+                    .get(index as usize)
+                    .cloned();
+                match item {
+                    Some(item) => o[to as usize] = item,
+                    None => return Err(out_of_bounds(index)),
+                }
+            }
+            Op::ListSetObj(list, index, item) => {
+                let index = int!(index);
+                let item = o[item as usize].clone();
+                match items(&o[list as usize])?
+                    .borrow_mut()
+                    .get_mut(index as usize)
+                {
+                    Some(slot) => *slot = item,
+                    None => return Err(out_of_bounds(index)),
+                }
+            }
+            Op::ListPushObj(list, item) => {
+                let item = o[item as usize].clone();
+                items(&o[list as usize])?.borrow_mut().push(item);
+            }
+            Op::Make(to, index) => o[to as usize] = build(&code.makes[index as usize], r, o),
+            Op::Get(to, object, field, elem) => {
+                r[to as usize] =
+                    with_field(&o[object as usize], &code.fields[field as usize], |value| {
+                        bits_of(value, elem)
+                    })?;
+            }
+            Op::GetObj(to, object, field) => {
+                o[to as usize] =
+                    with_field(&o[object as usize], &code.fields[field as usize], |value| {
+                        Ok(value.clone())
+                    })?;
+            }
+            Op::Set(object, field, from, elem) => set_field(
+                &o[object as usize],
+                &code.fields[field as usize],
+                element(r[from as usize], elem),
+            )?,
+            Op::SetObj(object, field, from) => set_field(
+                &o[object as usize],
+                &code.fields[field as usize],
+                o[from as usize].clone(),
+            )?,
+            Op::JNotVariant(object, variant, to) => match &o[object as usize] {
+                Value::EnumInstance(_, name, ..) => {
+                    jump_if!(*name != code.variants[variant as usize], to)
+                }
+                other => return Err(unexpected(other)),
+            },
+            Op::NoMatch => return Err("no 'match' arm matched the value".to_string()),
+            Op::Concat(to, a, b) => match (&o[a as usize], &o[b as usize]) {
+                (Value::String(a), Value::String(b)) => {
+                    let mut text = String::with_capacity(a.len() + b.len());
+                    text.push_str(a);
+                    text.push_str(b);
+                    o[to as usize] = Value::String(text);
+                }
+                (other, _) => return Err(unexpected(other)),
+            },
+            Op::EqS(to, a, b) => match (&o[a as usize], &o[b as usize]) {
+                (Value::String(a), Value::String(b)) => set!(to, a == b),
+                (other, _) => return Err(unexpected(other)),
+            },
+            Op::ToText(to, a, elem) => {
+                o[to as usize] = Value::String(element(r[a as usize], elem).to_string())
+            }
+            Op::ToTextObj(to, a) => o[to as usize] = Value::String(o[a as usize].to_string()),
+            Op::Call(function, arguments, object_arguments) => {
+                if frames.len() >= MAX_DEPTH || base >= MAX_STACK || object_base >= MAX_OBJECTS {
                     return Err("stack overflow: too many nested calls".to_string());
                 }
-                frames.push((current, pc as u32, base));
+                frames.push(Frame {
+                    code: current,
+                    pc: pc as u32,
+                    base,
+                    object_base,
+                });
                 current = function;
                 code = &codes[function as usize];
                 base += arguments as usize;
+                object_base += object_arguments as usize;
                 pc = 0;
                 let end = base + code.registers;
                 if stack.len() < end {
                     stack.resize(end * 2, 0);
                 }
                 r = &mut stack[base..end];
-            }
-            Op::Return(_) | Op::End => {
-                let result = match op {
-                    Op::Return(a) => Some(r[a as usize]),
-                    _ => None,
-                };
-                let Some((caller, at, caller_base)) = frames.pop() else {
-                    return Ok(match result {
-                        Some(bits) => Outcome::Return(bits),
-                        None => Outcome::End,
-                    });
-                };
-                // The caller finds the result where it put the first argument. Without a caller, that register can hold
-                // a variable of the code around a loop, which still has to be written back.
-                if let Some(bits) = result {
-                    r[0] = bits;
+                // Code that uses no objects leaves the caller's in place, and never looks at them.
+                if code.objects > 0 {
+                    let end = object_base + code.objects;
+                    if objects.len() < end {
+                        objects.resize(end * 2, Value::Void);
+                    }
+                    o = &mut objects[object_base..end];
                 }
-                current = caller;
-                code = &codes[caller as usize];
-                base = caller_base;
-                pc = at as usize;
-                r = &mut stack[base..base + code.registers];
+            }
+            Op::Return(a) => {
+                let bits = r[a as usize];
+                leave!(Outcome::Return(bits));
+                r[0] = bits;
+                back!();
+            }
+            Op::ReturnObj(a) => {
+                let value = o[a as usize].clone();
+                leave!(Outcome::ReturnObject(value));
+                o[0] = value;
+                back!();
+            }
+            Op::End => {
+                leave!(Outcome::End);
+                back!();
             }
         }
     }

@@ -3810,7 +3810,11 @@ impl Checker {
                     extended.push((label.clone(), choice.clone()));
                     next.push(extended);
                     if next.len() > MAX_PATTERN_SHAPES {
-                        return vec![Pattern::Wildcard];
+                        // Too many to list: one shape that says nothing about the fields.
+                        let fields = (0..field_types.len())
+                            .map(|index| (format!("@{index}"), Pattern::Wildcard))
+                            .collect();
+                        return vec![Pattern::Variant(constructor.to_string(), fields)];
                     }
                 }
             }
@@ -3918,13 +3922,17 @@ impl Checker {
         let covered: HashSet<String> = variants
             .iter()
             .filter(|variant| {
-                let shapes = self.constructor_shapes(scrutinee_ty, variant, 6);
-                !shapes.is_empty()
-                    && shapes.iter().all(|shape| {
-                        patterns
-                            .iter()
-                            .any(|pattern| self.pattern_covers_shape(scrutinee_ty, pattern, shape))
-                    })
+                // Looking less deep is enough for most matches, and the shapes of a recursive type multiply with the
+                // depth. Being covered at any depth is being covered.
+                (1..=6).any(|depth| {
+                    let shapes = self.constructor_shapes(scrutinee_ty, variant, depth);
+                    !shapes.is_empty()
+                        && shapes.iter().all(|shape| {
+                            patterns.iter().any(|pattern| {
+                                self.pattern_covers_shape(scrutinee_ty, pattern, shape)
+                            })
+                        })
+                })
             })
             .cloned()
             .collect();
