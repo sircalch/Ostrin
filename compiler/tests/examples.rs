@@ -954,6 +954,13 @@ fn compiler_dap_hits_breakpoints_and_reports_locals() {
     messages.push(next(
         json!({"command":"evaluate","arguments":{"expression":"n","frameId":0}}),
     ));
+    // Each expression is a new syntax tree: the code of one lambda must not answer for the next one.
+    for k in 0..20 {
+        let expression = format!("[10].map(fn(v) {{ v + {k} }})");
+        messages.push(next(
+            json!({"command":"evaluate","arguments":{"expression":expression,"frameId":0}}),
+        ));
+    }
     for _ in 0..10 {
         messages.push(next(
             json!({"command":"continue","arguments":{"threadId":1}}),
@@ -997,6 +1004,10 @@ fn compiler_dap_hits_breakpoints_and_reports_locals() {
     assert!(stopped
         .iter()
         .all(|event| event["body"]["reason"] == "breakpoint"));
+
+    for k in 0..20 {
+        assert_eq!(response(9 + k)["body"]["result"], format!("[{}]", 10 + k));
+    }
 
     let stack_trace = &response(5)["body"];
     let top_frame = &stack_trace["stackFrames"][0];
@@ -25400,6 +25411,28 @@ fn main() -> Void {
         "{}",
         stderr(&out)
     );
+}
+
+/// The named fields of an enum value print in their declared order. The interpreter used to pick a different one on each
+/// run.
+#[test]
+fn enum_fields_print_in_their_declared_order() {
+    let (interpreted, native) = run_both(
+        "enum_field_order",
+        r#"enum Shape {
+    Dot
+    Rect(w: Int, h: Int, tag: String)
+}
+fn main() -> Void {
+    print(Rect(h: 2, tag: "t", w: 1))
+    print(Rect(3, 4, "u"))
+    print(Dot)
+}
+"#,
+    );
+    let expected = "Rect(w: 1, h: 2, tag: t)\nRect(w: 3, h: 4, tag: u)\nDot\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
 }
 
 /// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
