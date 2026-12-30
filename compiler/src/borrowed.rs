@@ -18,25 +18,43 @@ use crate::types::Ty;
 
 struct Pass<'a> {
     typed: &'a TypedProgram,
-    /// Names given so far, to make each one unique.
+    /// The number of the last name given, to make each one unique.
     count: Cell<usize>,
+    /// The largest number of a name of this kind that the program itself has.
+    taken: Cell<usize>,
     /// The name of each operand that has one, by its address.
     held: RefCell<HashMap<usize, String>>,
     /// The variables that a lambda of the current function gives another value.
     assigned_by_lambdas: RefCell<HashSet<String>>,
 }
 
+const PREFIX: &str = "ostrin_held_";
+
 /// The program with names for its borrowed values, or `None` when it needs none.
 pub fn name_borrowed_values(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
+    let (named, taken) = name_from(0, items, typed);
+    if named.is_none() || taken == 0 {
+        return named;
+    }
+    // The program has names like these: go on after them.
+    name_from(taken, items, typed).0
+}
+
+/// Gives names numbered after `first`, and tells the largest number that the names of the program use.
+fn name_from(first: usize, items: &[Item], typed: &TypedProgram) -> (Option<Vec<Item>>, usize) {
     let pass = Pass {
         typed,
-        count: Cell::new(0),
+        count: Cell::new(first),
+        taken: Cell::new(0),
         held: RefCell::new(HashMap::new()),
         assigned_by_lambdas: RefCell::new(HashSet::new()),
     };
-    let function = |f: &FunctionDecl| FunctionDecl {
-        body: pass.function(&f.body),
-        ..f.clone()
+    let function = |f: &FunctionDecl| {
+        f.params.iter().for_each(|param| pass.sees(&param.name));
+        FunctionDecl {
+            body: pass.function(&f.body),
+            ..f.clone()
+        }
     };
     let items = items
         .iter()
@@ -49,6 +67,7 @@ pub fn name_borrowed_values(items: &[Item], typed: &TypedProgram) -> Option<Vec<
             Item::Trait(t) => {
                 let mut copy = t.clone();
                 for (new, old) in copy.methods.iter_mut().zip(&t.methods) {
+                    old.params.iter().for_each(|param| pass.sees(&param.name));
                     new.default_body = old.default_body.as_ref().map(|body| pass.function(body));
                 }
                 Item::Trait(copy)
@@ -56,7 +75,10 @@ pub fn name_borrowed_values(items: &[Item], typed: &TypedProgram) -> Option<Vec<
             other => other.clone(),
         })
         .collect();
-    (pass.count.get() > 0).then_some(items)
+    (
+        (pass.count.get() > first).then_some(items),
+        pass.taken.get(),
+    )
 }
 
 fn address(e: &Expr) -> usize {
@@ -113,7 +135,17 @@ impl Pass<'_> {
 
     fn name(&self) -> String {
         self.count.set(self.count.get() + 1);
-        format!("ostrin_held_{}", self.count.get())
+        format!("{PREFIX}{}", self.count.get())
+    }
+
+    /// Notes a name of the program.
+    fn sees(&self, name: &str) {
+        let number = name
+            .strip_prefix(PREFIX)
+            .and_then(|n| n.parse::<u32>().ok());
+        if let Some(number) = number {
+            self.taken.set(self.taken.get().max(number as usize));
+        }
     }
 
     fn bind(&self, name: &str, value: Expr) -> LocatedStmt {
@@ -260,6 +292,12 @@ impl Pass<'_> {
     }
 
     fn stmt(&self, s: &Stmt) -> Stmt {
+        if let Stmt::Binding { name, .. }
+        | Stmt::Assign { name, .. }
+        | Stmt::For { pattern: name, .. } = s
+        {
+            self.sees(name);
+        }
         match s {
             Stmt::Binding {
                 mut_,
@@ -302,6 +340,11 @@ impl Pass<'_> {
 
     /// `e` with its parts rewritten.
     fn node(&self, e: &Expr) -> Expr {
+        match e {
+            Expr::Ident(name) => self.sees(name),
+            Expr::Lambda(params, _) => params.iter().for_each(|name| self.sees(name)),
+            _ => {}
+        }
         match e {
             Expr::Located(inner, range) => Expr::Located(self.boxed(inner), *range),
             Expr::UnitLiteral(inner, unit) => Expr::UnitLiteral(self.boxed(inner), unit.clone()),

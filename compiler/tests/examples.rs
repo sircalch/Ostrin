@@ -27512,6 +27512,38 @@ b2
 [[z], [b2]]
 "#,
     );
+    // The names that the compiler gives to such values keep clear of the names of the program.
+    assert_every_emitter_agrees(
+        "held_values_have_free_names",
+        r#"record P {
+    mut name: String
+}
+
+fn show(a: String, b: String, p: P) -> Void {
+    mut q = p
+    q.name = "new${1}"
+    print("${a} ${b}")
+}
+
+fn unused(p: P, ostrin_held_1: Int) -> Void {
+    show(p.name, "u", p)
+}
+
+fn main() -> Void {
+    p = P { name: "old${1}" }
+    ostrin_held_2 = "mine${2}"
+    show(p.name, ostrin_held_2, p)
+    mut ostrin_held_3 = "first"
+    if p.name.length() > 0 {
+        ostrin_held_3 = "second${7}"
+        show(p.name, ostrin_held_3, p)
+    }
+    print(ostrin_held_3)
+    unused(P { name: "x${3}" }, 5)
+}
+"#,
+        "old1 mine2\nnew1 second7\nsecond7\nx3 u\n",
+    );
 }
 
 /// The arm, or a function that it calls, can replace the value being matched.
