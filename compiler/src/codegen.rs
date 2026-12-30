@@ -3126,8 +3126,9 @@ impl<'a> Codegen<'a> {
             .cloned()
             .expect("variant registered");
         let mut codes = Vec::new();
-        for ((code, ty), (_, field_ty)) in values.iter().zip(&info.fields) {
-            codes.push(self.coerce(code, ty, field_ty)?);
+        for (((code, ty), (_, field_ty)), expr) in values.iter().zip(&info.fields).zip(&exprs) {
+            let code = self.coerce(code, ty, field_ty)?;
+            codes.push(self.retained_value(expr, &code, field_ty));
         }
         self.gen_variant_construct(&info, &codes)
     }
@@ -5909,12 +5910,15 @@ impl<'a> Codegen<'a> {
     /// other element must match it exactly (no implicit widening, same as
     /// everywhere else in this backend). An empty literal (`[]`) has no
     /// element to infer from and isn't supported.
-    /// A value stored in a wrapper (`Ok`, `Err`, `Some`) keeps its own reference. A borrowed managed value (a local, a field
+    /// A value stored in a wrapper (`Ok`, `Err`, `Some`) or in a variant of an enum keeps its own reference. A borrowed managed value (a local, a field
     /// or an index) gains one, so the wrapper stays valid when that local is released; a fresh value is transferred as it is.
     fn retained_payload(&mut self, arg: &Arg, code: &str, ty: &CType) -> String {
-        let expr = match arg {
-            Arg::Positional(e) | Arg::Named(_, e) => e,
-        };
+        match arg {
+            Arg::Positional(e) | Arg::Named(_, e) => self.retained_value(e, code, ty),
+        }
+    }
+
+    fn retained_value(&mut self, expr: &Expr, code: &str, ty: &CType) -> String {
         match retain_managed_value("__payload", ty) {
             Some(retain) if borrowed_reference_expr(expr) => {
                 format!(
@@ -8136,7 +8140,8 @@ impl<'a> Codegen<'a> {
         // other calls borrow reference-like parameters for the call duration.
         // Fresh managed arguments therefore need a caller-owned temporary so
         // it can be released after the call without touching named locals.
-        let owned = if matches!(name, "drop" | "select") {
+        let owned = if matches!(name, "drop" | "select") && !self.function_decls.contains_key(name)
+        {
             OwnedCallArgs {
                 codes: arg_codes.clone(),
                 temporaries: Vec::new(),
@@ -8330,7 +8335,7 @@ impl<'a> Codegen<'a> {
                     let field_ty = variant.fields[next_positional].1.clone();
                     let (code, ty) = self.gen_expr_hint(expr, Some(field_ty.clone()))?;
                     let code = self.coerce(&code, &ty, &field_ty)?;
-                    codes[next_positional] = Some(code);
+                    codes[next_positional] = Some(self.retained_value(expr, &code, &field_ty));
                     next_positional += 1;
                 }
                 Arg::Named(field_name, expr) => {
@@ -8347,7 +8352,7 @@ impl<'a> Codegen<'a> {
                     let field_ty = variant.fields[index].1.clone();
                     let (code, ty) = self.gen_expr_hint(expr, Some(field_ty.clone()))?;
                     let code = self.coerce(&code, &ty, &field_ty)?;
-                    codes[index] = Some(code);
+                    codes[index] = Some(self.retained_value(expr, &code, &field_ty));
                 }
             }
         }

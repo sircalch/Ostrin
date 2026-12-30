@@ -25435,6 +25435,213 @@ fn main() -> Void {
     assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
 }
 
+/// Runs a program in the interpreter and as a native program, which must print the same and free all its memory.
+fn assert_native_agrees_without_leaks(name: &str, source: &str, expected: &str) {
+    let file = temp_source(name, source);
+    let interpreted = run(&["--run", &file]);
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    let exe = temp_artifact(&format!("{name}.exe"));
+    let compile = run(&["--compile", "--leak-check", "--out", &exe, &file]);
+    if skip_if_no_c_compiler(&compile) {
+        return;
+    }
+    assert!(compile.status.success(), "{}", stderr(&compile));
+    let native = Command::new(&exe).output().expect("run native program");
+    let _ = fs::remove_file(&exe);
+    assert_eq!(
+        stdout(&native).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&native)
+    );
+    assert!(
+        stderr(&native).contains("live_allocations=0"),
+        "{}",
+        stderr(&native)
+    );
+}
+
+/// A variant keeps its own reference to a local stored in it. Native programs used to read freed memory.
+#[test]
+fn a_variant_keeps_the_locals_stored_in_it() {
+    assert_native_agrees_without_leaks(
+        "a_variant_keeps_the_locals_stored_in_it",
+        r#"enum Msg {
+    None2
+    Text(body: String)
+    Many(items: List<Int>)
+    Wrap(inner: Msg)
+}
+record Box {
+    mut m: Msg
+}
+fn show(m: Msg) -> String {
+    match m {
+        None2 => "none",
+        Text(body) => body,
+        Many(items) => items.length().to_string(),
+        Wrap(inner) => "w" + show(inner),
+    }
+}
+fn make(k: Int) -> Msg {
+    s = "k" + k.to_string()
+    if k == 0 { return Text(s) }
+    xs = [k, k + 1]
+    if k == 1 { return Many(xs) }
+    m = match k {
+        2 => Text(s),
+        3 => Many(xs),
+        _ => None2,
+    }
+    m
+}
+fn main() -> Void {
+    mut keep = [make(0), make(1), make(2), make(3), make(4)]
+    for i in 0 until 6 {
+        t = "v" + i.to_string()
+        m = match i % 3 {
+            0 => Text(t),
+            1 => Text(body: t),
+            other => Wrap(Text(t + "!")),
+        }
+        b = Box { m: m }
+        b2 = match m {
+            Text(body) => Wrap(b.m),
+            other => Wrap(other),
+        }
+        keep.push(b2)
+        keep.push(Wrap(keep[i]))
+    }
+    for m in keep { print(show(m)) }
+}
+"#,
+        "k0\n2\nk2\n2\nnone\nwv0\nwk0\nwv1\nw2\nwwv2!\nwk2\nwv3\nw2\nwv4\nwnone\nwwv5!\nwwv0\n",
+    );
+}
+
+/// The same when the arms of a `match` build the new value from the old one.
+#[test]
+fn a_match_can_wrap_the_value_it_replaces() {
+    assert_native_agrees_without_leaks(
+        "a_match_can_wrap_the_value_it_replaces",
+        r#"enum Tree {
+    Leaf
+    Num(value: Int)
+    Add(left: Tree, right: Tree)
+    Neg(Tree)
+}
+fn main() -> Void {
+    mut last = Leaf
+    for i in 0 until 5 {
+        last = match last {
+            Leaf => Num(i),
+            Num(value) => if value > 1 { Add(last, Leaf) } else { Num(value + 2) },
+            other => Neg(other),
+        }
+    }
+    print(last)
+}
+"#,
+        "Neg(Neg(Add(left: Num(value: 2), right: Leaf)))\n",
+    );
+}
+
+/// Values of a generic enum are released too, and may be stored in other values.
+#[test]
+fn generic_enum_values_are_retained_and_released() {
+    assert_native_agrees_without_leaks(
+        "generic_enum_values_are_retained_and_released",
+        r#"enum Tree<T> {
+    Nil
+    Cons(head: T, tail: Tree<T>)
+}
+enum Item {
+    Name(String)
+    Pair(a: Item, b: Item)
+}
+record Holder {
+    name: String
+    mut item: Item
+}
+fn count(t: Tree<String>) -> Int {
+    match t {
+        Nil => 0,
+        Cons(head, tail) => head.length() + count(tail),
+    }
+}
+fn text(i: Item) -> String {
+    match i {
+        Name(s) => s,
+        Pair(a, b) => text(a) + text(b),
+    }
+}
+fn build(n: Int) -> Tree<String> {
+    mut t: Tree<String> = Nil
+    for i in 0 until n {
+        word = "w" + i.to_string()
+        t = Cons(word, t)
+        t = Cons(head: word, tail: t)
+    }
+    t
+}
+fn wrap(h: Holder) -> Item { Pair(h.item, Name(h.name)) }
+fn main() -> Void {
+    t = build(12)
+    print(count(t))
+    print(count(Cons("x", t)))
+    mut h = Holder { name: "h" + 1.to_string(), item: Name("q" + 2.to_string()) }
+    for i in 0 until 3 { h.item = wrap(h) }
+    print(text(h.item))
+    items = [wrap(h), h.item]
+    print(text(Pair(items[0], items[1])))
+}
+"#,
+        "52\n53\nq2h1h1h1\nq2h1h1h1h1q2h1h1h1\n",
+    );
+}
+
+/// A declared function wins over a built-in of the same name in the checker, the interpreter and native programs.
+#[test]
+fn declared_functions_win_over_built_ins() {
+    assert_native_agrees_without_leaks(
+        "declared_functions_win_over_built_ins",
+        r#"record Node {
+    v: Int
+}
+fn abs(x: Float) -> Float { 0.0 - x }
+fn pow(a: Int, b: Int) -> Int { a * 100 + b }
+fn hash(s: String) -> Int { s.length() }
+fn clone(n: Int) -> Int { n + 1 }
+fn sum(nodes: List<Node>) -> Int {
+    mut t = 0
+    for n in nodes { t = t + n.v }
+    t
+}
+fn norm_pdf(x: Float, m: Float, s: Float) -> Float { x + m + s }
+fn args() -> List<String> { ["mine"] }
+fn assert(ok: Bool, why: String) -> String { if ok { "fine" } else { why } }
+fn main() -> Void {
+    print(abs(2.5))
+    print(hash("four"))
+    print(sum([Node { v: 3 }, Node { v: 4 }]))
+    print(norm_pdf(1.0, 2.0, 3.0))
+    print(args())
+    print(assert(1 > 2, "no"))
+    mut t = 0
+    for i in 0 until 3 { t = t + pow(i, i) + clone(i) }
+    print(t)
+    print([1, 2].map(fn(x) { pow(x, 0) }))
+}
+"#,
+        "-2.5\n4\n7\n6\n[mine]\nno\n309\n[100, 200]\n",
+    );
+}
+
 /// Records, enums, methods, `match` and texts inside a loop, which the interpreter runs on its register machine.
 #[test]
 fn records_and_enums_in_loops_agree_with_native() {

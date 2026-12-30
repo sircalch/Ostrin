@@ -4122,17 +4122,20 @@ impl Checker {
         // built-ins of the same name; it is called through its value below.
         let shadowed = matches!(callee.unlocated(), Expr::Ident(name) if scope.contains_key(name));
         if let (Expr::Ident(name), false) = (callee.unlocated(), shadowed) {
-            if let Some(return_type) = check_builtin_call(
-                name,
-                &arg_types,
-                &mut self.errors,
-                &self.record_derives,
-                &self.record_fields,
-                &self.enum_derives,
-                &self.enum_variants,
-                &self.variant_fields,
-            ) {
-                return return_type;
+            // A function the program declares wins over a built-in of the same name; `print` is the exception.
+            if name == "print" || !self.functions.contains_key(name) {
+                if let Some(return_type) = check_builtin_call(
+                    name,
+                    &arg_types,
+                    &mut self.errors,
+                    &self.record_derives,
+                    &self.record_fields,
+                    &self.enum_derives,
+                    &self.enum_variants,
+                    &self.variant_fields,
+                ) {
+                    return return_type;
+                }
             }
             if let Some(owner) = self.variant_owners.get(name).cloned() {
                 let Some(order) = self.constructor_argument_order(name, args) else {

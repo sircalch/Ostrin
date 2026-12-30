@@ -3263,6 +3263,12 @@ impl Interpreter {
             _ => None,
         };
         if let Some(name) = global_callee {
+            // A declared function wins over a built-in of the same name, as in native programs; `print` is the exception.
+            if name != "print" {
+                if let Some(f) = self.functions.get(name).cloned() {
+                    return self.call_user_function_with_args(&f, args, env.clone());
+                }
+            }
             match name.as_str() {
                 "print" => {
                     let v = self.eval_arg(&args[0], env)?;
@@ -3596,9 +3602,6 @@ impl Interpreter {
             }
             if let Some(enum_name) = self.variant_to_enum.get(name).cloned() {
                 return self.construct_variant(&enum_name, name, args, env, explicit_type_args);
-            }
-            if let Some(f) = self.functions.get(name).cloned() {
-                return self.call_user_function_with_args(&f, args, env.clone());
             }
             // Regression / distributions on Array<Float> (a user function of the same name wins, above).
             if regress::is_regress(name, args.len()) {

@@ -362,9 +362,16 @@ impl Emitter<'_> {
             if !c_compatible(&self.c_type(&arg.value.ty)?, want) {
                 return Err(());
             }
+            let mut code = self.expr(&arg.value)?;
+            // The variant keeps a reference of its own to a value that someone else holds.
+            if Self::borrowed_expr(&arg.value) {
+                if let Some(retain) = self.retain_managed_value("__payload", &arg.value.ty) {
+                    code = format!("({{ {want} __payload = {code}; {retain}; __payload; }})");
+                }
+            }
             inits.push(format!(
                 ".{field} = {}",
-                crate::codegen::enum_field_init(&self.expr(&arg.value)?, &v.enum_name, want)
+                crate::codegen::enum_field_init(&code, &v.enum_name, want)
             ));
         }
         Ok(format!(
