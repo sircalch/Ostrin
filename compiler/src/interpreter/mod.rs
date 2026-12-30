@@ -2363,7 +2363,11 @@ impl Interpreter {
                 return json!({ "result": format!("parse error: {}", error.message), "variablesReference": 0 })
             }
         };
-        match self.eval_expr(&expr, &env) {
+        // This syntax tree lives only until the end of this call, so nothing about it may be remembered by address.
+        let outer = std::mem::replace(&mut self.in_declared_body, false);
+        let result = self.eval_expr(&expr, &env);
+        self.in_declared_body = outer;
+        match result {
             Ok(value) => json!({ "result": format!("{value}"), "variablesReference": 0 }),
             Err(RuntimeError::Error(message)) => {
                 json!({ "result": format!("error: {message}"), "variablesReference": 0 })
