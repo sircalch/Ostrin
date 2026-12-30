@@ -4334,7 +4334,7 @@ globalThis.OSTRIN_PROVENANCE = Object.freeze({
     "project": {
       "lockfile": {
         "path": "ostrin.lock",
-        "sha256": "sha256:a29ef627492486852d4b2ece182cb993211e97b822fe216c5b0a706a065dee82"
+        "sha256": "sha256:d7d80a3feae21b91fb4364ecdf32b9905505320593def1c09d68d579902dfa87"
       },
       "manifest": {
         "path": "ostrin.toml",
