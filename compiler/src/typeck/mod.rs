@@ -2469,9 +2469,8 @@ impl Checker {
                 let mut elem = Ty::Unknown;
                 for it in items {
                     let t = self.infer_expr(it, scope);
-                    if elem == Ty::Unknown {
-                        elem = t;
-                    }
+                    // `[None, Some(1)]`: a later element fills what the first ones leave open.
+                    elem = refine_expected_type(&elem, &t);
                 }
                 Ty::List(Box::new(elem))
             }
@@ -2479,9 +2478,8 @@ impl Checker {
                 let mut elem = Ty::Unknown;
                 for it in items {
                     let t = self.infer_expr(it, scope);
-                    if elem == Ty::Unknown {
-                        elem = t;
-                    }
+                    // `[None, Some(1)]`: a later element fills what the first ones leave open.
+                    elem = refine_expected_type(&elem, &t);
                 }
                 let ty = Ty::Set(Box::new(elem));
                 self.validate_collection_bounds(&ty);

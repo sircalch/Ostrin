@@ -79,6 +79,12 @@
 - Replacing the field that holds a list while a loop goes over it no longer frees the list in native programs.
   The loop copies the list only when its body, or a function that it calls, can change elements or replace the
   list; appending needs no copy.
+- Patterns test every part of a value in native programs. A literal inside `Some`, `Ok`, `Err`, a record or a variant,
+  as in `Some(3) => ...`, matched any value there.
+- An enum can hold an `Option` or a `Result`, and they can hold the enum; native programs with both did not compile.
+- A list takes its type from all its elements: `[None, Some(1)]` and `[Nil, One(1)]` work in native programs too.
+- Patterns accept negative numbers and ranges of characters and texts: `-5 to -1 => ...`, `'a' to 'f' => ...`. The
+  interpreter compares large integers exactly in ranges.
 - `unwrap_or` and `ok_or` evaluate their argument only when there is no value, also in native programs.
 - `drop` in a native program no longer frees memory that another variable, or the caller, still uses.
 - Native programs release the value made for a `match` when an arm leaves early, the payload taken with `try`, and the
@@ -342,7 +348,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 544-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 549-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

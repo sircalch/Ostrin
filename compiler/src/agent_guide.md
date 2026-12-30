@@ -119,7 +119,8 @@ moved 1.5
 3
 ```
 
-`match` must cover every case. Use `_ => ...` for the rest.
+`match` must cover every case. Use `_ => ...` for the rest. Literals and ranges work anywhere in a pattern:
+`Some(3)`, `-5 to -1`, `'a' to 'f'`.
 
 ## Lists, maps and sets
 

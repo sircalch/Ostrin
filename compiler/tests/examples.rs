@@ -26875,6 +26875,238 @@ t0d0
     );
 }
 
+/// `Some(3)` matched any `Some` in native programs, and so did other literals inside a wrapper, a record or a variant.
+#[test]
+fn native_patterns_test_every_part() {
+    assert_every_emitter_agrees(
+        "native_patterns_test_every_part",
+        r#"enum K {
+    Dot
+    Num(Int)
+    Rect(w: Int, h: Int)
+    Text(String)
+    Two(K, K)
+    May(value: Option<Int>)
+    Res(Result<Int, String>)
+    Box(p: P)
+}
+record P {
+    x: Int
+    s: String
+    k: Option<Int>
+}
+enum G<T> {
+    Nil
+    One(T)
+    Pair(a: T, b: G<T>)
+}
+fn opt(o: Option<Int>) -> String { match o { Some(3) => "three", Some(4 to 6) => "4-6", Some(n) if n < 0 => "neg ${n}", None => "none", Some(n) => "n${n}", } }
+fn opts(o: Option<String>) -> String { match o { Some("a") => "is a", Some(s) => s, None => "none", } }
+fn oopt(o: Option<Option<Int>>) -> String { match o { Some(None) => "some none", Some(Some(1)) => "one", Some(Some(n)) => "n${n}", None => "none", } }
+fn res(r: Result<Int, String>) -> String { match r { Ok(1) => "ok1", Ok(n) => "ok${n}", Err("bad") => "BAD", Err(e) => e, } }
+fn rec(p: P) -> String { match p { P(x: 1, s: a, k: _) => "one " + a, P(x: _, s: "z", k: _) => "z", P(x: n, s: _, k: Some(5)) => "five ${n}", P(x: _, s: _, k: None) => "nok", _ => "other", } }
+fn kk(k: K) -> String {
+    match k {
+        Dot => "dot",
+        Num(1) => "one",
+        Num(n) => "num${n}",
+        Rect(h: 4, w: _) => "h4",
+        Rect(h: b, w: a) => "w${a} h${b}",
+        Text("hi") => "HI",
+        Text(t) => t,
+        Two(Dot, Text("x")) => "dot x",
+        Two(Num(a), Num(b)) => "sum ${a + b}",
+        Two(Two(_, Dot), _) => "deep",
+        Two(_, _) => "two",
+        May(value: Some(2)) => "may2",
+        May(value: None) => "maynone",
+        May(value: Some(n)) => "may${n}",
+        Res(Ok(1)) => "res1",
+        Res(Err(e)) => "res " + e,
+        Res(_) => "res?",
+        Box(p: P(x: 1, s: _, k: _)) => "box1",
+        Box(p) => "box " + p.s,
+    }
+}
+fn g(v: G<Int>) -> String { match v { Nil => "nil", One(1) => "g1", One(n) => "g${n}", Pair(a: 1, b: Nil) => "1nil", Pair(a: a, b: One(b)) => "${a},${b}", Pair(a: _, b: _) => "pair", } }
+fn text(s: String) -> Int { match s { "a" => 1, "b" => 2, _ => 0, } }
+fn main() -> Void {
+    for i in [3, 5, -2, 9] { print(opt(Some(i))) }
+    print(opt(None))
+    print(opts(Some("a")) + opts(Some("b")) + opts(None))
+    print(oopt(Some(None)) + oopt(Some(Some(1))) + oopt(Some(Some(7))) + oopt(None))
+    print(res(Ok(1)) + res(Ok(2)) + res(Err("bad")) + res(Err("e")))
+    print(rec(P { x: 1, s: "q", k: None }) + rec(P { x: 2, s: "z", k: None }) + rec(P { x: 3, s: "q", k: Some(5) }) + rec(P { x: 3, s: "q", k: None }) + rec(P { x: 3, s: "q", k: Some(1) }))
+    ks = [Dot, Num(1), Num(8), Rect(w: 4, h: 3), Rect(w: 3, h: 4), Text("hi"), Text("yo"), Two(Dot, Text("x")), Two(Dot, Text("y")), Two(Num(2), Num(5)), Two(Two(Dot, Dot), Dot), May(value: Some(2)), May(value: None), May(value: Some(6)), Res(Ok(1)), Res(Ok(3)), Res(Err("no")), Box(p: P { x: 1, s: "b", k: None }), Box(p: P { x: 2, s: "c", k: None })]
+    for k in ks { print(kk(k)) }
+    print(g(Nil) + g(One(1)) + g(One(4)) + g(Pair(a: 1, b: Nil)) + g(Pair(a: 2, b: One(3))) + g(Pair(a: 2, b: Nil)))
+    print(text("a") + text("b") * 10 + text("c"))
+}
+"#,
+        r#"three
+4-6
+neg -2
+n9
+none
+is abnone
+some noneonen7none
+ok1ok2BADe
+one qzfive 3nokother
+dot
+one
+num8
+w4 h3
+h4
+HI
+yo
+dot x
+two
+sum 7
+deep
+may2
+maynone
+may6
+res1
+res?
+res no
+box1
+box c
+nilg1g41nil2,3pair
+21
+"#,
+    );
+}
+
+/// The C type of a wrapper has to come before the enum that holds it, and the other way round.
+#[test]
+fn enums_can_hold_options_and_results() {
+    assert_every_emitter_agrees(
+        "enums_can_hold_options_and_results",
+        r#"enum E {
+    A(Option<String>)
+    B(List<Option<Int>>)
+    C(Result<List<Int>, String>)
+    D(Option<E>)
+}
+record H {
+    e: E
+    o: Option<E>
+}
+fn f(e: E) -> String {
+    match e {
+        A(Some("x")) => "X",
+        A(Some(s)) => s,
+        A(None) => "-",
+        B(l) => "${l.length()}",
+        C(Ok(l)) => "${l}",
+        C(Err(s)) => s,
+        D(Some(A(Some(s)))) => "deep " + s,
+        D(Some(other)) => "D" + f(other),
+        D(None) => "Dnone",
+    }
+}
+fn main() -> Void {
+    es = [A(Some("x")), A(Some("q" + 1.to_string())), A(None), B([Some(1), None]), C(Ok([1, 2])), C(Err("err")), D(Some(A(Some("w" + 2.to_string())))), D(Some(D(None))), D(None)]
+    for e in es { print(f(e)) }
+    h = H { e: es[1], o: Some(es[6]) }
+    print(match h { H(e: A(Some(s)), o: Some(D(_))) => s, _ => "no", })
+    print(match h.o { Some(e) => f(e), None => "none", })
+    print(es)
+}
+"#,
+        r#"X
+q1
+-
+2
+[1, 2]
+err
+deep w2
+DDnone
+Dnone
+q1
+deep w2
+[A(Some(x)), A(Some(q1)), A(None), B([Some(1), None]), C(Ok([1, 2])), C(Err(err)), D(Some(A(Some(w2)))), D(Some(D(None))), D(None)]
+"#,
+    );
+}
+
+/// `Nil` and `None` alone do not say what they could hold.
+#[test]
+fn a_list_takes_its_type_from_all_its_elements() {
+    assert_every_emitter_agrees(
+        "a_list_takes_its_type_from_all_its_elements",
+        r#"enum G<T> {
+    Nil
+    One(T)
+    Pair(a: T, b: G<T>)
+}
+fn g(v: G<Int>) -> Int { match v { Nil => 0, One(n) => n, Pair(a: a, b: b) => a + g(b), } }
+fn main() -> Void {
+    xs = [Nil, One(1), Pair(a: 2, b: One(3))]
+    mut t = 0
+    for v in xs { t = t + g(v) }
+    print(t)
+    mut v = One(3)
+    v = Nil
+    print(g(v))
+}
+"#,
+        r#"6
+0
+"#,
+    );
+}
+
+/// The same with `Option` and `Result`.
+#[test]
+fn a_list_of_wrappers_takes_its_type_from_all_its_elements() {
+    assert_every_emitter_agrees(
+        "a_list_of_wrappers_takes_its_type_from_all_its_elements",
+        r#"fn main() -> Void {
+    xs = [None, Some(1), None]
+    print(xs)
+    ys = [Ok(1), Err("a")]
+    print(ys)
+
+
+    z = if xs.length() > 1 { None } else { Some("s") }
+    print(z)
+}
+"#,
+        r#"[None, Some(1), None]
+[Ok(1), Err(a)]
+None
+"#,
+    );
+}
+
+/// Ranges of integers compare exactly, however large.
+#[test]
+fn patterns_accept_signs_and_ranges_of_letters() {
+    assert_every_emitter_agrees(
+        "patterns_accept_signs_and_ranges_of_letters",
+        r#"fn kind(c: Char) -> Int { match c { 'a' => 1, 'b' to 'd' => 2, _ => 0, } }
+fn f(x: Float) -> String { match x { 1.5 => "a", 2.0 to 3.0 => "b", _ => "c", } }
+fn s8(x: Int) -> String { match x { -1 => "m", 0 => "z", _ => "p", } }
+fn main() -> Void {
+    print(kind('a') + kind('c') * 10 + kind('z'))
+    print(f(1.5) + f(2.5) + f(9.0))
+    print(s8(-1) + s8(0) + s8(4))
+    print(far(9007199254740993) + far(9007199254740992) + far(-1))
+    print(word("c") + word("z"))
+}
+fn far(n: Int) -> String { match n { 0 to 9007199254740992 => "in", _ => "out", } }
+fn word(s: String) -> String { match s { "a" to "f" => "low", _ => "high", } }
+"#,
+        r#"21
+abc
+mzp
+outinout
+lowhigh
+"#,
+    );
+}
+
 /// Replacing the field that holds the list, inside the loop, used to free the list that native code was reading.
 #[test]
 fn a_loop_keeps_the_list_whose_field_is_replaced() {

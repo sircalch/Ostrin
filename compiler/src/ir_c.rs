@@ -333,6 +333,7 @@ fn scalar_pattern_value_code(value: &IrScalarValue) -> String {
         IrScalarValue::Float(value) => format!("{value:?}"),
         IrScalarValue::Float32(value) => format!("((float){value:e}f)"),
         IrScalarValue::Bool(value) => value.to_string(),
+        IrScalarValue::Str(value) => crate::codegen::c_string_literal(value),
     }
 }
 
@@ -554,6 +555,18 @@ fn enum_scalar_pattern_code(
     records: &RecordFields,
 ) -> Option<String> {
     let (path, ty, condition) = match pattern {
+        IrScalarPattern::Literal {
+            path,
+            value: value @ IrScalarValue::Str(_),
+            ty,
+        } => (
+            path,
+            ty,
+            format!(
+                "&& strcmp({{value}}, {}) == 0",
+                scalar_pattern_value_code(value)
+            ),
+        ),
         IrScalarPattern::Literal { path, value, ty } => {
             (path, ty, format!("== {}", scalar_pattern_value_code(value)))
         }
@@ -597,6 +610,14 @@ fn direct_scalar_pattern_code(
     pattern: &IrScalarPattern,
 ) -> Option<String> {
     match pattern {
+        IrScalarPattern::Literal {
+            path,
+            value: value @ IrScalarValue::Str(_),
+            ty,
+        } if path.is_empty() && ty == subject_ty => Some(format!(
+            "strcmp({subject_code}, {}) == 0",
+            scalar_pattern_value_code(value)
+        )),
         IrScalarPattern::Literal { path, value, ty } if path.is_empty() && ty == subject_ty => {
             Some(format!(
                 "({subject_code}) == {}",
@@ -4716,7 +4737,7 @@ fn emit_instruction(
                 _ if pattern == "Wildcard" => "true".to_string(),
                 _ if matches!(
                     subject_ty,
-                    Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_) | Ty::Bool
+                    Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_) | Ty::Bool | Ty::String
                 ) && !scalar_tests.is_empty() =>
                 {
                     scalar_tests

@@ -1479,6 +1479,24 @@ impl Parser {
         Ok(Expr::Match(Box::new(scrutinee), arms))
     }
 
+    /// A literal in a pattern, with its sign.
+    fn parse_pattern_literal(&mut self) -> PResult<Expr> {
+        if !self.eat(&TokenKind::Minus) {
+            return self.parse_primary();
+        }
+        if !matches!(
+            self.peek().kind,
+            TokenKind::IntLiteral(_)
+                | TokenKind::SizedIntLiteral(..)
+                | TokenKind::FloatLiteral(_)
+                | TokenKind::Float32Literal(_)
+        ) {
+            return Err(self.error("expected a number after '-' in a pattern"));
+        }
+        let literal = self.parse_primary()?;
+        Ok(Expr::Unary(UnaryOp::Neg, Box::new(literal)))
+    }
+
     fn parse_pattern(&mut self) -> PResult<Pattern> {
         if self.eat(&TokenKind::Underscore) {
             return Ok(Pattern::Wildcard);
@@ -1491,13 +1509,14 @@ impl Parser {
             | TokenKind::StringLiteral(_)
             | TokenKind::CharLiteral(_)
             | TokenKind::True
-            | TokenKind::False => {
-                let lit = self.parse_primary()?;
+            | TokenKind::False
+            | TokenKind::Minus => {
+                let lit = self.parse_pattern_literal()?;
                 if self.eat(&TokenKind::To) {
-                    let end = self.parse_primary()?;
+                    let end = self.parse_pattern_literal()?;
                     Ok(Pattern::Range(lit, RangeKind::To, end))
                 } else if self.eat(&TokenKind::Until) {
-                    let end = self.parse_primary()?;
+                    let end = self.parse_pattern_literal()?;
                     Ok(Pattern::Range(lit, RangeKind::Until, end))
                 } else {
                     Ok(Pattern::Literal(lit))
