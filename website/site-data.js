@@ -6,10 +6,10 @@ globalThis.OSTRIN_SITE_FACTS = Object.freeze({
   "releaseUrl": "https://github.com/sircalch/Ostrin/releases/tag/v0.3.0",
   "publishedVersion": "0.3.0",
   "publishedReleaseUrl": "https://github.com/sircalch/Ostrin/releases/tag/v0.3.0",
-  "designDocs": "34",
+  "designDocs": "35",
   "examples": "369",
   "experimentBundles": "30",
-  "integrationTests": "563",
+  "integrationTests": "566",
   "differentialTests": "6",
   "unitTests": "42"
 });

@@ -28,6 +28,14 @@
 - The interpreter runs numeric functions and loops (`Int`, `Float`, `Bool` and lists of them) on a register machine
   instead of walking the syntax tree. Typical numeric programs run about 8 to 40 times faster, with the same results and
   error messages. Endless recursion in such a function is now an error instead of a crash.
+- Tasks can pause. A task that waits in `receive`, `select`, `join` or at the end of a `spawn_scope` lets the others go on
+  and continues later, so tasks can answer each other through channels without `--native-threads`, in the interpreter and
+  in native programs. The order is the same in every run. WebAssembly keeps the old behavior, with its error.
+- Native channels hold what their items carry inside an option, an enum or a result. Sending one from a variable read
+  freed memory, and sending a value made for the call leaked it.
+- In the interpreter, a `for` over a channel can use the records it receives: it said that they had been moved away.
+- In the interpreter, cancelling a task that waits for its `spawn_scope` reaches the children, and tasks that ended are
+  forgotten: programs that start many are no longer slower the longer they run.
 - In native programs, a `receive` that no task can answer is an error, as in the interpreter. It returned `None`, which
   means that the channel was closed, so a program could go on with a wrong result. `join`, `receive` and `select` now
   run waiting tasks in the interpreter's order.
@@ -359,7 +367,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 563-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 566-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

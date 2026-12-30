@@ -13,6 +13,10 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 serde_json = "1.0"
 sha2 = "0.10"
 
+# Gives each task of the interpreter a stack of its own, so that it can pause. WebAssembly has no stacks to switch.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+corosensei = "0.3.4"
+
 # The interpreter's calls and loops run measurably faster with cross-crate inlining and one codegen unit.
 [profile.release]
 lto = "thin"

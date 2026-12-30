@@ -6595,7 +6595,7 @@ fn native_ir_emitter_handles_yield_with_task_runtime() {
     );
     let source = stdout(&emitted);
     assert!(source.contains("ostrin_select_wait()"));
-    assert!(source.contains("ostrin_poll_one()"));
+    assert!(source.contains("ostrin_yield()"));
     assert!(source.contains("ostrin_task_checkpoint()"));
 }
 
@@ -28366,50 +28366,19 @@ fn native_waits_run_tasks_in_the_interpreter_order() {
     );
 }
 
-/// A `receive` that nobody can answer is an error in native programs too: `None` means that the channel was closed.
+/// A `receive` that nobody can answer is an error in both engines: `None` means that the channel was closed.
 #[test]
 fn a_native_receive_that_cannot_end_is_an_error() {
     let source = r#"fn main() -> Void {
-    first = channel<Int>()
-    second = channel<Int>()
-    done = channel<Int>()
-    producer = spawn {
-        for i in 1 to 4 {
-            first.send(i)
-            done.receive()
-        }
-        first.close()
-    }
-    middle = spawn {
-        mut go = true
-        while go {
-            match first.receive() {
-                Some(v) => { second.send(v * v) },
-                None => { go = false },
-            }
-        }
-        second.close()
-    }
-    last = spawn {
-        mut total = 0
-        mut go = true
-        while go {
-            match second.receive() {
-                Some(v) => {
-                    total += v
-                    done.send(v)
-                },
-                None => { go = false },
-            }
-        }
-        total
-    }
-    print(last.join())
+    empty = channel<Int>()
+    t = spawn { empty.receive() }
+    print(t.join())
+    print("end")
 }
 "#;
     let file = temp_source("receive_without_sender", source);
     let interpreted = run(&["--run", &file]);
-    assert!(stderr(&interpreted).contains("channel receive would block"));
+    assert!(stderr(&interpreted).contains("task join would block"));
     for variables in [&[][..], &["OSTRIN_NO_IR_CODEGEN", "OSTRIN_NO_HIR_CODEGEN"]] {
         let exe = temp_artifact("receive_without_sender.exe");
         let compile = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
@@ -28426,7 +28395,7 @@ fn a_native_receive_that_cannot_end_is_an_error() {
         assert!(!native.status.success(), "{}", stdout(&native));
         assert_eq!(stdout(&native), "");
         assert!(
-            stderr(&native).contains("channel receive would block: no runnable task remains"),
+            stderr(&native).contains("task join would block: no runnable task remains"),
             "{}",
             stderr(&native)
         );
@@ -28473,5 +28442,362 @@ fn a_cancelled_task_can_return_a_child() {
 }
 "#,
         "true\nend\n",
+    );
+}
+
+/// Two tasks answer each other through channels, which needs both to stop in the middle and go on.
+#[test]
+fn tasks_that_wait_let_others_go_on() {
+    assert_every_emitter_agrees(
+        "tasks_ping_pong",
+        r#"fn main() -> Void {
+    ping = channel<Int>()
+    pong = channel<Int>()
+    a = spawn {
+        for i in 0 until 3 {
+            ping.send(i)
+            print("a got ${pong.receive()}")
+        }
+    }
+    b = spawn {
+        for i in 0 until 3 {
+            print("b got ${ping.receive()}")
+            pong.send(i * 10)
+        }
+    }
+    a.join()
+    b.join()
+}
+"#,
+        "b got Some(0)\na got Some(0)\nb got Some(1)\na got Some(10)\nb got Some(2)\na got Some(20)\n",
+    );
+    assert_every_emitter_agrees(
+        "tasks_in_a_chain",
+        r#"fn main() -> Void {
+    first = channel<Int>()
+    second = channel<Int>()
+    done = channel<Int>()
+    producer = spawn {
+        for i in 1 to 4 {
+            first.send(i)
+            done.receive()
+        }
+        first.close()
+    }
+    middle = spawn {
+        mut go = true
+        while go {
+            match first.receive() {
+                Some(v) => { second.send(v * v) },
+                None => { go = false },
+            }
+        }
+        second.close()
+    }
+    last = spawn {
+        mut total = 0
+        mut go = true
+        while go {
+            match second.receive() {
+                Some(v) => {
+                    total += v
+                    done.send(v)
+                },
+                None => { go = false },
+            }
+        }
+        total
+    }
+    print(last.join())
+}
+"#,
+        "30\n",
+    );
+    assert_every_emitter_agrees(
+        "tasks_ask_a_server",
+        r#"record Ask {
+    question: String
+    reply: Channel<String>
+}
+
+fn main() -> Void {
+    asks = channel<Ask>()
+    server = spawn {
+        mut served = 0
+        mut open = true
+        while open {
+            match asks.receive() {
+                Some(ask) => {
+                    served += 1
+                    ask.reply.send("answer to ${ask.question} (${served})")
+                },
+                None => { open = false },
+            }
+        }
+        served
+    }
+    clients = [1, 2, 3].map(fn(id) {
+        spawn {
+            mut last = ""
+            for round in 0 until 3 {
+                reply = channel<String>()
+                asks.send(Ask { question: "q${id}.${round}", reply: reply })
+                match reply.receive() {
+                    Some(text) => { last = text },
+                    None => { last = "none" },
+                }
+            }
+            last
+        }
+    })
+    for client in clients {
+        print(client.join())
+    }
+    asks.close()
+    print(server.join())
+}
+"#,
+        "answer to q1.2 (9)\nanswer to q2.2 (6)\nanswer to q3.2 (7)\n9\n",
+    );
+    assert_every_emitter_agrees(
+        "tasks_select",
+        r#"fn main() -> Void {
+    a = channel<Int>()
+    b = channel<Int>()
+    out = channel<Int>()
+    adder = spawn {
+        mut total = 0
+        for i in 0 until 4 {
+            match select([a, b]) {
+                Some(v) => {
+                    total += v
+                    out.send(total)
+                },
+                None => print("closed"),
+            }
+        }
+        total
+    }
+    feeder = spawn {
+        for i in 1 to 4 {
+            if i % 2 == 0 { a.send(i) } else { b.send(i * 10) }
+            match out.receive() {
+                Some(v) => print("total ${v}"),
+                None => print("none"),
+            }
+        }
+    }
+    spawn_scope {
+        spawn { print("in scope") }
+    }
+    feeder.join()
+    print(adder.join())
+    waiting = spawn {
+        match a.receive() {
+            Some(v) => print("got ${v}"),
+            None => print("none"),
+        }
+    }
+    yield()
+    print(waiting.cancel())
+    print("end")
+}
+"#,
+        "in scope\ntotal 10\ntotal 12\ntotal 42\ntotal 46\n46\ntrue\nend\n",
+    );
+    assert_every_emitter_agrees(
+        "tasks_wait_in_a_scope",
+        r#"fn main() -> Void {
+    ask = channel<Int>()
+    answer = channel<Int>()
+    helper = spawn {
+        for q in ask { answer.send(q * 2) }
+        "helper ended"
+    }
+    worker = spawn {
+        spawn_scope {
+            for i in 1 to 3 {
+                spawn {
+                    ask.send(i)
+                    print("answer ${answer.receive().unwrap_or(0)}")
+                }
+            }
+        }
+        ask.close()
+        "scope ended"
+    }
+    print(worker.join())
+    print(helper.join())
+}
+"#,
+        "answer 2\nanswer 4\nanswer 6\nscope ended\nhelper ended\n",
+    );
+    assert_every_emitter_agrees(
+        "a_loop_over_a_channel_owns_its_records",
+        r#"record Ask {
+    question: String
+    reply: Channel<String>
+}
+
+fn main() -> Void {
+    asks = channel<Ask>()
+    server = spawn {
+        for ask in asks { ask.reply.send("answer to ${ask.question}") }
+        "server ended"
+    }
+    reply = channel<String>()
+    asks.send(Ask { question: "q1", reply: reply })
+    match reply.receive() {
+        Some(text) => print(text),
+        None => print("closed"),
+    }
+    asks.close()
+    print(server.join())
+}
+"#,
+        "answer to q1\nserver ended\n",
+    );
+    assert_every_emitter_agrees(
+        "many_paused_tasks",
+        r#"fn main() -> Void {
+    gate = channel<Int>()
+    out = channel<Int>()
+    mut tasks = List<Task<Void>>()
+    for i in 0 until 300 {
+        tasks.push(spawn {
+            match gate.receive() {
+                Some(v) => out.send(v + i),
+                None => out.send(0),
+            }
+        })
+    }
+    yield()
+    for i in 0 until 300 { gate.send(i) }
+    for t in tasks { t.join() }
+    mut total = 0
+    for i in 0 until 300 { total += out.receive().unwrap_or(0) }
+    print(total)
+}
+"#,
+        "89700\n",
+    );
+}
+
+/// Cancelling a paused task wakes it up, and the children of its scope too.
+#[test]
+fn a_paused_task_can_be_cancelled() {
+    assert_every_emitter_agrees(
+        "cancel_a_paused_task",
+        r#"fn main() -> Void {
+    never = channel<Int>()
+    done = channel<Int>()
+    parent = spawn {
+        spawn_scope {
+            for id in 0 until 3 {
+                spawn {
+                    match never.receive() {
+                        Some(v) => print("child got ${v}"),
+                        None => print("closed"),
+                    }
+                    print("child ${id} goes on")
+                }
+            }
+        }
+        print("scope ended")
+    }
+    other = spawn {
+        match done.receive() {
+            Some(v) => print("other got ${v}"),
+            None => print("closed"),
+        }
+        "other"
+    }
+    yield()
+    yield()
+    print(parent.cancel())
+    done.send(7)
+    print(other.join())
+    print(parent.cancel())
+    left = spawn {
+        never.receive()
+        print("never printed")
+    }
+    yield()
+    print("end")
+}
+"#,
+        "true\nother got 7\nother\nfalse\nend\n",
+    );
+}
+
+/// A channel holds what its items carry, also inside an option, an enum or a result.
+#[test]
+fn channels_hold_what_they_carry() {
+    assert_every_emitter_agrees(
+        "channel_of_options_and_enums",
+        r#"enum Msg {
+    Text(String)
+    Stop
+}
+
+fn main() -> Void {
+    asks = channel<Option<String>>()
+    v = Some("q${1}")
+    asks.send(v)
+    asks.send(Some("w${2}"))
+    asks.send(Some("left${2}"))
+    for i in 0 until 2 {
+        match asks.receive() {
+            Some(m) => { print(m.unwrap_or("nothing")) },
+            None => print("none"),
+        }
+    }
+    print(v.unwrap_or("gone"))
+    msgs = channel<Msg>()
+    kept = Text("t${1}")
+    msgs.send(kept)
+    msgs.send(Text("u${2}"))
+    msgs.send(Stop)
+    msgs.send(Text("left${2}"))
+    for i in 0 until 3 {
+        match msgs.receive() {
+            Some(m) => {
+                match m {
+                    Text(t) => print(t),
+                    Stop => print("stop"),
+                }
+            },
+            None => print("none"),
+        }
+    }
+    match kept {
+        Text(t) => print(t),
+        Stop => print("stop"),
+    }
+}
+"#,
+        "q1\nw2\nq1\nt1\nu2\nstop\nt1\n",
+    );
+    assert_every_emitter_agrees(
+        "channel_of_results",
+        r#"fn main() -> Void {
+    results = channel<Result<List<Int>, String>>()
+    results.send(Ok([1, 2]))
+    results.send(Err("bad${1}"))
+    results.send(Ok([3]))
+    for i in 0 until 2 {
+        match results.receive() {
+            Some(r) => {
+                match r {
+                    Ok(l) => print(l.length()),
+                    Err(e) => print(e),
+                }
+            },
+            None => print("none"),
+        }
+    }
+}
+"#,
+        "2\nbad1\n",
     );
 }
