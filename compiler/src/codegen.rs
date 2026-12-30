@@ -135,6 +135,14 @@ enum CType {
     Rng,
 }
 
+/// The operands of one expression that are evaluated into temporaries, from left to right, before the expression.
+struct OrderedOperands {
+    /// The addresses of the operands, in source order.
+    operands: Vec<usize>,
+    /// For each operand generated so far, its temporary and the statement that fills it.
+    temporaries: Vec<Option<(String, String)>>,
+}
+
 /// A struct-field spelling of a type: `Void` (a `Result<Void, E>`'s value) becomes a placeholder `char`.
 fn field_c_type(ty: &CType) -> String {
     if *ty == CType::Void {
@@ -2170,6 +2178,8 @@ struct Codegen<'a> {
     /// The type the enclosing context expects the next expression to have;
     /// consumed by `gen_expr` and used to complete generic literals.
     expected: Option<CType>,
+    /// The expressions being generated whose operands need their order; the innermost is last.
+    ordered: Vec<OrderedOperands>,
     /// Records/enums whose generated `ostrin_show_*` (used by `print`) is queued.
     show_queue: VecDeque<CType>,
     /// The checker's type for every expression, when the caller supplied it
@@ -2536,6 +2546,10 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
     // A field or element read from a fresh container is itself fresh: the read retains it and releases the container.
     if let Expr::FieldAccess(inner, _) | Expr::Index(inner, _) = expr.unlocated() {
         return fresh_object(inner);
+    }
+    // The payload that `?` takes out of a temporary belongs to whoever uses it.
+    if let Expr::Try(inner, _) = expr.unlocated() {
+        return !borrows_as_block_value(inner);
     }
     matches!(
         expr.unlocated(),
@@ -4135,7 +4149,26 @@ impl<'a> Codegen<'a> {
             self.gen_stmt(&stmt.stmt, out)?;
         }
         if let Some(e) = &block.tail {
+            self.gen_discarded(e, out)?;
+        }
+        Ok(())
+    }
+
+    /// An expression whose value nobody uses: an owned result is released at once.
+    fn gen_discarded(&mut self, e: &Expr, out: &mut String) -> Result<(), String> {
+        if let Expr::If(cond, then_b, else_b) = e.unlocated() {
+            let (cond_code, _) = self.gen_expr(cond)?;
+            out.push_str(&format!("    if ({cond_code}) {{\n"));
+            self.gen_scoped_block_stmts(then_b, out)?;
+            out.push_str("    }\n");
+            if let Some(else_b) = else_b {
+                out.push_str("    else {\n");
+                self.gen_scoped_block_stmts(else_b, out)?;
+                out.push_str("    }\n");
+            }
+        } else {
             let (code, ty) = self.gen_expr(e)?;
+            // An owned result is released in the same evaluation.
             if owned_call_argument(e, &ty) {
                 let release = discard_owned_value(&code, &ty);
                 out.push_str(&format!("    {release};\n"));
@@ -4371,7 +4404,7 @@ impl<'a> Codegen<'a> {
                 let Expr::FieldAccess(obj, field_name) = target.unlocated() else {
                     return Err("only 'record.field = value' assignments are supported by the native backend yet".to_string());
                 };
-                let (obj_code, obj_ty) = self.gen_expr(obj)?;
+                let (mut obj_code, obj_ty) = self.gen_expr(obj)?;
                 let CType::Record(record_name) = &obj_ty else {
                     return Err(
                         "field assignment is only supported on records by the native backend yet"
@@ -4387,7 +4420,17 @@ impl<'a> Codegen<'a> {
                     .field_type(record_name, field_name)
                     .expect("checked above");
                 let (value_code, value_ty) = self.gen_expr_hint(value, Some(field_ty.clone()))?;
-                let value_code = self.coerce(&value_code, &value_ty, &field_ty)?;
+                let mut value_code = self.coerce(&value_code, &value_ty, &field_ty)?;
+                if !matches!(obj.unlocated(), Expr::Ident(_)) {
+                    // The value is evaluated first, then the object, once.
+                    let (value_temp, obj_temp) = (self.next_temp(), self.next_temp());
+                    out.push_str(&format!(
+                        "    {} {value_temp} = {value_code}; {} {obj_temp} = {obj_code};\n",
+                        c_type_name(&field_ty),
+                        c_type_name(&obj_ty),
+                    ));
+                    (value_code, obj_code) = (value_temp, obj_temp);
+                }
                 if retain_managed_value(&format!("{obj_code}->{field_name}"), &field_ty).is_some() {
                     // Same rule as local assignment: a borrowed value (a local, field or index) gains a reference for the
                     // field. A fresh value (a literal or a call result) already carries one and transfers it to the field.
@@ -4410,28 +4453,7 @@ impl<'a> Codegen<'a> {
                     out.push_str(&format!("    {obj_code}->{field_name} = {value_code};\n"));
                 }
             }
-            Stmt::Expr(e) => {
-                if let Expr::If(cond, then_b, else_b) = e.unlocated() {
-                    let (cond_code, _) = self.gen_expr(cond)?;
-                    out.push_str(&format!("    if ({cond_code}) {{\n"));
-                    self.gen_scoped_block_stmts(then_b, out)?;
-                    out.push_str("    }\n");
-                    if let Some(else_b) = else_b {
-                        out.push_str("    else {\n");
-                        self.gen_scoped_block_stmts(else_b, out)?;
-                        out.push_str("    }\n");
-                    }
-                } else {
-                    let (code, ty) = self.gen_expr(e)?;
-                    // An owned result is released in the same evaluation.
-                    if owned_call_argument(e, &ty) {
-                        let release = discard_owned_value(&code, &ty);
-                        out.push_str(&format!("    {release};\n"));
-                    } else {
-                        out.push_str(&format!("    {code};\n"));
-                    }
-                }
-            }
+            Stmt::Expr(e) => self.gen_discarded(e, out)?,
         }
         Ok(())
     }
@@ -4456,19 +4478,21 @@ impl<'a> Codegen<'a> {
                 RangeKind::To => "<=",
                 RangeKind::Until => "<",
             };
-            out.push_str(&format!("    for (int64_t {pattern} = {start_code}; {pattern} {cmp} {end_code}; {pattern}++) {{\n"));
+            // The bounds are evaluated once, before the loop variable exists.
+            let (first, last) = (self.next_temp(), self.next_temp());
+            out.push_str(&format!("    {{ int64_t {first} = {start_code}; int64_t {last} = {end_code}; for (int64_t {pattern} = {first}; {pattern} {cmp} {last}; {pattern}++) {{\n"));
             let frame = self.begin_owned_loop();
             self.push_scope();
             self.define(pattern, CType::Int);
             self.gen_block_stmts(body, out)?;
             self.pop_scope();
             self.end_owned_loop(frame, out);
-            out.push_str("    }\n");
+            out.push_str("    } }\n");
             return Ok(());
         }
 
-        let (iter_code, iter_ty) = self.gen_expr(iter)?;
-        let fresh_iter = owned_call_argument(iter, &iter_ty);
+        let (mut iter_code, iter_ty) = self.gen_expr(iter)?;
+        let mut fresh_iter = owned_call_argument(iter, &iter_ty);
         if let CType::Channel(elem_ty) = &iter_ty {
             let ch = self.next_temp();
             let item = self.next_temp();
@@ -4548,6 +4572,20 @@ impl<'a> Codegen<'a> {
         };
         let elem_ty = *elem_ty;
         let list_type_name = c_type_name(&CType::List(Box::new(elem_ty.clone())));
+        let effect = crate::order::loop_effect(iter, body);
+        if effect == crate::order::ListEffect::Change {
+            let name = list_type_name.trim_end_matches('*');
+            let (source, copy) = (self.next_temp(), self.next_temp());
+            let release = if fresh_iter {
+                format!("ostrin_release((void*){source}); ")
+            } else {
+                String::new()
+            };
+            iter_code = format!(
+                "({{ {list_type_name} {source} = {iter_code}; {list_type_name} {copy} = {name}_new_from_array({source}->items, {source}->length); {release}{copy}; }})"
+            );
+            fresh_iter = true;
+        }
         let list_temp = self.next_temp();
         let index_temp = self.next_temp();
         out.push_str(&format!(
@@ -4555,8 +4593,14 @@ impl<'a> Codegen<'a> {
         ));
         let list_ty = CType::List(Box::new(elem_ty.clone()));
         let source = self.begin_owned_source(fresh_iter, &list_temp, &list_ty);
+        let mut end = format!("{list_temp}->length");
+        if effect == crate::order::ListEffect::Append {
+            let length = self.next_temp();
+            out.push_str(&format!("        int64_t {length} = {end};\n"));
+            end = length;
+        }
         out.push_str(&format!(
-            "        for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{\n"
+            "        for (int64_t {index_temp} = 0; {index_temp} < {end}; {index_temp}++) {{\n"
         ));
         out.push_str(&format!(
             "            {} {pattern} = {list_temp}->items[{index_temp}];\n",
@@ -5373,12 +5417,75 @@ impl<'a> Codegen<'a> {
         if hint.is_none() {
             hint = self.checker_hint(expr);
         }
-        let result = self.gen_expr_inner(expr, hint)?;
+        let result = self.gen_ordered(expr, hint)?;
         self.compare_with_checker(expr, &result.1);
         self.compare_by_node(expr, &result.1);
         let result = self.complete_from_checker(expr, result)?;
         self.flush_instances()?;
-        Ok(result)
+        Ok(self.keep_operand_order(expr, result))
+    }
+
+    /// Generates `expr`; when the order of its operands can be noticed, C evaluates them first, one per statement.
+    fn gen_ordered(&mut self, expr: &Expr, hint: Option<CType>) -> Result<(String, CType), String> {
+        let operands: Vec<usize> = crate::order::ordered_operands(expr)
+            .into_iter()
+            .map(|operand| std::ptr::from_ref(operand.unlocated()) as usize)
+            .collect();
+        if operands.is_empty() {
+            return self.gen_expr_inner(expr, hint);
+        }
+        let depth = self.ordered.len();
+        self.ordered.push(OrderedOperands {
+            temporaries: vec![None; operands.len()],
+            operands,
+        });
+        let result = self.gen_expr_inner(expr, hint);
+        let ordered = self.ordered.drain(depth..).next();
+        let (code, ty) = result?;
+        let statements: String = ordered
+            .into_iter()
+            .flat_map(|ordered| ordered.temporaries)
+            .flatten()
+            .map(|(_, statement)| statement)
+            .collect();
+        if statements.is_empty() {
+            return Ok((code, ty));
+        }
+        Ok((format!("({{ {statements}{code}; }})"), ty))
+    }
+
+    /// When `expr` is an operand whose order matters, moves its code to a temporary and reads that instead.
+    fn keep_operand_order(&mut self, expr: &Expr, result: (String, CType)) -> (String, CType) {
+        let (code, ty) = result;
+        // A bare `Ok(x)` or `Err(e)` is still only its payload here.
+        let stored = match &ty {
+            CType::OkLit(inner) | CType::ErrLit(inner) => inner.as_ref(),
+            other => other,
+        };
+        if matches!(
+            stored,
+            CType::Void | CType::NoneLit | CType::OkLit(_) | CType::ErrLit(_) | CType::GenLit(..)
+        ) {
+            return (code, ty);
+        }
+        let address = std::ptr::from_ref(expr.unlocated()) as usize;
+        let found = self.ordered.last().and_then(|ordered| {
+            let index = ordered.operands.iter().position(|at| *at == address)?;
+            Some((index, ordered.temporaries[index].clone()))
+        });
+        let Some((index, before)) = found else {
+            return (code, ty);
+        };
+        // An operand can be generated twice, the second time with more known about its type: the last one counts.
+        let temporary = match before {
+            Some((temporary, _)) => temporary,
+            None => self.next_temp(),
+        };
+        let statement = format!("{} {temporary} = {code}; ", c_type_name(stored));
+        if let Some(ordered) = self.ordered.last_mut() {
+            ordered.temporaries[index] = Some((temporary.clone(), statement));
+        }
+        (temporary, ty)
     }
 
     fn gen_expr_inner(
@@ -6105,96 +6212,32 @@ impl<'a> Codegen<'a> {
         let scrutinee_var = self.next_temp();
         let matched_var = self.next_temp();
         let result_var = self.next_temp();
-
-        let mut arm_blocks = String::new();
-        let mut arm_bodies: Vec<(String, CType)> = Vec::new();
-        let mut result_ty: Option<CType> = None;
-        for arm in arms {
-            self.push_scope();
-            let mut condition = format!("!{matched_var}");
-            let mut bindings = String::new();
-            let mut arm_owned = Vec::new();
-            let bind_result = self.gen_pattern(
-                &arm.pattern,
-                &scrutinee_var,
-                &scrutinee_ty,
-                &mut condition,
-                &mut bindings,
-                &mut arm_owned,
-            );
-            if let Err(error) = bind_result {
-                self.pop_scope();
-                return Err(error);
-            }
-            let guard_code = match &arm.guard {
-                Some(guard_expr) => match self.gen_expr(guard_expr) {
-                    Ok((code, _)) => Some(code),
-                    Err(error) => {
-                        self.pop_scope();
-                        return Err(error);
-                    }
-                },
-                None => None,
-            };
-            let body = match self.gen_block_expr(&arm.body) {
-                Ok(body) => body,
-                Err(error) => {
-                    self.pop_scope();
-                    return Err(error);
-                }
-            };
-            self.pop_scope();
-            let (mut body_code, body_ty) = body;
-            if borrowed_scrutinee {
-                arm_owned.clear();
-            }
-            if !arm_owned.is_empty() {
-                if body_ty == CType::Void {
-                    let mut wrapped = format!("({{ {body_code};\n");
-                    Self::emit_owned_bindings_cleanup(&arm_owned, None, &mut wrapped);
-                    wrapped.push_str("    (void)0; })");
-                    body_code = wrapped;
-                } else {
-                    let result = self.next_temp();
-                    let mut wrapped =
-                        format!("({{ {} {result} = {body_code};\n", c_type_name(&body_ty));
-                    Self::emit_owned_bindings_cleanup(&arm_owned, None, &mut wrapped);
-                    wrapped.push_str(&format!("    {result}; }})"));
-                    body_code = wrapped;
-                }
-            }
-            // A bare `None` arm has no `T` of its own: remember every arm's
-            // body and coerce them all once the real result type is known
-            // (the first arm that isn't a bare `None`).
-            let placeholder = format!("@@ARM{}@@", arm_bodies.len());
-            arm_bodies.push((body_code, body_ty.clone()));
-            let body_code = placeholder;
-            result_ty = Some(match &result_ty {
-                None => body_ty.clone(),
-                Some(prev) => unify_types(prev, &body_ty),
-            });
-            // `condition` only ever covers the structural check (tag,
-            // literal, range): the guard is evaluated separately, in a
-            // *nested* `if` emitted after `bindings`, because a guard can
-            // reference names the pattern just bound (`n if n > 0 => ...`)
-            // — folding it into `condition` would reference those C
-            // variables before their own declaration even exists.
-            let cleanup_scrutinee = if arm_owned.is_empty() && !borrowed_scrutinee {
-                "@@OSTRIN_MATCH_SCRUTINEE_CLEANUP@@"
-            } else {
-                ""
-            };
-            let commit =
-                format!("{result_var} = {body_code}; {matched_var} = 1; {cleanup_scrutinee}");
-            let guarded_commit = match guard_code {
-                Some(guard_code) => format!("if ({guard_code}) {{ {commit} }}"),
-                None => commit,
-            };
-            arm_blocks.push_str(&format!(
-                "if ({condition}) {{ {bindings} {guarded_commit} }} "
-            ));
+        // A fresh scrutinee is released after the arm's value, which has its own reference. Until then it is in an
+        // ownership frame, so that leaving the arm early (`return`, `break`) releases it too.
+        let release_scrutinee = if borrowed_scrutinee {
+            None
+        } else {
+            release_owned_managed_value(&scrutinee_var, &scrutinee_ty)
+        };
+        let framed =
+            self.begin_owned_source(release_scrutinee.is_some(), &scrutinee_var, &scrutinee_ty);
+        let release_scrutinee = release_scrutinee
+            .map(|release| format!("{release};"))
+            .unwrap_or_default();
+        let generated = self.gen_match_arms(
+            arms,
+            &scrutinee_var,
+            &scrutinee_ty,
+            &matched_var,
+            &result_var,
+            &release_scrutinee,
+        );
+        if framed {
+            self.owned_block_locals
+                .pop()
+                .expect("scrutinee ownership frame must exist");
         }
-        let result_ty = result_ty.expect("checked arms.is_empty() above");
+        let (mut arm_blocks, arm_bodies, result_ty) = generated?;
         for (index, (code, ty)) in arm_bodies.into_iter().enumerate() {
             let coerced = self.coerce(&code, &ty, &result_ty)?;
             arm_blocks = arm_blocks.replace(&format!("@@ARM{index}@@"), &coerced);
@@ -6202,17 +6245,6 @@ impl<'a> Codegen<'a> {
 
         // A match used for effect (every arm Void) has no value to store.
         let is_void = result_ty == CType::Void;
-        // A fresh wrapper owns its active payload for the duration of the
-        // selected arm. Release it there (after the arm's value, which has its
-        // own reference) unless the arm already cleans a directly bound one.
-        let release_scrutinee = if !borrowed_scrutinee {
-            release_owned_managed_value(&scrutinee_var, &scrutinee_ty)
-                .map(|release| format!("{release};"))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        arm_blocks = arm_blocks.replace("@@OSTRIN_MATCH_SCRUTINEE_CLEANUP@@", &release_scrutinee);
         let (result_decl, arm_blocks, yielded) = if is_void {
             (
                 String::new(),
@@ -6237,6 +6269,84 @@ impl<'a> Codegen<'a> {
         Ok((format!("({{ {body} {yielded}; }})"), result_ty))
     }
 
+    /// The `if` of each arm, with a placeholder for its value, the values, and the type that they share.
+    #[allow(clippy::type_complexity)]
+    fn gen_match_arms(
+        &mut self,
+        arms: &[MatchArm],
+        scrutinee_var: &str,
+        scrutinee_ty: &CType,
+        matched_var: &str,
+        result_var: &str,
+        release_scrutinee: &str,
+    ) -> Result<(String, Vec<(String, CType)>, CType), String> {
+        let mut arm_blocks = String::new();
+        let mut arm_bodies: Vec<(String, CType)> = Vec::new();
+        let mut result_ty: Option<CType> = None;
+        for arm in arms {
+            self.push_scope();
+            let mut condition = format!("!{matched_var}");
+            let mut bindings = String::new();
+            let bind_result = self.gen_pattern(
+                &arm.pattern,
+                scrutinee_var,
+                scrutinee_ty,
+                &mut condition,
+                &mut bindings,
+            );
+            if let Err(error) = bind_result {
+                self.pop_scope();
+                return Err(error);
+            }
+            let guard_code = match &arm.guard {
+                Some(guard_expr) => match self.gen_expr(guard_expr) {
+                    Ok((code, _)) => Some(code),
+                    Err(error) => {
+                        self.pop_scope();
+                        return Err(error);
+                    }
+                },
+                None => None,
+            };
+            let body = match self.gen_block_expr(&arm.body) {
+                Ok(body) => body,
+                Err(error) => {
+                    self.pop_scope();
+                    return Err(error);
+                }
+            };
+            self.pop_scope();
+            let (body_code, body_ty) = body;
+            // A bare `None` arm has no `T` of its own: remember every arm's
+            // body and coerce them all once the real result type is known
+            // (the first arm that isn't a bare `None`).
+            let placeholder = format!("@@ARM{}@@", arm_bodies.len());
+            arm_bodies.push((body_code, body_ty.clone()));
+            let body_code = placeholder;
+            result_ty = Some(match &result_ty {
+                None => body_ty.clone(),
+                Some(prev) => unify_types(prev, &body_ty),
+            });
+            // `condition` only ever covers the structural check (tag,
+            // literal, range): the guard is evaluated separately, in a
+            // *nested* `if` emitted after `bindings`, because a guard can
+            // reference names the pattern just bound (`n if n > 0 => ...`)
+            // — folding it into `condition` would reference those C
+            // variables before their own declaration even exists.
+            let commit =
+                format!("{result_var} = {body_code}; {matched_var} = 1; {release_scrutinee}");
+            let guarded_commit = match guard_code {
+                Some(guard_code) => format!("if ({guard_code}) {{ {commit} }}"),
+                None => commit,
+            };
+            arm_blocks.push_str(&format!(
+                "if ({condition}) {{ {bindings} {guarded_commit} }} "
+            ));
+        }
+        let result_ty = result_ty.expect("checked arms.is_empty() above");
+        Ok((arm_blocks, arm_bodies, result_ty))
+    }
+
     /// Appends this pattern's match condition to `condition` and any field
     /// bindings it introduces to `bindings`, defining each bound name in the
     /// current (already pushed, by the caller) scope. `scrutinee_var` is
@@ -6249,7 +6359,6 @@ impl<'a> Codegen<'a> {
         scrutinee_ty: &CType,
         condition: &mut String,
         bindings: &mut String,
-        owned: &mut Vec<(String, CType)>,
     ) -> Result<(), String> {
         match pattern {
             Pattern::Wildcard => Ok(()),
@@ -6269,9 +6378,6 @@ impl<'a> Codegen<'a> {
                     [(_, Pattern::Ident(b))] => {
                         bindings.push_str(&format!("{} {} = {}.{field}; ", c_type_name(ty), b, scrutinee_var));
                         self.define(b, (**ty).clone());
-                        if self.ownership_active && self.lambda_depth == self.owned_context_depth && is_reference_type(ty) {
-                            owned.push((b.clone(), (**ty).clone()));
-                        }
                         Ok(())
                     }
                     [(_, Pattern::Wildcard)] => Ok(()),
@@ -6293,9 +6399,6 @@ impl<'a> Codegen<'a> {
                     [(_, Pattern::Ident(b))] => {
                         bindings.push_str(&format!("{} {} = {}.value; ", c_type_name(inner), b, scrutinee_var));
                         self.define(b, (**inner).clone());
-                        if self.ownership_active && self.lambda_depth == self.owned_context_depth && is_reference_type(inner) {
-                            owned.push((b.clone(), (**inner).clone()));
-                        }
                         Ok(())
                     }
                     [(_, Pattern::Wildcard)] => Ok(()),
@@ -6337,7 +6440,6 @@ impl<'a> Codegen<'a> {
                         &field_ty,
                         condition,
                         bindings,
-                        owned,
                     )?;
                 }
                 Ok(())
@@ -6403,14 +6505,7 @@ impl<'a> Codegen<'a> {
                         &variant.enum_name,
                         &c_type_name(&field_ty),
                     );
-                    self.gen_pattern(
-                        sub_pattern,
-                        &field_path,
-                        &field_ty,
-                        condition,
-                        bindings,
-                        owned,
-                    )?;
+                    self.gen_pattern(sub_pattern, &field_path, &field_ty, condition, bindings)?;
                 }
                 Ok(())
             }
@@ -8136,12 +8231,11 @@ impl<'a> Codegen<'a> {
                 .unwrap_or_default()
         });
         let (arg_codes, arg_types) = self.gen_args_hinted(args, &hints)?;
-        // `drop` and native `select` intentionally consume their input; all
+        // Native `select` intentionally consumes its input; all
         // other calls borrow reference-like parameters for the call duration.
         // Fresh managed arguments therefore need a caller-owned temporary so
         // it can be released after the call without touching named locals.
-        let owned = if matches!(name, "drop" | "select") && !self.function_decls.contains_key(name)
-        {
+        let owned = if name == "select" && !self.function_decls.contains_key(name) {
             OwnedCallArgs {
                 codes: arg_codes.clone(),
                 temporaries: Vec::new(),
@@ -9809,10 +9903,12 @@ impl<'a> Codegen<'a> {
             }
             "drop" => {
                 let ty = types.first().cloned().unwrap_or(CType::Void);
+                // A named value keeps its reference, which the end of its scope releases; a fresh argument is released
+                // after the call like any other.
                 if is_reference_type(&ty) {
-                    Ok(Some((format!("({{ ostrin_release_owned((void*){}); (void)0; }})", codes[0]), CType::Void)))
+                    Ok(Some((format!("({{ ostrin_mark_task_handle_released((void*){}); (void)0; }})", codes[0]), CType::Void)))
                 } else {
-                    Ok(Some(("(void)0".to_string(), CType::Void)))
+                    Ok(Some((format!("({{ (void)({}); (void)0; }})", codes[0]), CType::Void)))
                 }
             }
             "args" => {
@@ -10613,6 +10709,7 @@ fn generate_impl(
     let enum_names: HashSet<String> = enums.iter().map(|e| e.name.clone()).collect();
     let trait_names: HashSet<String> = traits.iter().map(|t| t.name.clone()).collect();
     let mut hir = typed.map(|t| crate::hir::lower(items, t));
+    crate::order::record_effects(hir.as_ref());
     // The first IR-backed C emitter is deliberately conservative. It receives
     // the ownership-lowered IR, so the backend already has a single place to
     // consume future retain/release facts as managed families are migrated.
@@ -10664,6 +10761,7 @@ fn generate_impl(
         instance_order: Vec::new(),
         instance_variants: HashMap::new(),
         expected: None,
+        ordered: Vec::new(),
         show_queue: VecDeque::new(),
         checker_types,
         call_substs,

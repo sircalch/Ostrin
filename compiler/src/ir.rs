@@ -34,6 +34,9 @@ pub enum IrScalarValue {
     Bool(bool),
 }
 
+/// The method of a list, not writable in a program, that copies it for a loop whose body may change it.
+pub const LIST_COPY: &str = "copy for loop";
+
 #[derive(Debug, Clone)]
 pub enum IrScalarPattern {
     Literal {
@@ -1152,11 +1155,103 @@ impl Builder {
         self.loop_exit_bindings(&loop_phis, condition_block, &edges.breaks);
     }
 
+    /// `value.unwrap_or(fallback)` and `value.ok_or(error)` evaluate their argument only when there is no value: unless the
+    /// moment does not matter, they are lowered as the `if` they stand for.
+    fn lower_lazy_fallback(
+        &mut self,
+        recv: &HirExpr,
+        method: &str,
+        args: &[crate::hir::HirArg],
+        ty: &Ty,
+    ) -> Option<ValueId> {
+        let [argument] = args else {
+            return None;
+        };
+        let Ty::Applied(wrapper, payloads) = &recv.ty else {
+            return None;
+        };
+        if !crate::order::is_lazy_method(&recv.ty, method)
+            || argument.name.is_some()
+            || crate::order::is_hir_constant(&argument.value)
+        {
+            return None;
+        }
+        let payload = payloads.first()?.clone();
+        let expression = |ty: &Ty, kind: HirKind| HirExpr {
+            ty: ty.clone(),
+            kind,
+        };
+        let source = expression(&recv.ty, HirKind::Local(" receiver".to_string()));
+        let call = |method: &str, ty: &Ty| {
+            expression(
+                ty,
+                HirKind::MethodCall {
+                    recv: Box::new(source.clone()),
+                    method: method.to_string(),
+                    args: Vec::new(),
+                    type_args: Vec::new(),
+                    subst: None,
+                },
+            )
+        };
+        let wrap = |name: &str, value: HirExpr| {
+            expression(
+                ty,
+                HirKind::Call {
+                    callee: Box::new(expression(&Ty::Unknown, HirKind::Global(name.to_string()))),
+                    args: vec![crate::hir::HirArg { name: None, value }],
+                    type_args: Vec::new(),
+                    subst: None,
+                },
+            )
+        };
+        let block = |tail: HirExpr| HirBlock {
+            stmts: Vec::new(),
+            tail: Some(Box::new(tail)),
+        };
+        let (value, fallback) = if method == "ok_or" {
+            (
+                wrap("Ok", call("unwrap", &payload)),
+                wrap("Err", argument.value.clone()),
+            )
+        } else {
+            (call("unwrap", &payload), argument.value.clone())
+        };
+        let present = if wrapper == "Option" {
+            "is_some"
+        } else {
+            "is_ok"
+        };
+        let receiver = self.lower_expr(recv);
+        self.locals
+            .push(HashMap::from([(" receiver".to_string(), receiver)]));
+        let result = self.lower_if(
+            &call(present, &Ty::Bool),
+            &block(value),
+            Some(&block(fallback)),
+            ty,
+        );
+        self.locals.pop();
+        Some(result)
+    }
+
     /// `for x in list` as an index-driven SSA loop (same phi scheme as `while`).
     /// `continue` and the end of the body meet in a `step` block that advances
     /// the index.
     fn lower_for_list(&mut self, var: &str, iter: &HirExpr, element: &Ty, body: &HirBlock) {
-        let source = self.lower_expr(iter);
+        let mut source = self.lower_expr(iter);
+        // The length is read once, before the loop, so elements added at the end are not visited.
+        if crate::order::hir_loop_effect(iter, body) == crate::order::ListEffect::Change {
+            let copy = self.fresh();
+            self.emit(IrInstr::MethodCall {
+                dst: Some(copy),
+                method: LIST_COPY.to_string(),
+                receiver: source,
+                args: Vec::new(),
+                ty: iter.ty.clone(),
+            });
+            source = copy;
+        }
         let length = self.fresh();
         self.emit(IrInstr::MethodCall {
             dst: Some(length),
@@ -2480,6 +2575,9 @@ impl Builder {
             HirKind::MethodCall {
                 recv, method, args, ..
             } => {
+                if let Some(value) = self.lower_lazy_fallback(recv, method, args, &expression.ty) {
+                    return value;
+                }
                 let receiver = self.lower_expr(recv);
                 if args.len() == 1
                     && args[0].name.is_none()

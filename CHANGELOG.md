@@ -68,6 +68,19 @@
 
 ### Correctness
 
+- Native programs gave a wrong value to a loop variable that takes the previous value of another one, as in
+  `p = a; a = b` inside a loop: `p` received the new `a`. Results could be wrong without any error.
+- Native programs evaluate operands, arguments and the elements of a literal from left to right, like the interpreter.
+  C chose the order before, which changed the result when one of them had an effect.
+- A `for` loop visits the elements that its list had when the loop started, and evaluates the bounds of a range once.
+  Native programs saw the changes made inside the loop, each emitter in its own way.
+- Replacing the field that holds a list while a loop goes over it no longer frees the list in native programs.
+  The loop copies the list only when its body, or a function that it calls, can change elements or replace the
+  list; appending needs no copy.
+- `unwrap_or` and `ok_or` evaluate their argument only when there is no value, also in native programs.
+- `drop` in a native program no longer frees memory that another variable, or the caller, still uses.
+- Native programs release the value made for a `match` when an arm leaves early, the payload taken with `try`, and the
+  results that nobody uses.
 - Native programs: a variant of an enum keeps its own reference to a text, list, record or enum held by a local. In some
   functions it did not, so the program could read freed memory. Values of generic enums are released as well.
 - A function that the program declares wins over a built-in of the same name (`abs`, `pow`, `hash`, `sum`...) everywhere.
@@ -327,7 +340,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 533-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 543-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

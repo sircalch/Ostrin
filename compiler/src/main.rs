@@ -14,6 +14,7 @@ mod lexer;
 mod lsp;
 mod mcp;
 mod modules;
+mod order;
 mod ownership;
 mod package;
 mod parser;

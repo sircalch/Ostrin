@@ -26304,3 +26304,728 @@ fn main() -> Void { run() }
         stderr(&native)
     );
 }
+
+/// The same check for the programs of the three native emitters: the main one and the two it falls back to.
+fn assert_every_emitter_agrees(name: &str, source: &str, expected: &str) {
+    assert_native_agrees_without_leaks(name, source, expected);
+    let file = temp_source(&format!("{name}_fallback"), source);
+    for (emitter, variables) in [
+        ("hir", &["OSTRIN_NO_IR_CODEGEN"][..]),
+        (
+            "ast",
+            &["OSTRIN_NO_IR_CODEGEN", "OSTRIN_NO_HIR_CODEGEN"][..],
+        ),
+    ] {
+        let exe = temp_artifact(&format!("{name}_{emitter}.exe"));
+        let compile = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args(["--compile", "--leak-check", "--out", &exe, &file])
+            .envs(variables.iter().map(|variable| (variable, "1")))
+            .output()
+            .expect("run ostrinc");
+        if skip_if_no_c_compiler(&compile) {
+            return;
+        }
+        assert!(compile.status.success(), "{emitter}: {}", stderr(&compile));
+        let native = Command::new(&exe).output().expect("run native program");
+        let _ = fs::remove_file(&exe);
+        assert_eq!(
+            stdout(&native).replace("\r\n", "\n"),
+            expected,
+            "{emitter}: {}",
+            stderr(&native)
+        );
+        assert!(
+            stderr(&native).contains("live_allocations=0"),
+            "{emitter}: {}",
+            stderr(&native)
+        );
+    }
+}
+
+/// Native programs gave `p` the new value of `a` in `p = a; a = b` inside a loop.
+#[test]
+fn loop_variables_can_feed_each_other() {
+    assert_every_emitter_agrees(
+        "loop_variables_can_feed_each_other",
+        r#"record R {
+    mut n: Int
+    s: String
+}
+fn main() -> Void {
+    mut a = 0
+    mut b = 1
+    mut p = 7
+    for i in 0 until 10 {
+        p = a
+        a = b
+        b = p + b
+    }
+    print("${a} ${b} ${p}")
+    mut x = 1
+    mut y = 2
+    mut n = 0
+    while n < 3 {
+        y = x
+        x = n * 10
+        n = n + 1
+    }
+    print("${x} ${y}")
+    mut r = R { n: 0, s: "r" + 0.to_string() }
+    mut q = r
+    for i in 1 until 5 {
+        q = r
+        r = R { n: i, s: "r" + i.to_string() }
+    }
+    print(q.s + r.s)
+    mut u = r
+    mut v = q
+    for i in 0 until 3 {
+        w = u
+        u = v
+        v = w
+    }
+    print(u.s + v.s)
+}
+"#,
+        r#"55 89 34
+20 10
+r3r4
+r3r4
+"#,
+    );
+}
+
+/// C leaves the order of operands open; Ostrin does not.
+#[test]
+fn operands_are_evaluated_from_left_to_right() {
+    assert_every_emitter_agrees(
+        "operands_are_evaluated_from_left_to_right",
+        r#"record R {
+    mut n: Int
+}
+impl R {
+    fn touch(self, d: Int) -> Int {
+        mut me = self
+        me.n = me.n + d
+        me.n * 100
+    }
+}
+fn say(k: Int) -> Int {
+    print(k)
+    k
+}
+fn three(a: Int, b: Int, c: Int) -> Int { a * 100 + b * 10 + c }
+fn main() -> Void {
+    x = R { n: 1 }
+    print(x.touch(5) - x.n)
+    print(x.n + x.touch(5))
+    print(say(1) + say(2) * say(3))
+    print(three(say(1), say(2), say(3)))
+    print([say(4), say(5)])
+    print(three(x.n, x.touch(1), x.n))
+    if x.n < x.touch(1) - x.n * 99 { print("less") }
+    mut total = x.n
+    total = total + x.touch(1) + x.n
+    print(total)
+    mut xs = [1, 2, 3]
+    xs[say(0)] = say(9)
+    print(xs[say(1)] - say(1))
+}
+"#,
+        r#"594
+1106
+1
+2
+3
+7
+1
+2
+3
+123
+4
+5
+[4, 5]
+13112
+less
+1427
+0
+9
+1
+1
+1
+"#,
+    );
+}
+
+/// The same with methods, records and collections.
+#[test]
+fn operands_keep_their_order_in_methods_and_literals() {
+    assert_every_emitter_agrees(
+        "operands_keep_their_order_in_methods_and_literals",
+        r#"enum Tree {
+    Leaf
+    Num(value: Int)
+    Add(left: Tree, right: Tree)
+}
+enum K {
+    A
+    B(Int)
+}
+record R {
+    mut n: Int
+}
+impl R {
+    fn touch(self, d: Int) -> Int {
+        mut me = self
+        me.n = me.n + d
+        me.n * 100
+    }
+}
+fn say(k: Int) -> Int {
+    print(k)
+    k
+}
+fn three(a: Int, b: Int, c: Int) -> Int { a * 100 + b * 10 + c }
+fn main() -> Void {
+    mut last = Num(3)
+    last = match last {
+        Num(value) => Add(last, Leaf),
+        other => other,
+    }
+    print(last)
+    x = R { n: 1 }
+    k = match B(say(7)) { B(n) if n > 1 => n - x.touch(2), _ => 0, }
+    print(k)
+    print(x.touch(5) - x.n)
+    print(x.n + x.touch(5))
+    print(say(1) + say(2) * say(3))
+    print(three(say(1), say(2), say(3)))
+    print([say(4), say(5)])
+    print(three(x.n, x.touch(1), x.n))
+    if x.n < x.touch(1) - x.n * 99 { print("less") }
+    mut total = x.n
+    total = total + x.touch(1) + x.n
+    print(total)
+    mut xs = [1, 2, 3]
+    xs[say(0)] = say(9)
+    print(xs[say(1)] - say(1))
+    y = R { n: x.touch(1) - x.n }
+    print(y.n)
+    print(x.n.to_string() + x.touch(1).to_string() + x.n.to_string())
+    print("${x.n} ${x.touch(1)} ${x.n}")
+    print(x.touch(1) == x.n * 100)
+    m = Map<Int, Int>()
+    mut mm = m
+    mm.set(say(3), say(4))
+    print(mm.get(3))
+    print([x.n, x.touch(1), x.n])
+    print(B(x.n - x.touch(1)))
+}
+"#,
+        r#"Add(left: Num(value: 3), right: Leaf)
+7
+-293
+792
+1308
+1
+2
+3
+7
+1
+2
+3
+123
+4
+5
+[4, 5]
+15314
+less
+1631
+0
+9
+1
+1
+1
+1683
+17180018
+18 1900 19
+true
+3
+4
+Some(4)
+[20, 2100, 21]
+B(-2179)
+"#,
+    );
+}
+
+/// Changing the list, or the bound of a range, inside the loop does not change what the loop visits.
+#[test]
+fn a_loop_visits_the_elements_its_list_had_when_it_started() {
+    assert_every_emitter_agrees(
+        "a_loop_visits_the_elements_its_list_had_when_it_started",
+        r#"record Box {
+    mut items: List<String>
+}
+impl Box {
+    fn all(self) -> List<String> { self.items }
+    fn grow(self, x: String) -> Int {
+        mut me = self
+        me.items.push(x + "!")
+        me.items.length()
+    }
+}
+fn make(n: Int) -> List<Int> { [n, n + 1, n + 2] }
+fn main() -> Void {
+    b = Box { items: ["a" + 1.to_string(), "b" + 2.to_string()] }
+    for x in b.all() { print(b.grow(x)) }
+    for x in b.items { print(b.grow(x)) }
+    print(b.items)
+    mut n = 5
+    mut t = 0
+    for i in 0 until n {
+        n = n - 1
+        t = t * 10 + i
+    }
+    print(t)
+    i = 3
+    for i in i until i + 3 { print(i) }
+    for x in make(2) { t = t + make(x).length() }
+    print(t)
+    mut grid = [[1, 2], [3, 4]]
+    for row in grid {
+        grid.push([row.length()])
+        mut own = row
+        for v in own {
+            own.push(v)
+            t = t + v
+        }
+    }
+    print(grid)
+    print(t)
+}
+"#,
+        r#"3
+4
+5
+6
+7
+8
+[a1, b2, a1!, b2!, a1!, b2!, a1!!, b2!!]
+1234
+3
+4
+5
+1243
+[[1, 2, 1, 2], [3, 4, 3, 4], [2], [2]]
+1253
+"#,
+    );
+}
+
+/// Also when an arm leaves the function or the loop.
+#[test]
+fn a_match_releases_the_value_made_for_it() {
+    assert_every_emitter_agrees(
+        "a_match_releases_the_value_made_for_it",
+        r#"enum K {
+    Dot
+    Text(String)
+    Two(K, K)
+}
+fn mk(i: Int) -> K { if i > 1 { Two(Text("a" + i.to_string()), Dot) } else { Text("b" + i.to_string()) } }
+fn name(i: Int) -> String {
+    match mk(i) { Two(Text(s), _) => s, Text(s) => s + "!", _ => "none", }
+}
+fn early(i: Int) -> String {
+    match mk(i) {
+        Text(s) => { return s },
+        other => print(other),
+    }
+    "end"
+}
+fn opt(i: Int) -> Option<String> { if i > 1 { Some("o" + i.to_string()) } else { None } }
+fn main() -> Void {
+    for i in 0 until 4 {
+        print(name(i))
+        print(early(i))
+        print(match opt(i) { Some(s) => s, None => "-", })
+        match mk(i) { Text(s) => { if i == 1 { break } }, _ => print(i), }
+    }
+    print("p" + match opt(5) { Some(s) => s + "x", None => "-", })
+}
+"#,
+        r#"b0!
+b0
+-
+b1!
+b1
+-
+po5x
+"#,
+    );
+}
+
+/// `try` lends the payload of a named value and gives away the one of a temporary.
+#[test]
+fn a_payload_taken_with_try_has_an_owner() {
+    assert_every_emitter_agrees(
+        "a_payload_taken_with_try_has_an_owner",
+        r#"record R {
+    s: String
+}
+fn mk(i: Int) -> Result<R, String> { if i > 2 { Err("bad" + i.to_string()) } else { Ok(R { s: "a" + i.to_string() }) } }
+fn op(i: Int) -> Option<String> { if i > 2 { None } else { Some("o" + i.to_string()) } }
+fn len(r: R) -> Int { r.s.length() }
+fn slen(r: String) -> Int { r.length() }
+fn a1(i: Int) -> Result<Int, String> {
+    Ok(len(try mk(i)))
+}
+fn a2(i: Int) -> Result<R, String> {
+    m = mk(i)
+    x = try m
+    n = len(try m)
+    print(n)
+    mut y = x
+    y = try m
+    print(y.s + x.s)
+    Ok(R { s: x.s + (try m).s })
+}
+fn a3(i: Int) -> Option<String> {
+    m = op(i)
+    x = try m
+    print(slen(try m) + slen(try op(i)))
+    xs = [try m, x, try op(i)]
+    print(xs.join(",") + (try m) + (try op(i)))
+    Some(try m)
+}
+fn a4(i: Int) -> Option<String> {
+    m = op(i)
+    y = if i > 0 { try m } else { "z" }
+    Some(y)
+}
+fn main() -> Void {
+    for i in 1 until 4 {
+        match a1(i) { Ok(n) => print(n), Err(e) => print(e), }
+        match a2(i) { Ok(n) => print(n.s), Err(e) => print(e), }
+        match a3(i) { Some(n) => print(n), None => print("none"), }
+        match a4(i) { Some(n) => print(n), None => print("none"), }
+    }
+}
+"#,
+        r#"2
+2
+a1a1
+a1a1
+4
+o1,o1,o1o1o1
+o1
+o1
+2
+2
+a2a2
+a2a2
+4
+o2,o2,o2o2o2
+o2
+o2
+bad3
+bad3
+none
+none
+"#,
+    );
+}
+
+/// `drop` of a parameter or of a shared value used to free memory that was still in use.
+#[test]
+fn drop_leaves_the_other_owners_of_a_value_alone() {
+    assert_every_emitter_agrees(
+        "drop_leaves_the_other_owners_of_a_value_alone",
+        r#"record R {
+    s: String
+}
+fn mk(i: Int) -> R { R { s: "a" + i.to_string() } }
+fn eat(r: R) -> Int {
+    n = r.s.length()
+    drop(r)
+    n
+}
+fn main() -> Void {
+    a = mk(1)
+    b = a
+    drop(a)
+    c = mk(2)
+    print(b.s)
+    print(eat(b))
+    d = mk(3)
+    print(b.s + c.s + d.s)
+    print(eat(mk(4)))
+    drop(c)
+    e = mk(5)
+    print(d.s + e.s)
+}
+"#,
+        r#"a1
+2
+a1a2a3
+2
+a3a5
+"#,
+    );
+}
+
+/// `unwrap_or` and `ok_or` skip their argument when they do not need it, and the result has its own reference.
+#[test]
+fn a_fallback_is_evaluated_only_when_there_is_no_value() {
+    assert_every_emitter_agrees(
+        "a_fallback_is_evaluated_only_when_there_is_no_value",
+        r#"record R {
+    s: String
+}
+fn mk(i: Int) -> Result<R, String> { if i > 2 { Err("bad" + i.to_string()) } else { Ok(R { s: "a" + i.to_string() }) } }
+fn op(i: Int) -> Option<String> { if i > 2 { None } else { Some("o" + i.to_string()) } }
+fn n(i: Int) -> Option<Int> { if i > 2 { None } else { Some(i) } }
+fn say(s: String) -> String {
+    print("say " + s)
+    s
+}
+fn main() -> Void {
+    d = R { s: "d" + 0.to_string() }
+    t = "t" + 0.to_string()
+    for i in 2 until 4 {
+        o = op(i)
+        m = mk(i)
+        a = o.unwrap_or(t)
+        b = o.unwrap_or("z" + a)
+        c = op(i).unwrap_or(t)
+        e = op(i).unwrap_or(say("y" + c))
+        print(a + b + c + e + o.unwrap_or("lit") + op(i).unwrap_or("lit"))
+        f = m.unwrap_or(d)
+        g = mk(i).unwrap_or(d)
+        h = mk(i).unwrap_or(R { s: f.s + g.s })
+        print(f.s + g.s + h.s + m.unwrap_or(R { s: "q" }).s)
+        r1 = o.ok_or(t)
+        r2 = op(i).ok_or("e" + t)
+        r3 = o.ok_or("none")
+        print(r1.unwrap_or("1") + r2.unwrap_or("2") + r3.unwrap_or("3"))
+        print(n(i).unwrap_or(9) + n(i).unwrap_or(n(i - 1).unwrap_or(0)))
+    }
+    print(t + d.s)
+}
+"#,
+        r#"o2o2o2o2o2o2
+a2a2a2a2
+o2o2o2
+4
+say yt0
+t0zt0t0yt0litlit
+d0d0d0d0q
+123
+11
+t0d0
+"#,
+    );
+}
+
+/// Replacing the field that holds the list, inside the loop, used to free the list that native code was reading.
+#[test]
+fn a_loop_keeps_the_list_whose_field_is_replaced() {
+    assert_every_emitter_agrees(
+        "a_loop_keeps_the_list_whose_field_is_replaced",
+        r#"record Box {
+    mut items: List<String>
+}
+
+fn reset(b: Box) -> Void {
+    mut c = b
+    c.items = ["new ${c.items.length()}"]
+}
+
+fn main() -> Void {
+    mut b = Box { items: ["a${1}", "b${2}", "c${3}"] }
+    for x in b.items {
+        b.items = ["z${x}"]
+        print(x)
+    }
+    mut d = Box { items: ["a${1}", "b${2}", "c${3}"] }
+    for x in d.items {
+        reset(d)
+        print(x)
+    }
+    mut l = ["p${1}", "q${2}"]
+    for x in l {
+        l = ["w${x}"]
+        print(x)
+    }
+    print(l)
+}
+"#,
+        r#"a1
+b2
+c3
+a1
+b2
+c3
+p1
+q2
+[wq2]
+"#,
+    );
+}
+
+/// Through a method, a recursive function, a closure or the owner of the list.
+#[test]
+fn a_loop_copes_with_every_way_to_change_its_list() {
+    assert_every_emitter_agrees(
+        "a_loop_copes_with_every_way_to_change_its_list",
+        r#"record Box {
+    mut items: List<String>
+}
+
+trait Grow {
+    fn grow(self, s: String) -> Void
+    fn peek(self) -> Int
+}
+
+impl Grow for Box {
+    fn grow(self, s: String) -> Void {
+        mut me = self
+        me.items.push("g${s}")
+    }
+    fn peek(self) -> Int { self.items.length() }
+}
+
+enum Holder {
+    Full(xs: List<String>)
+    Empty
+}
+
+fn fresh() -> Box {
+    Box { items: ["a${1}", "b${2}", "c${3}"] }
+}
+
+fn show_all(xs: List<String>, b: Box) -> Void {
+    mut c = b
+    for x in xs {
+        c.items = ["r${x}"]
+        print(x)
+    }
+}
+
+fn drop_last(xs: List<String>) -> Void {
+    mut ys = xs
+    if ys.length() > 1 { ys.remove_at(ys.length() - 1) }
+}
+
+fn odd(n: Int, xs: List<String>) -> Bool {
+    if n == 0 { return false }
+    even(n - 1, xs)
+}
+
+fn even(n: Int, xs: List<String>) -> Bool {
+    mut ys = xs
+    if n == 0 {
+        ys.push("end")
+        return true
+    }
+    odd(n - 1, xs)
+}
+
+fn apply(f: fn(String) -> Void, s: String) -> Void {
+    f(s)
+}
+
+fn main() -> Void {
+    mut b = fresh()
+    for x in b.items {
+        b = Box { items: ["n${x}"] }
+        print(x)
+    }
+    print(b.items)
+    mut h = Full(["h${1}", "h${2}"])
+    match h {
+        Full(xs) => {
+            for x in xs {
+                h = Empty
+                print(x)
+            }
+        },
+        Empty => print("empty"),
+    }
+    c = fresh()
+    show_all(c.items, c)
+    print(c.items)
+    d = fresh()
+    for x in d.items {
+        d.grow(x)
+        print("${x} ${d.peek()}")
+    }
+    e = ["1", "2", "3"]
+    for x in e {
+        drop_last(e)
+        print(x)
+    }
+    print(e)
+    g = ["1", "2", "3"]
+    for x in g {
+        print(even(4, g))
+        print(x)
+    }
+    print(g)
+    mut k = ["k${1}", "k${2}"]
+    for x in k {
+        apply(fn(s) { k.push(s) }, "k+${x}")
+        print(x)
+    }
+    print(k)
+    mut q = ["q${1}", "q${2}"]
+    for x in q {
+        q.push("p${x}")
+        print("${x} ${q.length()}")
+    }
+    print(q)
+    mut nested = [["a${1}"], ["b${2}"]]
+    for row in nested {
+        nested.set(0, ["z"])
+        for x in row { print(x) }
+    }
+    print(nested)
+}
+"#,
+        r#"a1
+b2
+c3
+[nc3]
+h1
+h2
+a1
+b2
+c3
+[rc3]
+a1 4
+b2 5
+c3 6
+1
+2
+3
+[1]
+true
+1
+true
+2
+true
+3
+[1, 2, 3, end, end, end]
+k1
+k2
+[k1, k2, k+k1, k+k2]
+q1 3
+q2 4
+[q1, q2, pq1, pq2]
+a1
+b2
+[[z], [b2]]
+"#,
+    );
+}

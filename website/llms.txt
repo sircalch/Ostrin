@@ -31,6 +31,9 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - `Int` and `Float` do not mix on their own: write `n as Float`. `as` converts everything to its left, so use
   parentheses after another operand: `1.0 + (n as Float)`. Integer overflow stops the program.
 - Text joins with text only: use `"${value}"` or `value.to_string()`.
+- Operands and arguments are evaluated from left to right. `and`, `or`, `unwrap_or` and `ok_or` evaluate their right side
+  only when they need it.
+- A `for` loop visits the elements that the list had when the loop started, even if its body changes the list.
 - Lambdas are `fn(x) { x + 1 }`. Constructors such as `Circle(1.0)` and `Some(1)` are written without the type name.
 
 ## Values, functions and control flow
