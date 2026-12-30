@@ -21,6 +21,9 @@
 
 ### Performance
 
+- Native programs find a small block's bookkeeping next to the block instead of searching a table. With a million live
+  records a benchmark runs about 9 times faster (2.5 s to 0.26 s), and building and walking trees about 5 times faster
+  (2.8 s to 0.5 s). Records of plain values no longer call an empty destructor.
 - Native programs reuse small memory blocks and their bookkeeping. A loop creating ten million records runs about
   6 times faster (0.59 s to 0.09 s) and one building three million strings about 1.8 times faster (0.67 s to 0.37 s).
 - The interpreter takes a short path for operators on two `Int`s and skips work that most nodes and statements do not
@@ -305,7 +308,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 517-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 518-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

@@ -25011,6 +25011,69 @@ fn main() -> Void {
     let _ = fs::remove_file(file);
 }
 
+/// Blocks move from the small ones to malloc as they grow, and many live ones share chunks: contents, weak
+/// references and releases must survive both.
+#[test]
+fn native_blocks_keep_their_contents_as_they_grow_and_multiply() {
+    let (interpreted, native) = run_both(
+        "blocks_grow_and_multiply",
+        r#"record Item {
+    id: Int
+    name: String
+    tags: List<Int>
+}
+
+fn item(i: Int) -> Item {
+    mut tags = List<Int>()
+    for t in 0 until i % 50 {
+        tags.push(t)
+    }
+    Item { id: i, name: "n" + i.to_string(), tags: tags }
+}
+
+fn main() -> Void {
+    mut items = List<Item>()
+    for i in 0 until 20000 {
+        items.push(item(i))
+    }
+    mut total = 0
+    for it in items {
+        total = total + it.id + it.name.length() + it.tags.length()
+    }
+    print(total)
+    print(items[10049].tags[48])
+
+    mut text = ""
+    mut kept = List<String>()
+    for i in 0 until 40 {
+        text = text + "0123456789"
+        kept.push(text)
+    }
+    print(kept[24].length() + kept[25].length() + kept[39].length())
+    print(kept[25] == text.slice(0, 260))
+
+    w = Weak(items[7])
+    match w.upgrade() {
+        Some(it) => print(it.name),
+        None => print("gone"),
+    }
+    items = List<Item>()
+    match w.upgrade() {
+        Some(it) => print(it.name),
+        None => print("gone"),
+    }
+}
+"#,
+    );
+    let shown = stdout(&interpreted).replace("\r\n", "\n");
+    assert!(
+        shown.ends_with("48\n910\ntrue\nn7\ngone\n"),
+        "{shown}{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), shown);
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.

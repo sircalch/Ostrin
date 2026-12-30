@@ -6,24 +6,24 @@
 static void ostrin_mark_moved(void* p) {
     if (!p) return;
     ostrin_heap_lock();
-    OstrinAllocation** link = ostrin_table_link(p);
-    if (link) (*link)->moved = true;
+    OstrinAllocation* entry = ostrin_entry(p);
+    if (entry) entry->moved = true;
     ostrin_heap_unlock();
 }
 
 static void ostrin_unmark_moved(void* p) {
     if (!p) return;
     ostrin_heap_lock();
-    OstrinAllocation** link = ostrin_table_link(p);
-    if (link) (*link)->moved = false;
+    OstrinAllocation* entry = ostrin_entry(p);
+    if (entry) entry->moved = false;
     ostrin_heap_unlock();
 }
 
 static void* ostrin_use_record(void* p, const char* name) {
     if (!p) return p;
     ostrin_heap_lock();
-    OstrinAllocation** link = ostrin_table_link(p);
-    bool moved = link && (*link)->moved;
+    OstrinAllocation* entry = ostrin_entry(p);
+    bool moved = entry && entry->moved;
     ostrin_heap_unlock();
     if (moved) {
         fprintf(stderr, "runtime error: '%s' was moved into a channel send earlier and cannot be used afterwards.\n", name);
