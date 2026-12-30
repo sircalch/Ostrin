@@ -2458,24 +2458,18 @@ fn ctype_subst_to_hir(subst: &HashMap<String, CType>) -> HashMap<String, Ty> {
 /// Whether evaluating an expression borrows an already-existing native
 /// reference. Fresh constructors and calls transfer their initial reference;
 /// identifiers, fields and indexes need a retain before the value is stored
-/// in another owned local or returned from a function.
+/// in another owned local or returned from a function. So does the payload
+/// that `try` takes out of a borrowed `Option` or `Result`; the wrapper methods
+/// (`unwrap`, `ok`, ...) are calls and hand out a reference of their own.
 fn borrowed_reference_expr(expr: &Expr) -> bool {
     match expr.unlocated() {
         Expr::Ident(_) => true,
         // A field or element of a temporary is an owned value (the read retains it and releases the container).
-        Expr::FieldAccess(obj, _) | Expr::Index(obj, _) => borrowed_reference_expr(obj),
+        Expr::FieldAccess(obj, _) | Expr::Index(obj, _) | Expr::Try(obj, _) => {
+            borrowed_reference_expr(obj)
+        }
         _ => false,
     }
-}
-
-/// Whether a block's tail reads a reference someone else holds, so the block's value needs its own. Besides a
-/// local, field or element, that is the payload `?` takes out of a borrowed `Option` or `Result`. The wrapper
-/// methods (`unwrap`, `ok`, ...) are calls: they hand out a reference of their own.
-fn borrows_as_block_value(expr: &Expr) -> bool {
-    if borrowed_reference_expr(expr) {
-        return true;
-    }
-    matches!(expr.unlocated(), Expr::Try(inner, _) if borrows_as_block_value(inner))
 }
 
 /// A call argument is borrowed by the callee, so a fresh native reference
@@ -2549,7 +2543,7 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
     }
     // The payload that `?` takes out of a temporary belongs to whoever uses it.
     if let Expr::Try(inner, _) = expr.unlocated() {
-        return !borrows_as_block_value(inner);
+        return !borrowed_reference_expr(inner);
     }
     matches!(
         expr.unlocated(),
@@ -2564,7 +2558,7 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
             | Expr::GenericRecordLiteral(..)
             | Expr::As(..)
             | Expr::Binary(..)
-            // Each branch hands out a reference of its own (see `borrows_as_block_value`).
+            // Each branch hands out a reference of its own (see `borrowed_reference_expr`).
             | Expr::Match(..)
             | Expr::If(..)
             | Expr::SpawnScope(..)
@@ -4227,7 +4221,7 @@ impl<'a> Codegen<'a> {
             && block
                 .tail
                 .as_ref()
-                .is_some_and(|value| borrows_as_block_value(value))
+                .is_some_and(|value| borrowed_reference_expr(value))
         {
             if let Some(retain) = retain_managed_value(&result, &tail_ty) {
                 code.push_str(&format!("    {retain};\n"));
@@ -6208,7 +6202,7 @@ impl<'a> Codegen<'a> {
         let (scrutinee_code, scrutinee_ty) = self.gen_expr(scrutinee)?;
         // A scrutinee read from somewhere else (`match r`) keeps its payload: arms only borrow it.
         // A fresh one (`match make()`) owns it, and the arm that runs releases it.
-        let borrowed_scrutinee = borrows_as_block_value(scrutinee);
+        let borrowed_scrutinee = borrowed_reference_expr(scrutinee);
         let scrutinee_var = self.next_temp();
         let matched_var = self.next_temp();
         let result_var = self.next_temp();
@@ -8703,7 +8697,7 @@ impl<'a> Codegen<'a> {
                 CType::Bool => Some(format!("(({obj_code}) ? \"true\" : \"false\")")),
                 // The caller owns what `to_string()` returns, so a named string hands out a reference of its own
                 // (interpolating a variable used to release the variable itself). A fresh one is passed on as is.
-                CType::Str if borrows_as_block_value(obj) => Some(format!(
+                CType::Str if borrowed_reference_expr(obj) => Some(format!(
                     "({{ const char* __same = {obj_code}; ostrin_retain((void*)__same); __same; }})"
                 )),
                 CType::Str => Some(obj_code.clone()),
@@ -9535,7 +9529,7 @@ impl<'a> Codegen<'a> {
                 // The accumulator owns its reference: a borrowed initial value gains one, and each step
                 // releases the value it replaces (the lambda already hands out its own).
                 let keep_init = retain_managed_value(acc, &acc_ty)
-                    .filter(|_| borrows_as_block_value(init_expr))
+                    .filter(|_| borrowed_reference_expr(init_expr))
                     .map(|retain| format!("{retain}; "))
                     .unwrap_or_default();
                 let step = match release_owned_managed_value(acc, &acc_ty) {

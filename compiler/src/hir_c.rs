@@ -1402,15 +1402,25 @@ impl Emitter<'_> {
             }
             format!("({{ {body} {temp}; }})")
         } else {
+            // The value can read the locals of the block, so they are released after it.
+            let mut releases = String::new();
             for (name, ty) in self.owned_block_locals[frame].iter().rev() {
                 if !self.managed(ty) {
                     continue;
                 }
                 if let Some(release) = self.release_managed_value(name, ty) {
-                    body.push_str(&format!("    {release};\n"));
+                    releases.push_str(&format!("    {release};\n"));
                 }
             }
-            format!("({{ {body} {tail}; }})")
+            if releases.is_empty() {
+                format!("({{ {body} {tail}; }})")
+            } else if tail_ty == Ty::Void {
+                format!("({{ {body} {tail};\n{releases} (void)0; }})")
+            } else {
+                let cty = self.c_type(&tail_ty)?;
+                let temp = self.next_temp();
+                format!("({{ {body} {cty} {temp} = {tail};\n{releases} {temp}; }})")
+            }
         };
         self.owned_block_locals
             .pop()

@@ -370,13 +370,9 @@ pub fn hir_loop_effect(iter: &HirExpr, body: &HirBlock) -> ListEffect {
     if matches!(iter.kind, HirKind::List(_)) {
         return ListEffect::None;
     }
-    if !matches!(iter.kind, HirKind::Local(_)) {
-        // `for x in b.items { b = other }` releases the list with its owner.
-        if let Some(root) = hir_root(iter) {
-            if hir_assigns(body, root) {
-                return ListEffect::Change;
-            }
-        }
+    // `for x in xs { xs = other }` releases the list, and `for x in b.items { b = other }` does with its owner.
+    if hir_root(iter).is_some_and(|root| hir_assigns(body, root)) {
+        return ListEffect::Change;
     }
     EFFECTS.with(|effects| block_effect(body, &effects.borrow()))
 }
@@ -409,8 +405,6 @@ fn hir_assigns_here(block: &HirBlock, variable: &str) -> bool {
 pub fn loop_effect(iter: &Expr, body: &Block) -> ListEffect {
     let owner = match iter.unlocated() {
         Expr::ListLiteral(_) => return ListEffect::None,
-        // The loop itself holds the list of a variable.
-        Expr::Ident(_) => None,
         _ => root(iter),
     };
     let assigns = |block: &Block| assigns_here(block, owner);

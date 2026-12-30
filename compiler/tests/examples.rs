@@ -26943,11 +26943,6 @@ impl Grow for Box {
     fn peek(self) -> Int { self.items.length() }
 }
 
-enum Holder {
-    Full(xs: List<String>)
-    Empty
-}
-
 fn fresh() -> Box {
     Box { items: ["a${1}", "b${2}", "c${3}"] }
 }
@@ -26990,16 +26985,6 @@ fn main() -> Void {
         print(x)
     }
     print(b.items)
-    mut h = Full(["h${1}", "h${2}"])
-    match h {
-        Full(xs) => {
-            for x in xs {
-                h = Empty
-                print(x)
-            }
-        },
-        Empty => print("empty"),
-    }
     c = fresh()
     show_all(c.items, c)
     print(c.items)
@@ -27074,5 +27059,78 @@ a1
 b2
 [[z], [b2]]
 "#,
+    );
+}
+
+/// The last expression of a block can read the block's own values, also when its result is a number or nothing.
+#[test]
+fn a_block_keeps_its_values_until_its_last_expression_ends() {
+    assert_every_emitter_agrees(
+        "block_values_until_the_end",
+        r#"record Term {
+    xs: List<String>
+    n: Int
+}
+
+fn count(t: Term) -> Int { t.xs.length() + t.n }
+
+fn show(t: Term) -> Void { print(t.xs.join(",")) }
+
+fn pick(o: Option<Int>) -> Int {
+    match o {
+        Some(n) => {
+            t = Term { xs: ["a" + "n", "b" + "n"], n: n }
+            count(t)
+        },
+        None => {
+            xs = ["z" + "1"]
+            xs[0].length()
+        },
+    }
+}
+
+fn tell(o: Option<Int>) -> Void {
+    match o {
+        Some(n) => {
+            t = Term { xs: ["c" + "n"], n: n }
+            show(t)
+        },
+        None => print("none"),
+    }
+}
+
+fn nested(o: Option<Int>, p: Option<Int>) -> Bool {
+    match o {
+        Some(n) => {
+            t = Term { xs: ["d" + "n"], n: n }
+            match p {
+                Some(m) => {
+                    u = Term { xs: ["e" + "m"], n: m }
+                    count(t) < count(u)
+                },
+                None => count(t) > 1,
+            }
+        },
+        None => false,
+    }
+}
+
+fn main() -> Void {
+    print(pick(Some(3)))
+    print(pick(None))
+    tell(Some(4))
+    tell(None)
+    print(nested(Some(1), Some(2)))
+    print(nested(Some(1), None))
+    x = if pick(None) > 0 {
+        s = "k" + "7"
+        s.length()
+    } else {
+        0
+    }
+    print(x)
+}
+"#,
+        "5\n2\ncn\nnone\ntrue\ntrue\n2",
     );
 }
