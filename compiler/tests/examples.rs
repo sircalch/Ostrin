@@ -24990,10 +24990,19 @@ fn main() -> Void {
     mut nested = List<List<Int>>()
     nested.push([1, 2])
     print(nested)
+    // A Weak reference sends the whole function down another path of the native backend.
+    bag = Bag<Int> { items: List<Int>() }
+    w = Weak(bag)
+    mut bags = List<Bag<Int>>()
+    bags.push(bag)
+    match w.upgrade() {
+        Some(it) => print(it.items.length() + bags.length()),
+        None => print("gone"),
+    }
 }
 "#,
     );
-    let expected = "[0, 1, 4, 9]\n0\n[ab]\n[xy]\n[2.5]\n0\n1\n0\n[[1, 2]]\n";
+    let expected = "[0, 1, 4, 9]\n0\n[ab]\n[xy]\n[2.5]\n0\n1\n0\n[[1, 2]]\n1\n";
     assert_eq!(
         stdout(&interpreted).replace("\r\n", "\n"),
         expected,
