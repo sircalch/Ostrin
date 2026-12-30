@@ -1,3 +1,4 @@
+use crate::suggest::{Fix, Place};
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
@@ -9,6 +10,7 @@ pub struct TypeError {
     pub message: String,
     pub span: Option<Span>,
     pub source_file: Option<String>,
+    pub fix: Option<Fix>,
 }
 
 #[derive(Debug, Clone)]
@@ -1521,7 +1523,16 @@ impl Checker {
             "to_int" => (vec![], result_of(Ty::Int)),
             "to_float" => (vec![], result_of(Ty::Float)),
             other => {
-                self.push("E1042", format!("String has no method '{other}'."));
+                self.push_unknown(
+                    "E1042",
+                    format!("String has no method '{other}'."),
+                    Place::Member,
+                    other,
+                    STRING_METHOD_NAMES
+                        .iter()
+                        .map(|name| name.to_string())
+                        .collect(),
+                );
                 return Ty::Unknown;
             }
         };
@@ -2254,12 +2265,30 @@ impl Checker {
                 } else if let Some(enum_name) = self.variant_owners.get(name) {
                     self.variant_type(enum_name, &[])
                 } else {
-                    let hint = if matches!(name.as_str(), "let" | "var" | "const" | "val") {
-                        format!(" Ostrin has no '{name}': write 'x = ...' or 'mut x = ...'.")
+                    if matches!(name.as_str(), "let" | "var" | "const" | "val") {
+                        self.push(
+                            "E1049",
+                            format!("Undefined name '{name}'. Ostrin has no '{name}': write 'x = ...' or 'mut x = ...'."),
+                        );
+                        self.fix_last(Place::Here, name, if name == "var" { "mut" } else { "" });
                     } else {
-                        String::new()
-                    };
-                    self.push("E1049", format!("Undefined name '{name}'.{hint}"));
+                        let known = scope
+                            .keys()
+                            .chain(self.functions.keys())
+                            .chain(self.variant_owners.keys())
+                            .cloned()
+                            .chain(BUILT_IN_NAMES.iter().map(|name| name.to_string()))
+                            // Names from inside an imported module cannot be written here.
+                            .filter(|name| !name.contains("__") && !name.contains("::"))
+                            .collect();
+                        self.push_unknown(
+                            "E1049",
+                            format!("Undefined name '{name}'."),
+                            Place::Here,
+                            name,
+                            known,
+                        );
+                    }
                     Ty::Unknown
                 }
             }
@@ -2361,13 +2390,20 @@ impl Checker {
                     field_ty
                 } else {
                     if self.is_concrete_user_type(&receiver_ty) {
-                        self.push(
+                        let known = match &receiver_ty {
+                            Ty::Named(name) | Ty::Applied(name, _) => self.declared_fields(name),
+                            _ => Vec::new(),
+                        };
+                        self.push_unknown(
                             "E1043",
                             format!(
                                 "Type '{}' has no field '{}'.",
                                 receiver_ty.describe(),
                                 field
                             ),
+                            Place::Member,
+                            field,
+                            known,
                         );
                     }
                     Ty::Unknown
@@ -2831,15 +2867,25 @@ impl Checker {
     /// Returns false when the record itself is unknown, so nothing else can be said about it.
     fn check_record_literal_fields(&mut self, name: &str, fields: &[(String, Expr)]) -> bool {
         let Some(declared) = self.record_fields.get(name).cloned() else {
-            self.push("E1049", format!("Undefined record '{name}'."));
+            let known = self.record_fields.keys().cloned().collect();
+            self.push_unknown(
+                "E1049",
+                format!("Undefined record '{name}'."),
+                Place::Here,
+                name,
+                known,
+            );
             return false;
         };
         let mut given = HashSet::new();
         for (field_name, _) in fields {
             if !declared.iter().any(|(n, _)| n == field_name) {
-                self.push(
+                self.push_unknown(
                     "E1043",
                     format!("Type '{name}' has no field '{field_name}'."),
+                    Place::FieldName,
+                    field_name,
+                    declared.iter().map(|(n, _)| n.clone()).collect(),
                 );
             } else if !given.insert(field_name.as_str()) {
                 self.push(
@@ -4199,13 +4245,17 @@ impl Checker {
                 return return_type;
             }
             if self.is_concrete_user_type(&receiver_ty) {
-                self.push(
+                let known = self.known_methods(&receiver_ty);
+                self.push_unknown(
                     "E1042",
                     format!(
                         "Type '{}' has no method '{}'.",
                         receiver_ty.describe(),
                         method
                     ),
+                    Place::Member,
+                    method,
+                    known,
                 );
                 return Ty::Unknown;
             }
@@ -4217,13 +4267,17 @@ impl Checker {
                 );
             }
             if is_unknown_builtin_method(&receiver_ty, method) {
-                self.push(
+                let known = self.known_methods(&receiver_ty);
+                self.push_unknown(
                     "E1042",
                     format!(
                         "Type '{}' has no method '{}'.",
                         receiver_ty.describe(),
                         method
                     ),
+                    Place::Member,
+                    method,
+                    known,
                 );
                 return Ty::Unknown;
             }
@@ -5260,7 +5314,24 @@ impl Checker {
                     || self.traits.contains_key(name)
                     || is_dimension_name(name);
                 if !builtin && !declared {
-                    self.push("E1048", format!("Unknown type '{name}'."));
+                    let known: Vec<String> = self
+                        .record_fields
+                        .keys()
+                        .chain(self.enum_variants.keys())
+                        .cloned()
+                        .chain(BUILT_IN_TYPES.iter().map(|name| name.to_string()))
+                        .collect();
+                    if let Some(known) =
+                        crate::suggest::closest(name, known.iter().map(String::as_str))
+                    {
+                        // The diagnostic points at the declaration, so there is no exact place for an edit.
+                        self.push(
+                            "E1048",
+                            format!("Unknown type '{name}'. Did you mean '{known}'?"),
+                        );
+                    } else {
+                        self.push("E1048", format!("Unknown type '{name}'."));
+                    }
                 }
                 // The argument of `Quantity` is a dimension expression.
                 if name != "Quantity" {
@@ -5515,12 +5586,85 @@ impl Checker {
         }
     }
 
+    /// Reports an unknown word, with the closest known one as a fix when there is a clear choice.
+    fn push_unknown(
+        &mut self,
+        code: &'static str,
+        message: String,
+        place: Place,
+        word: &str,
+        candidates: Vec<String>,
+    ) {
+        match crate::suggest::closest(word, candidates.iter().map(String::as_str)) {
+            Some(name) => {
+                self.push(code, format!("{message} Did you mean '{name}'?"));
+                self.fix_last(place, word, &name);
+            }
+            None => self.push(code, message),
+        }
+    }
+
+    fn fix_last(&mut self, place: Place, old: &str, new: &str) {
+        if let Some(error) = self.errors.last_mut() {
+            error.fix = Some(Fix {
+                place,
+                old: old.to_string(),
+                new: new.to_string(),
+            });
+        }
+    }
+
+    fn declared_fields(&self, name: &str) -> Vec<String> {
+        self.record_fields
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|(field, _)| field.clone())
+            .collect()
+    }
+
+    /// The methods a value of this type can receive, for suggestions.
+    fn known_methods(&self, receiver: &Ty) -> Vec<String> {
+        let built_in: &[&str] = match receiver {
+            Ty::String => STRING_METHOD_NAMES,
+            Ty::List(_) => LIST_METHOD_NAMES,
+            Ty::Map(..) => MAP_METHOD_NAMES,
+            Ty::Set(_) => SET_METHOD_NAMES,
+            Ty::Applied(name, _) if name == "Option" || name == "Result" => &[
+                "is_some",
+                "is_none",
+                "is_ok",
+                "is_err",
+                "unwrap",
+                "unwrap_or",
+                "ok",
+                "ok_or",
+            ],
+            _ => &["to_string"],
+        };
+        let owner = match receiver {
+            Ty::Named(name) | Ty::Applied(name, _) => name.as_str(),
+            _ => "",
+        };
+        built_in
+            .iter()
+            .map(|name| name.to_string())
+            .chain(
+                self.implementations
+                    .iter()
+                    .filter(|im| im.type_name == owner)
+                    .flat_map(|im| im.methods.iter().map(|method| method.name.clone())),
+            )
+            .collect()
+    }
+
     fn push(&mut self, code: &'static str, message: String) {
         self.errors.push(TypeError {
             code,
             message,
             span: self.current_span,
             source_file: self.current_source_file.clone(),
+            fix: None,
         });
     }
 }
@@ -5974,6 +6118,7 @@ fn check_concurrency_method(
             ),
             span: None,
             source_file: None,
+            fix: None,
         });
         return Some(Ty::Unknown);
     }
@@ -5995,6 +6140,7 @@ fn check_concurrency_method(
                     ),
                     span: None,
                     source_file: None,
+                    fix: None,
                 });
             }
             Some(Ty::Void)
@@ -6022,6 +6168,7 @@ fn check_collection_method(
             ),
             span: None,
             source_file: None,
+            fix: None,
         });
         return Some(Ty::Unknown);
     }
@@ -6038,6 +6185,7 @@ fn check_collection_method(
                 ),
                 span: None,
                 source_file: None,
+                fix: None,
             });
         }
     }
@@ -6193,6 +6341,7 @@ fn check_option_result_method(
             ),
             span: None,
             source_file: None,
+            fix: None,
         });
         return Some(Ty::Unknown);
     }
@@ -6209,6 +6358,7 @@ fn check_option_result_method(
                 ),
                 span: None,
                 source_file: None,
+                fix: None,
             });
         }
     }
@@ -6462,6 +6612,7 @@ fn check_builtin_call(
             ),
             span: None,
             source_file: None,
+            fix: None,
         });
         return Some(Ty::Unknown);
     }
@@ -6478,6 +6629,7 @@ fn check_builtin_call(
                 ),
                 span: None,
                 source_file: None,
+                fix: None,
             });
         }
     }
@@ -6509,6 +6661,7 @@ fn check_builtin_call(
                     ),
                     span: None,
                     source_file: None,
+                    fix: None,
                 });
             }
             Some(Ty::Int)
@@ -6527,6 +6680,7 @@ fn check_builtin_call(
                     message: "Builtin 'select' expects a List<Channel<T>>.".to_string(),
                     span: None,
                     source_file: None,
+                    fix: None,
                 });
                 return Some(Ty::Unknown);
             };
@@ -6539,6 +6693,7 @@ fn check_builtin_call(
                     ),
                     span: None,
                     source_file: None,
+                    fix: None,
                 });
                 return Some(Ty::Unknown);
             };
@@ -6551,6 +6706,7 @@ fn check_builtin_call(
                     ),
                     span: None,
                     source_file: None,
+                    fix: None,
                 });
                 return Some(Ty::Unknown);
             }
@@ -6617,26 +6773,9 @@ fn collection_method_return_type(receiver_ty: &Ty, method: &str, arg_types: &[Ty
 fn is_unknown_builtin_method(receiver_ty: &Ty, method: &str) -> bool {
     match receiver_ty {
         Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_) | Ty::Bool | Ty::Char | Ty::String => true,
-        Ty::List(_) => !matches!(
-            method,
-            "length"
-                | "count"
-                | "map"
-                | "filter"
-                | "remove_at"
-                | "push"
-                | "set"
-                | "join"
-                | "fold"
-                | "find"
-                | "any"
-                | "all"
-        ),
-        Ty::Map(_, _) => !matches!(
-            method,
-            "count" | "keys" | "values" | "get" | "remove" | "contains_key" | "set"
-        ),
-        Ty::Set(_) => !matches!(method, "count" | "contains" | "add" | "remove"),
+        Ty::List(_) => !LIST_METHOD_NAMES.contains(&method),
+        Ty::Map(_, _) => !MAP_METHOD_NAMES.contains(&method),
+        Ty::Set(_) => !SET_METHOD_NAMES.contains(&method),
         Ty::Applied(name, _) if name == "Weak" => method != "upgrade",
         _ => false,
     }
@@ -7457,6 +7596,56 @@ fn replace_self_type_with_type(ty: &mut Type, owner: &Type) {
         Type::Dyn(_) => {}
     }
 }
+
+const LIST_METHOD_NAMES: &[&str] = &[
+    "length",
+    "count",
+    "map",
+    "filter",
+    "remove_at",
+    "push",
+    "set",
+    "join",
+    "fold",
+    "find",
+    "any",
+    "all",
+];
+const MAP_METHOD_NAMES: &[&str] = &[
+    "count",
+    "keys",
+    "values",
+    "get",
+    "remove",
+    "contains_key",
+    "set",
+];
+const SET_METHOD_NAMES: &[&str] = &["count", "contains", "add", "remove"];
+
+/// Built-in names worth suggesting for a misspelled one.
+const BUILT_IN_NAMES: &[&str] = &[
+    "print",
+    "array",
+    "sqrt",
+    "abs",
+    "exp",
+    "sin",
+    "cos",
+    "tan",
+    "floor",
+    "ceil",
+    "round",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "read_file",
+    "write_file",
+];
+const BUILT_IN_TYPES: &[&str] = &[
+    "Int", "Float", "String", "Bool", "Char", "List", "Map", "Set", "Option", "Result", "Array",
+    "Quantity", "Void",
+];
 
 /// Methods of `String` (kept in step with `interpreter/strings.rs`).
 const STRING_METHOD_NAMES: &[&str] = &[

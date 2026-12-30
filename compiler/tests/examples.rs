@@ -24587,6 +24587,94 @@ fn main() -> Void {
     );
 }
 
+/// Every fix in the JSON output can be applied as it is: doing only that must turn this program, written with
+/// habits from other languages, into one that runs.
+#[test]
+fn json_fixes_repair_a_program_written_with_foreign_habits() {
+    let file = temp_source(
+        "json-fixes.ostrin",
+        r#"record Person {
+    name: String
+    age: Int
+}
+
+fn total_age(people: List<Person>) -> Int {
+    mut total = 0
+    for p in people {
+        total = totel + p.agee
+    }
+    total
+}
+
+fn main() -> Void {
+    let people = [Person { nme: "Ana", age: 31 }, Persn { name: "Luis", age: 28 }]
+    var words = ["b"]
+    words.append("a")
+    println(total_age(people))
+    println(people.len())
+    println("a.upper".upper())
+    println(words.lenght())
+}
+"#,
+    );
+    let number = |text: &str, key: &str| -> usize {
+        let from = text.find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
+        let digits: String = text[from..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().unwrap()
+    };
+    for _ in 0..3 {
+        let report = stdout(&run(&["--check", "--json", &file]));
+        let mut edits: Vec<(usize, usize, usize, String)> = report
+            .lines()
+            .filter_map(|line| line.split_once("\"fix\":"))
+            .map(|(_, fix)| {
+                let (_, text) = fix.split_once("\"replacement\":\"").unwrap();
+                let text = text.split('"').next().unwrap().to_string();
+                (
+                    number(fix, "line"),
+                    number(fix, "column"),
+                    number(fix, "end_column"),
+                    text,
+                )
+            })
+            .collect();
+        edits.sort();
+        edits.dedup();
+        let mut lines: Vec<String> = fs::read_to_string(&file)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        for (line, column, end, text) in edits.into_iter().rev() {
+            lines[line - 1].replace_range(column - 1..end - 1, &text);
+        }
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+    }
+    let out = run(&["--run", &file]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(stdout(&out).replace("\r\n", "\n"), "59\n2\nA.UPPER\n2\n");
+    let _ = fs::remove_file(file);
+}
+
+/// The text output says where each error is, and only suggests a name when one is clearly meant.
+#[test]
+fn type_errors_show_their_place_and_unclear_names_get_no_suggestion() {
+    let file = temp_source(
+        "error-place.ostrin",
+        "fn main() -> Void {\n    print(zebra)\n    print(1.lenght())\n}\n",
+    );
+    let text = stderr(&run(&["--check", &file]));
+    assert!(text.contains("Undefined name 'zebra'.\n"), "{text}");
+    assert!(text.contains("error-place.ostrin:2:11"), "{text}");
+    assert!(!text.contains("Did you mean"), "{text}");
+    let json = stdout(&run(&["--check", "--json", &file]));
+    assert!(!json.contains("\"fix\""), "{json}");
+    let _ = fs::remove_file(file);
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
