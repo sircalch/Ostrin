@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Arg, BinOp, Block, Expr, Stmt};
 use crate::ast_scan::{block_any, expr_any};
-use crate::hir::{HirBlock, HirExpr, HirKind, HirProgram, HirStmt};
+use crate::hir::{HirArg, HirBlock, HirExpr, HirKind, HirProgram, HirStmt};
 use crate::hir_c::{hir_block_any, hir_expr_any};
 use crate::types::Ty;
 
@@ -33,7 +33,7 @@ fn is_pure_builtin(name: &str) -> bool {
 
 /// The operands of `e` that are always evaluated, in source order. Expressions that evaluate them one by one in the
 /// generated C already (record literals) or only when needed (`and`, `or`, `if`) have none.
-fn operands(e: &Expr) -> Vec<&Expr> {
+pub fn operands(e: &Expr) -> Vec<&Expr> {
     match e.unlocated() {
         Expr::Binary(BinOp::And | BinOp::Or, _, _) => Vec::new(),
         Expr::Binary(_, a, b) | Expr::Index(a, b) | Expr::Within(a, b) => vec![a, b],
@@ -66,7 +66,7 @@ fn operands(e: &Expr) -> Vec<&Expr> {
 }
 
 /// Whether evaluating `e` earlier or later gives the same value: a literal, a local or a function.
-fn is_constant(e: &Expr) -> bool {
+pub fn is_constant(e: &Expr) -> bool {
     match e.unlocated() {
         Expr::IntLiteral(_)
         | Expr::SizedIntLiteral(..)
@@ -122,6 +122,8 @@ pub enum ListEffect {
     None,
     /// Add elements at its end: the loop only has to fix how many it visits.
     Append,
+    /// Replace a text in a record, which a loop over a list does not notice.
+    Replace,
     /// Change or release elements, or the list itself: the loop needs its own copy.
     Change,
 }
@@ -134,6 +136,8 @@ struct Effects {
     methods: HashMap<String, ListEffect>,
     /// Names of functions that some code also uses for a local closure.
     shadowed: HashSet<String>,
+    /// Functions have their own names. Later, an unknown name can be one of their instances.
+    declared: bool,
 }
 
 thread_local! {
@@ -157,7 +161,10 @@ const OPERATOR_METHODS: [&str; 10] = [
 /// Works out what each function of `program` can do to a list. Functions start as harmless and only get worse, so
 /// recursive ones settle too.
 pub fn record_effects(program: Option<&HirProgram>) {
-    let mut effects = Effects::default();
+    let mut effects = Effects {
+        declared: true,
+        ..Effects::default()
+    };
     let Some(program) = program else {
         EFFECTS.with(|cell| *cell.borrow_mut() = effects);
         return;
@@ -207,6 +214,11 @@ pub fn record_effects(program: Option<&HirProgram>) {
     EFFECTS.with(|cell| *cell.borrow_mut() = effects);
 }
 
+/// From now on the names of functions can be the ones of their generated instances.
+pub fn names_are_generated() {
+    EFFECTS.with(|cell| cell.borrow_mut().declared = false);
+}
+
 /// Built-in methods that only read, whatever they are called on.
 fn only_reads(method: &str) -> bool {
     matches!(
@@ -237,15 +249,12 @@ fn worst<'a, E>(
 }
 
 fn block_effect(block: &HirBlock, effects: &Effects) -> ListEffect {
-    if assigns_shared_field(block) {
-        return ListEffect::Change;
-    }
-    worst(
+    assigned_fields(block).max(worst(
         |pred| {
             hir_block_any(block, pred);
         },
         &|e: &HirExpr| hir_effect(e, effects),
-    )
+    ))
 }
 
 /// Whether a value of type `ty` cannot hold a list.
@@ -263,81 +272,102 @@ fn holds_no_list(ty: &Ty) -> bool {
     )
 }
 
-/// Whether the statements of `block` replace a field that can hold a list.
-fn assigns_shared_field(block: &HirBlock) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        HirStmt::FieldAssign { target, .. } => !holds_no_list(&target.ty),
-        HirStmt::While { body, .. } | HirStmt::For { body, .. } => assigns_shared_field(body),
-        _ => false,
-    })
+fn replaced(ty: &Ty) -> ListEffect {
+    match ty {
+        Ty::String => ListEffect::Replace,
+        ty if holds_no_list(ty) => ListEffect::None,
+        _ => ListEffect::Change,
+    }
+}
+
+/// The effect of the fields that the statements of `block` replace.
+fn assigned_fields(block: &HirBlock) -> ListEffect {
+    block
+        .stmts
+        .iter()
+        .map(|stmt| match stmt {
+            HirStmt::FieldAssign { target, .. } => replaced(&target.ty),
+            HirStmt::While { body, .. } | HirStmt::For { body, .. } => assigned_fields(body),
+            _ => ListEffect::None,
+        })
+        .max()
+        .unwrap_or(ListEffect::None)
+}
+
+/// The effect of a method of a value of type `receiver`, when the type is known. `passed` is the worst effect of the
+/// functions among its arguments.
+fn method_effect(
+    receiver: Option<&Ty>,
+    method: &str,
+    passed: ListEffect,
+    effects: &Effects,
+) -> ListEffect {
+    let own = effects.methods.get(method).copied();
+    let changes = matches!(method, "set" | "add" | "remove" | "remove_at");
+    let built_in = match receiver {
+        Some(Ty::List(_)) if method == "push" => ListEffect::Append,
+        Some(Ty::List(_) | Ty::Map(..) | Ty::Set(_)) if changes => ListEffect::Change,
+        Some(Ty::Applied(name, _)) if !matches!(name.as_str(), "Option" | "Result") => {
+            own.unwrap_or(ListEffect::Change)
+        }
+        // The functions they receive are the only thing that these methods can run.
+        Some(Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Applied(..)) => passed,
+        Some(ty) if holds_no_list(ty) => passed,
+        None if method == "push" => ListEffect::Append,
+        None if changes => ListEffect::Change,
+        _ if only_reads(method) => ListEffect::None,
+        _ => own.unwrap_or(ListEffect::Change).max(passed),
+    };
+    built_in.max(own.unwrap_or(ListEffect::None))
+}
+
+/// The effect of a call to the function `name`, given the worst of the functions among its arguments.
+fn call_effect(name: &str, passed: ListEffect, effects: &Effects) -> ListEffect {
+    if name == "print" {
+        operators(effects)
+    } else if effects.declared && !effects.functions.contains_key(name) {
+        passed
+    } else {
+        function_effect(name, effects)
+    }
 }
 
 /// What `e` itself does, without the expressions inside it.
 fn hir_effect(e: &HirExpr, effects: &Effects) -> ListEffect {
-    let nested = |block: &HirBlock| {
-        if assigns_shared_field(block) {
-            ListEffect::Change
-        } else {
-            ListEffect::None
-        }
+    let passed = |args: &[HirArg]| {
+        args.iter()
+            .map(|arg| match (&arg.value.kind, &arg.value.ty) {
+                (HirKind::Lambda(_), _) => ListEffect::None,
+                (HirKind::Global(name), _) => function_effect(name, effects),
+                (_, Ty::Fn(..) | Ty::Unknown) => ListEffect::Change,
+                _ => ListEffect::None,
+            })
+            .max()
+            .unwrap_or(ListEffect::None)
     };
     match &e.kind {
-        HirKind::Call { callee, .. } => match &callee.kind {
-            HirKind::Global(name) if name == "print" => operators(effects),
-            HirKind::Global(name) => function_effect(name, effects),
+        HirKind::Call { callee, args, .. } => match &callee.kind {
+            HirKind::Global(name) => call_effect(name, passed(args), effects),
             _ => ListEffect::Change,
         },
         HirKind::MethodCall {
             recv, method, args, ..
-        } => {
-            let own = effects.methods.get(method).copied();
-            let built_in = match &recv.ty {
-                Ty::List(_) if method == "push" => ListEffect::Append,
-                Ty::List(_) | Ty::Map(..) | Ty::Set(_)
-                    if matches!(
-                        method.as_str(),
-                        "push" | "set" | "add" | "remove" | "remove_at"
-                    ) =>
-                {
-                    ListEffect::Change
-                }
-                Ty::Applied(name, _) if !matches!(name.as_str(), "Option" | "Result") => {
-                    own.unwrap_or(ListEffect::Change)
-                }
-                ty if holds_no_list(ty)
-                    || matches!(ty, Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Applied(..)) =>
-                {
-                    // The functions they receive are the only thing that these methods can run.
-                    args.iter()
-                        .map(|arg| match (&arg.value.kind, &arg.value.ty) {
-                            (HirKind::Lambda(_), _) => ListEffect::None,
-                            (HirKind::Global(name), _) => function_effect(name, effects),
-                            (_, Ty::Fn(..) | Ty::Unknown) => ListEffect::Change,
-                            _ => ListEffect::None,
-                        })
-                        .max()
-                        .unwrap_or(ListEffect::None)
-                }
-                _ if only_reads(method) => ListEffect::None,
-                _ => own.unwrap_or(ListEffect::Change),
-            };
-            built_in.max(own.unwrap_or(ListEffect::None))
-        }
+        } => method_effect(Some(&recv.ty), method, passed(args), effects),
         HirKind::Binary(_, left, right)
             if !holds_no_list(&left.ty) || !holds_no_list(&right.ty) =>
         {
             operators(effects)
         }
-        HirKind::Unary(..) => operators(effects),
+        HirKind::Unary(_, inner) if !holds_no_list(&inner.ty) => operators(effects),
         HirKind::Spawn(_) | HirKind::SpawnScope(_) => ListEffect::Change,
-        HirKind::Lambda(lambda) => nested(&lambda.body),
-        HirKind::Block(block) | HirKind::Loop(block) => nested(block),
+        HirKind::Lambda(lambda) => assigned_fields(&lambda.body),
+        HirKind::Block(block) | HirKind::Loop(block) => assigned_fields(block),
         HirKind::If(_, then, otherwise) => {
-            nested(then).max(otherwise.as_ref().map_or(ListEffect::None, nested))
+            assigned_fields(then).max(otherwise.as_ref().map_or(ListEffect::None, assigned_fields))
         }
         HirKind::Match(_, arms) => arms
             .iter()
-            .map(|arm| nested(&arm.body))
+            .map(|arm| assigned_fields(&arm.body))
             .max()
             .unwrap_or(ListEffect::None),
         _ => ListEffect::None,
@@ -401,59 +431,167 @@ fn hir_assigns_here(block: &HirBlock, variable: &str) -> bool {
     })
 }
 
+/// The types that the checker gave to expressions, for the tree that does not hold them.
+type Types<'a> = &'a dyn Fn(&Expr) -> Option<Ty>;
+
 /// The same as `hir_loop_effect` for the tree without types, which has to assume more.
 pub fn loop_effect(iter: &Expr, body: &Block) -> ListEffect {
-    let owner = match iter.unlocated() {
-        Expr::ListLiteral(_) => return ListEffect::None,
-        _ => root(iter),
-    };
-    let assigns = |block: &Block| assigns_here(block, owner);
-    if assigns(body) {
+    if matches!(iter.unlocated(), Expr::ListLiteral(_)) {
+        return ListEffect::None;
+    }
+    if root(iter).is_some_and(|variable| assigns(body, variable)) {
         return ListEffect::Change;
     }
+    typed_block_effect(body, &|_| None)
+}
+
+/// What running `block` can do.
+pub fn typed_block_effect(block: &Block, types: Types) -> ListEffect {
+    let inside = EFFECTS.with(|effects| {
+        let effects = &*effects.borrow();
+        worst(
+            |pred| {
+                block_any(block, pred);
+            },
+            &|e: &Expr| ast_effect(e, types, effects),
+        )
+    });
+    inside.max(ast_assigned_fields(block, types))
+}
+
+fn value_of(arg: &Arg) -> &Expr {
+    match arg {
+        Arg::Positional(value) | Arg::Named(_, value) => value,
+    }
+}
+
+/// What evaluating `e` can do.
+pub fn expr_effect(e: &Expr, types: Types) -> ListEffect {
     EFFECTS.with(|effects| {
         let effects = &*effects.borrow();
         worst(
             |pred| {
-                block_any(body, pred);
+                expr_any(e, pred);
             },
-            &|e: &Expr| match e {
-                Expr::Call(callee, args) | Expr::GenericCall(callee, _, args) => {
-                    match callee.unlocated() {
-                        Expr::Ident(name) if effects.shadowed.contains(name) => ListEffect::Change,
-                        Expr::Ident(name) if name == "print" => operators(effects),
-                        Expr::Ident(name) => function_effect(name, effects),
-                        Expr::FieldAccess(_, method) => {
-                            let own = effects.methods.get(method).copied();
-                            let built_in = match method.as_str() {
-                                "push" => ListEffect::Append,
-                                "set" | "add" | "remove" | "remove_at" => ListEffect::Change,
-                                _ if only_reads(method) => ListEffect::None,
-                                _ if args.is_empty() => own.unwrap_or(ListEffect::Change),
-                                _ => ListEffect::Change,
-                            };
-                            built_in.max(own.unwrap_or(ListEffect::None))
-                        }
-                        _ => ListEffect::Change,
-                    }
-                }
-                Expr::Binary(..) | Expr::Unary(..) => operators(effects),
-                Expr::Spawn(_) | Expr::SpawnScope(_) => ListEffect::Change,
-                Expr::Lambda(_, b) | Expr::Block(b) | Expr::Loop(b) if assigns(b) => {
-                    ListEffect::Change
-                }
-                Expr::If(_, then, otherwise)
-                    if assigns(then) || otherwise.as_ref().is_some_and(assigns) =>
-                {
-                    ListEffect::Change
-                }
-                Expr::Match(_, arms) if arms.iter().any(|arm| assigns(&arm.body)) => {
-                    ListEffect::Change
-                }
-                _ => ListEffect::None,
-            },
+            &|e: &Expr| ast_effect(e, types, effects),
         )
     })
+}
+
+/// What `e` does once it has its operands: the function that it calls, or the ones that it passes to it.
+pub fn own_effect(e: &Expr, types: Types) -> ListEffect {
+    let lambdas = match e.unlocated() {
+        Expr::Call(_, args) | Expr::GenericCall(_, _, args) => args
+            .iter()
+            .map(|arg| {
+                let value = value_of(arg);
+                match value.unlocated() {
+                    Expr::Lambda(_, body) => typed_block_effect(body, types),
+                    _ => ListEffect::None,
+                }
+            })
+            .max()
+            .unwrap_or(ListEffect::None),
+        _ => ListEffect::None,
+    };
+    lambdas.max(EFFECTS.with(|effects| ast_effect(e, types, &effects.borrow())))
+}
+
+/// What `e` itself does, without the expressions inside it.
+fn ast_effect(e: &Expr, types: Types, effects: &Effects) -> ListEffect {
+    let fields = |block: &Block| ast_assigned_fields(block, types);
+    let passed = |args: &[Arg]| {
+        args.iter()
+            .map(|arg| {
+                let value = value_of(arg);
+                match value.unlocated() {
+                    Expr::Lambda(..) => ListEffect::None,
+                    Expr::Ident(name) if effects.functions.contains_key(name) => {
+                        function_effect(name, effects)
+                    }
+                    _ => match types(value) {
+                        None | Some(Ty::Fn(..) | Ty::Unknown) => ListEffect::Change,
+                        Some(_) => ListEffect::None,
+                    },
+                }
+            })
+            .max()
+            .unwrap_or(ListEffect::None)
+    };
+    let plain = |e: &Expr| types(e).is_some_and(|ty| holds_no_list(&ty));
+    match e {
+        Expr::Call(callee, args) | Expr::GenericCall(callee, _, args) => match callee.unlocated() {
+            Expr::Ident(name) if effects.shadowed.contains(name) => ListEffect::Change,
+            Expr::Ident(name) => call_effect(name, passed(args), effects),
+            Expr::FieldAccess(receiver, method) => {
+                method_effect(types(receiver).as_ref(), method, passed(args), effects)
+            }
+            _ => ListEffect::Change,
+        },
+        Expr::Binary(_, a, b) if !plain(a) || !plain(b) => operators(effects),
+        Expr::Unary(_, a) if !plain(a) => operators(effects),
+        Expr::Spawn(_) | Expr::SpawnScope(_) => ListEffect::Change,
+        Expr::Lambda(_, b) | Expr::Block(b) | Expr::Loop(b) => fields(b),
+        Expr::If(_, then, otherwise) => {
+            fields(then).max(otherwise.as_ref().map_or(ListEffect::None, fields))
+        }
+        Expr::Match(_, arms) => arms
+            .iter()
+            .map(|arm| fields(&arm.body))
+            .max()
+            .unwrap_or(ListEffect::None),
+        _ => ListEffect::None,
+    }
+}
+
+fn ast_assigned_fields(block: &Block, types: Types) -> ListEffect {
+    block
+        .stmts
+        .iter()
+        .map(|stmt| match &stmt.stmt {
+            Stmt::FieldAssign { target, .. } => {
+                types(target).map_or(ListEffect::Change, |ty| replaced(&ty))
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => ast_assigned_fields(body, types),
+            _ => ListEffect::None,
+        })
+        .max()
+        .unwrap_or(ListEffect::None)
+}
+
+/// Whether `block` gives the variable `variable` another value.
+pub fn assigns(block: &Block, variable: &str) -> bool {
+    any_assigned(block, &|name| name == variable)
+}
+
+/// The variables that functions inside `block` give another value, whenever they run.
+pub fn assigned_by_lambdas(block: &Block) -> HashSet<String> {
+    let names = RefCell::new(HashSet::new());
+    block_any(block, &|e| {
+        if let Expr::Lambda(_, body) = e {
+            any_assigned(body, &|name| {
+                names.borrow_mut().insert(name.to_string());
+                false
+            });
+        }
+        false
+    });
+    names.into_inner()
+}
+
+fn any_assigned(block: &Block, pred: &dyn Fn(&str) -> bool) -> bool {
+    let direct = |block: &Block| assigned_here(block, pred);
+    direct(block)
+        || block_any(block, &|e| match e {
+            Expr::Lambda(_, b)
+            | Expr::Block(b)
+            | Expr::Loop(b)
+            | Expr::Spawn(b)
+            | Expr::SpawnScope(b) => direct(b),
+            Expr::If(_, then, otherwise) => direct(then) || otherwise.as_ref().is_some_and(direct),
+            Expr::Match(_, arms) => arms.iter().any(|arm| direct(&arm.body)),
+            _ => false,
+        })
 }
 
 fn root(e: &Expr) -> Option<&str> {
@@ -464,12 +602,10 @@ fn root(e: &Expr) -> Option<&str> {
     }
 }
 
-/// Whether the statements of `block` replace a field, or the variable `owner`.
-fn assigns_here(block: &Block, owner: Option<&str>) -> bool {
+fn assigned_here(block: &Block, pred: &dyn Fn(&str) -> bool) -> bool {
     block.stmts.iter().any(|stmt| match &stmt.stmt {
-        Stmt::FieldAssign { .. } => true,
-        Stmt::Assign { name, .. } => owner == Some(name),
-        Stmt::While { body, .. } | Stmt::For { body, .. } => assigns_here(body, owner),
+        Stmt::Assign { name, .. } => pred(name),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => assigned_here(body, pred),
         _ => false,
     })
 }

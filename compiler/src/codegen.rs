@@ -2484,6 +2484,7 @@ fn fresh_object(expr: &Expr) -> bool {
         | Expr::GenericRecordLiteral(..)
         | Expr::Match(..)
         | Expr::If(..)
+        | Expr::Block(..)
         | Expr::SpawnScope(..) => true,
         Expr::FieldAccess(inner, _) | Expr::Index(inner, _) => fresh_object(inner),
         _ => false,
@@ -2561,6 +2562,7 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
             // Each branch hands out a reference of its own (see `borrowed_reference_expr`).
             | Expr::Match(..)
             | Expr::If(..)
+            | Expr::Block(..)
             | Expr::SpawnScope(..)
     )
 }
@@ -4588,7 +4590,7 @@ impl<'a> Codegen<'a> {
         let list_ty = CType::List(Box::new(elem_ty.clone()));
         let source = self.begin_owned_source(fresh_iter, &list_temp, &list_ty);
         let mut end = format!("{list_temp}->length");
-        if effect == crate::order::ListEffect::Append {
+        if effect != crate::order::ListEffect::None {
             let length = self.next_temp();
             out.push_str(&format!("        int64_t {length} = {end};\n"));
             end = length;
@@ -7672,15 +7674,15 @@ impl<'a> Codegen<'a> {
                     | CType::Result(..)
             )
         {
-            let eq = self.eq_expr(&lc, &rc, &lt)?;
-            return Ok((
-                if op == BinOp::Eq {
-                    eq
-                } else {
-                    format!("(!{eq})")
-                },
-                CType::Bool,
-            ));
+            let fresh = [owned_call_argument(l, &lt), owned_call_argument(r, &rt)];
+            let lent = self.lend(&fresh, &[lt.clone(), rt.clone()], &[lc, rc]);
+            let eq = self.eq_expr(&lent.codes[0], &lent.codes[1], &lt)?;
+            let test = if op == BinOp::Eq {
+                eq
+            } else {
+                format!("(!{eq})")
+            };
+            return Ok((lent.around(test, &CType::Bool), CType::Bool));
         }
         if matches!(
             lt,
@@ -8525,7 +8527,7 @@ impl<'a> Codegen<'a> {
         ))
     }
 
-    /// Methods of `String` (see `strings_runtime.c`).
+    /// Methods of `String`. None of them keeps its arguments, so the fresh ones are released after the call.
     fn gen_string_method(
         &mut self,
         s: &str,
@@ -8534,6 +8536,20 @@ impl<'a> Codegen<'a> {
         owned_receiver: bool,
     ) -> Result<(String, CType), String> {
         let (codes, types) = self.gen_args(args)?;
+        let lent = self.lend_args(args, &types, &codes);
+        let (call, ty) = self.string_method_call(s, method, &lent.codes, &types, owned_receiver)?;
+        Ok((lent.around(call, &ty), ty))
+    }
+
+    /// The call itself (see `strings_runtime.c`).
+    fn string_method_call(
+        &mut self,
+        s: &str,
+        method: &str,
+        codes: &[String],
+        types: &[CType],
+        owned_receiver: bool,
+    ) -> Result<(String, CType), String> {
         let bad = || {
             format!(
                 "String method '{method}' was called with arguments of the wrong number or type"
@@ -8830,8 +8846,15 @@ impl<'a> Codegen<'a> {
             if types != [CType::Str] {
                 return Err("'join' expects one String separator".to_string());
             }
-            let list = self.next_temp();
-            return Ok((format!("({{ {} {list} = {obj_code}; ostrin_s_join({list}->items, {list}->length, {}); }})", c_type_name(&obj_ty), codes[0]), CType::Str));
+            let lent = self.lend_args(args, &types, &codes);
+            let (list, joined) = (self.next_temp(), self.next_temp());
+            let release = owned_call_argument(obj, &obj_ty)
+                .then(|| release_owned_managed_value(&list, &obj_ty))
+                .flatten()
+                .map(|release| format!("{release}; "))
+                .unwrap_or_default();
+            let call = format!("({{ {} {list} = {obj_code}; const char* {joined} = ostrin_s_join({list}->items, {list}->length, {}); {release}{joined}; }})", c_type_name(&obj_ty), lent.codes[0]);
+            return Ok((lent.around(call, &CType::Str), CType::Str));
         }
         if matches!(obj_ty, CType::Option(_) | CType::Result(..))
             && matches!(method_name, "map" | "then" | "map_err")
@@ -10589,21 +10612,38 @@ pub fn generate_with_native_options(
         retyped = checker.check_program_typed(&lowered);
         (lowered.as_slice(), &retyped)
     };
-    let (source, report) = generate_impl(items, Some(typed), false, leak_check, native_threads)?;
+    let hir = crate::hir::lower(items, typed);
+    crate::order::record_effects(Some(&hir));
+    let (named, retyped);
+    let (items, typed, hir) = match crate::borrowed::name_borrowed_values(items, typed) {
+        Some(rewritten) => {
+            let mut checker = crate::typeck::Checker::new();
+            checker.chars_as_strings = true;
+            named = rewritten;
+            retyped = checker.check_program_typed(&named);
+            (named.as_slice(), &retyped, None)
+        }
+        None => (items, typed, Some(hir)),
+    };
+    crate::order::names_are_generated();
+    let (source, report) = generate_impl(items, typed, hir, false, leak_check, native_threads)?;
     if report.sends_records {
         // A record is sent through a channel: regenerate with read tracking (E1101).
-        return generate_impl(items, Some(typed), true, leak_check, native_threads);
+        return generate_impl(items, typed, None, true, leak_check, native_threads);
     }
     Ok((source, report))
 }
 
 fn generate_impl(
     items: &[Item],
-    typed: Option<&crate::typeck::TypedProgram>,
+    typed: &crate::typeck::TypedProgram,
+    hir: Option<crate::hir::HirProgram>,
     track_moves: bool,
     leak_check: bool,
     native_threads: bool,
 ) -> Result<(String, NativeTypeReport), String> {
+    let checked = typed;
+    let typed = Some(checked);
     let checker_types = typed.map(|t| &t.expr_types);
     let call_substs = typed.map(|t| &t.call_substs);
     let mut functions = Vec::new();
@@ -10718,8 +10758,7 @@ fn generate_impl(
     reset_enum_field_edges();
     let enum_names: HashSet<String> = enums.iter().map(|e| e.name.clone()).collect();
     let trait_names: HashSet<String> = traits.iter().map(|t| t.name.clone()).collect();
-    let mut hir = typed.map(|t| crate::hir::lower(items, t));
-    crate::order::record_effects(hir.as_ref());
+    let mut hir = Some(hir.unwrap_or_else(|| crate::hir::lower(items, checked)));
     // The first IR-backed C emitter is deliberately conservative. It receives
     // the ownership-lowered IR, so the backend already has a single place to
     // consume future retain/release facts as managed families are migrated.
