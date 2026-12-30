@@ -11055,7 +11055,6 @@ fn generate_impl(
     }
     out.push_str(PRELUDE);
     out.push_str(TASK_RUNTIME);
-    let program_start = out.len();
     out.push_str(FILE_IO_RUNTIME);
     let _ = &mut out;
     // Bodies are generated *before* any prototype is written out, because a
@@ -13016,7 +13015,10 @@ fn generate_impl(
         out = out.replace(name, &safe);
     }
     // Only these waits can leave a started task with something else to run first.
-    let program = &out[program_start..];
+    // The runtimes that a program needs were put before the task runtime, which has the names of the waits too.
+    let program = out
+        .split_once(TASK_RUNTIME)
+        .map_or(out.as_str(), |(_, program)| program);
     if !native_threads
         && ["_receive(", "ostrin_select_step(", "ostrin_yield()"]
             .iter()

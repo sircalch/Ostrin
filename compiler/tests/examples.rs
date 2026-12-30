@@ -28801,3 +28801,39 @@ fn main() -> Void {
         "2\nbad1\n",
     );
 }
+
+/// Tasks get stacks of their own only in programs that can pause one, whatever else the program uses.
+#[test]
+fn only_programs_that_wait_pay_for_pausing() {
+    let work = r#"
+    text = " a,b ".trim().to_upper()
+    speed = 36 km / 2 h
+    print(text.split(",").length())
+    print(speed as m/s)
+    print(spawn { text.length() }.join())
+"#;
+    for (name, wait, pauses) in [
+        ("tasks_without_waits", "", false),
+        ("tasks_that_yield", "    yield()\n", true),
+        (
+            "tasks_that_receive",
+            "    ch = channel<Int>()\n    ch.send(1)\n    print(ch.receive().unwrap_or(0))\n",
+            true,
+        ),
+    ] {
+        let file = temp_source(name, &format!("fn main() -> Void {{{work}{wait}}}\n"));
+        for variables in [&[][..], &["OSTRIN_NO_IR_CODEGEN", "OSTRIN_NO_HIR_CODEGEN"]] {
+            let emitted = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+                .args(["--emit-c", &file])
+                .envs(variables.iter().map(|variable| (variable, "1")))
+                .output()
+                .expect("run ostrinc");
+            assert!(emitted.status.success(), "{}", stderr(&emitted));
+            assert_eq!(
+                stdout(&emitted).contains("#define OSTRIN_TASKS_PAUSE"),
+                pauses,
+                "{name}"
+            );
+        }
+    }
+}
