@@ -28312,3 +28312,46 @@ fn main() -> Void {
         let _ = fs::remove_file(&exe);
     }
 }
+
+/// A cancelled task that reaches its end releases the child that it returns once.
+#[test]
+fn a_cancelled_task_can_return_a_child() {
+    assert_every_emitter_agrees(
+        "cancelled_task_returns_child",
+        r#"fn main() -> Void {
+    handles = channel<Task<Task<String>>>()
+    parent = spawn {
+        match handles.receive() {
+            Some(me) => { print(me.cancel()) },
+            None => { print("none") },
+        }
+        spawn { "child${1}" }
+    }
+    handles.send(parent)
+    yield()
+    yield()
+    print("end")
+}
+"#,
+        "true\nend\n",
+    );
+    assert_every_emitter_agrees(
+        "cancelled_task_returns_wrapped_child",
+        r#"fn main() -> Void {
+    handles = channel<Task<Option<Task<String>>>>()
+    parent = spawn {
+        match handles.receive() {
+            Some(me) => { print(me.cancel()) },
+            None => { print("none") },
+        }
+        Some(spawn { "child${1}" })
+    }
+    handles.send(parent)
+    yield()
+    yield()
+    print("end")
+}
+"#,
+        "true\nend\n",
+    );
+}
