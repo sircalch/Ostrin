@@ -19,6 +19,7 @@ mod qarray;
 mod regress;
 mod rng;
 mod strings;
+mod tasks;
 use crate::types::{
     builtin_temperature_point_unit, combine_quantities_with_role, compare_quantities_with_role,
     convert_value_with_role, dim_div, dim_is_dimensionless, dim_mul, dim_pow, dim_to_string,
@@ -328,6 +329,10 @@ pub(crate) struct TaskState {
     group: Option<Rc<RefCell<TaskGroup>>>,
     active_scope_groups: Vec<Rc<RefCell<TaskGroup>>>,
     result: Option<Result<Value, String>>,
+    /// Where a started task goes on, while it is paused.
+    paused: Option<tasks::Paused>,
+    /// The task that this one waits for in a `join`.
+    joining: Option<Rc<RefCell<TaskState>>>,
 }
 
 impl fmt::Display for Value {
@@ -667,6 +672,7 @@ impl Env {
 /// (`if`/`while`/`for`/`match`/`spawn`) just updates `current_env`/`line` on
 /// the frame that is already on top, since none of those introduce a new
 /// logical stack frame.
+#[derive(Clone)]
 struct CallFrame {
     /// The function this frame runs. Shared, so a call records it without copying its name or file.
     decl: Rc<FunctionDecl>,
@@ -831,6 +837,8 @@ pub struct Interpreter {
     /// `run_task` saves and restores this stack when cooperative `yield()`
     /// enters another task.
     scope_groups: Vec<Rc<RefCell<TaskGroup>>>,
+    /// How the running task pauses, and stacks of tasks that ended, for the next ones.
+    fibers: tasks::Fibers,
     /// Integer literals the checker typed as fixed-width (see `TypedProgram::literal_kinds`).
     literal_kinds: HashMap<crate::typeck::ExprKey, LitKind>,
     /// Runs the numeric functions and loops of the program.
@@ -995,6 +1003,7 @@ impl Interpreter {
             tasks: Vec::new(),
             active_tasks: Vec::new(),
             scope_groups: Vec::new(),
+            fibers: tasks::Fibers::default(),
         }
     }
 
@@ -1025,103 +1034,6 @@ impl Interpreter {
             RuntimeError::TaskCancelled => "task was cancelled".to_string(),
             RuntimeError::Terminated => "task was terminated by the debugger".to_string(),
         }
-    }
-
-    /// Runs one task to completion on the interpreter's cooperative scheduler.
-    /// The task is deliberately removed from the pending set while executing,
-    /// so a cyclic join is diagnosed instead of recursing forever.
-    fn run_task(&mut self, task: Rc<RefCell<TaskState>>) -> EvalResult {
-        let (body, env) = {
-            let mut state = task.borrow_mut();
-            match state.status {
-                TaskStatus::Pending => {
-                    state.status = TaskStatus::Running;
-                    (state.body.clone(), state.env.clone())
-                }
-                TaskStatus::Running => {
-                    return Err(RuntimeError::Error(
-                        "cyclic task join would deadlock".to_string(),
-                    ));
-                }
-                TaskStatus::Completed => {
-                    return match state.result.clone() {
-                        Some(Ok(value)) => Ok(value),
-                        Some(Err(error)) => {
-                            Err(RuntimeError::Error(format!("task failed: {error}")))
-                        }
-                        None => Err(RuntimeError::Error(
-                            "completed task has no result".to_string(),
-                        )),
-                    };
-                }
-                TaskStatus::Failed => {
-                    return match state.result.clone() {
-                        Some(Err(error)) => {
-                            Err(RuntimeError::Error(format!("task failed: {error}")))
-                        }
-                        _ => Err(RuntimeError::Error("failed task has no error".to_string())),
-                    };
-                }
-                TaskStatus::Cancelled => {
-                    return Err(RuntimeError::Error("task was cancelled".to_string()));
-                }
-            }
-        };
-
-        let outer_scope_groups = std::mem::take(&mut self.scope_groups);
-        self.active_tasks.push(task.clone());
-        task.borrow_mut().active_scope_groups.clear();
-        let outcome = match self.eval_detached_body(&body, &env) {
-            Ok(value) => Ok(value),
-            Err(RuntimeError::Return(value)) => Ok(value),
-            Err(RuntimeError::TaskCancelled) => Err(RuntimeError::TaskCancelled),
-            Err(error) => Err(RuntimeError::Error(Self::task_error(error))),
-        };
-        self.active_tasks.pop();
-        self.scope_groups = outer_scope_groups;
-        task.borrow_mut().active_scope_groups.clear();
-        let status = match &outcome {
-            Err(RuntimeError::TaskCancelled) => TaskStatus::Cancelled,
-            Ok(_) => TaskStatus::Completed,
-            Err(_) => TaskStatus::Failed,
-        };
-        {
-            let mut state = task.borrow_mut();
-            state.status = status;
-            state.result = Some(match &outcome {
-                Ok(value) => Ok(value.clone()),
-                Err(RuntimeError::TaskCancelled) => Err("task was cancelled".to_string()),
-                Err(RuntimeError::Error(error)) => Err(error.clone()),
-                Err(_) => Err("task failed".to_string()),
-            });
-        }
-        match outcome {
-            Ok(value) => Ok(value),
-            Err(RuntimeError::TaskCancelled) => Err(RuntimeError::TaskCancelled),
-            Err(RuntimeError::Error(error)) => {
-                Err(RuntimeError::Error(format!("task failed: {error}")))
-            }
-            Err(error) => Err(RuntimeError::Error(format!(
-                "task failed: {}",
-                Self::task_error(error)
-            ))),
-        }
-    }
-
-    /// Makes one pending task make progress. Returning `false` means the
-    /// scheduler has no runnable task left, which is how the interpreter
-    /// reports an unfinished channel wait instead of hanging the process.
-    fn run_one_pending_task(&mut self) -> Result<bool, RuntimeError> {
-        let task = self.tasks.iter().find_map(|candidate| {
-            (candidate.borrow().status == TaskStatus::Pending).then(|| candidate.clone())
-        });
-        let Some(task) = task else { return Ok(false) };
-        match self.run_task(task) {
-            Err(RuntimeError::TaskCancelled) => {}
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        Ok(true)
     }
 
     fn has_derive(&self, type_name: &str, trait_name: &str) -> bool {
@@ -1233,21 +1145,7 @@ impl Interpreter {
                 TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => {}
             }
         }
-    }
-
-    fn drain_task_group(&mut self, group: &Rc<RefCell<TaskGroup>>) -> Result<(), RuntimeError> {
-        loop {
-            let task = self.tasks.iter().find_map(|candidate| {
-                (Self::same_task_group(candidate, group)
-                    && candidate.borrow().status == TaskStatus::Pending)
-                    .then(|| candidate.clone())
-            });
-            let Some(task) = task else { return Ok(()) };
-            match self.run_task(task) {
-                Err(RuntimeError::TaskCancelled) | Ok(_) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        self.forget_ended_tasks();
     }
 
     /// Hashes values for collection indexes only when the equality contract
@@ -1888,7 +1786,9 @@ impl Interpreter {
             return Err(format!("no '{name}' function found"));
         };
         let env = Env::root();
-        match self.call_user_function(&main_fn, vec![], env) {
+        let result = self.call_user_function(&main_fn, vec![], env);
+        self.end_tasks();
+        match result {
             Ok(v) => Ok(v),
             Err(RuntimeError::Error(msg)) => Err(msg),
             Err(RuntimeError::Return(v)) => Ok(v),
@@ -2505,6 +2405,9 @@ impl Interpreter {
                         let popped = state.borrow_mut().queue.pop_front();
                         match popped {
                             Some(item) => {
+                                if let Some(ptr) = Self::record_ptr(&item) {
+                                    self.moved.remove(&ptr);
+                                }
                                 let loop_env = env.child();
                                 loop_env.define(pattern, item);
                                 match self.eval_block(body, &loop_env) {
@@ -2516,12 +2419,10 @@ impl Interpreter {
                             }
                             None if state.borrow().closed => break,
                             None => {
-                                if !self.run_one_pending_task()? {
-                                    return Err(RuntimeError::Error(
-                                        "channel receive would block: no runnable task remains"
-                                            .to_string(),
-                                    ));
-                                }
+                                self.wait_step(
+                                    tasks::Wait::Channel(state.clone()),
+                                    "channel receive would block: no runnable task remains",
+                                )?;
                                 self.check_task_cancellation()?;
                             }
                         }
@@ -3126,6 +3027,8 @@ impl Interpreter {
                     group: self.current_task_group(),
                     active_scope_groups: Vec::new(),
                     result: None,
+                    paused: None,
+                    joining: None,
                 }));
                 self.tasks.push(task.clone());
                 Ok(Value::Task(task))
@@ -3140,14 +3043,8 @@ impl Interpreter {
                 }
                 let body_result = self.eval_block(block, env);
                 self.scope_groups.pop();
-                if let Some(task) = self.active_tasks.last() {
-                    task.borrow_mut().active_scope_groups.pop();
-                }
-                match body_result {
-                    Ok(value) => {
-                        self.drain_task_group(&group)?;
-                        Ok(value)
-                    }
+                let result = match body_result {
+                    Ok(value) => self.drain_task_group(&group).map(|()| value),
                     Err(error) => {
                         // A cancelled or failed scope actively cancels its
                         // children before propagating the control flow error.
@@ -3155,7 +3052,12 @@ impl Interpreter {
                         let _ = self.drain_task_group(&group);
                         Err(error)
                     }
+                };
+                // Until here, who cancels this task also cancels the children that it waits for.
+                if let Some(task) = self.active_tasks.last() {
+                    task.borrow_mut().active_scope_groups.pop();
                 }
+                result
             }
             Expr::Channel(_, _capacity) => {
                 Ok(Value::Channel(Rc::new(RefCell::new(ChannelState {
@@ -3305,7 +3207,7 @@ impl Interpreter {
                     return Ok(Value::List(Rc::new(RefCell::new(values))));
                 }
                 "yield" => {
-                    let _ = self.run_one_pending_task()?;
+                    let _ = self.run_next_task(None)?;
                     self.check_task_cancellation()?;
                     return Ok(Value::Void);
                 }
@@ -3498,11 +3400,10 @@ impl Interpreter {
                                 return Ok(none_value());
                             }
                         }
-                        if !self.run_one_pending_task()? {
-                            return Err(RuntimeError::Error(
-                                "select would block: no runnable task remains".to_string(),
-                            ));
-                        }
+                        self.wait_step(
+                            tasks::Wait::Select(channels.clone()),
+                            "select would block: no runnable task remains",
+                        )?;
                     }
                 }
                 // The interpreter already uses Rc-backed identity for
@@ -4007,7 +3908,7 @@ impl Interpreter {
             }
             if let Value::Task(result) = &receiver {
                 match method.as_str() {
-                    "join" => return self.run_task(result.clone()),
+                    "join" => return self.join_task(result.clone()),
                     "cancel" if args.is_empty() => {
                         let cancelled = {
                             let mut state = result.borrow_mut();
@@ -4015,6 +3916,8 @@ impl Interpreter {
                                 TaskStatus::Pending => {
                                     state.status = TaskStatus::Cancelled;
                                     state.result = Some(Err("task was cancelled".to_string()));
+                                    drop(state);
+                                    self.forget_ended_tasks();
                                     true
                                 }
                                 TaskStatus::Running => {
@@ -4094,11 +3997,10 @@ impl Interpreter {
                                 TypeArgs::default(),
                             ));
                         }
-                        if !self.run_one_pending_task()? {
-                            return Err(RuntimeError::Error(
-                                "channel receive would block: no runnable task remains".to_string(),
-                            ));
-                        }
+                        self.wait_step(
+                            tasks::Wait::Channel(state.clone()),
+                            "channel receive would block: no runnable task remains",
+                        )?;
                         self.check_task_cancellation()?;
                     },
                     "close" => {

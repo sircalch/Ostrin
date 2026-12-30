@@ -164,6 +164,44 @@ Lists: `length`, `count`, `push`, `set(index, value)`, `remove_at`, `map`, `filt
 `remove`, `count`. Strings: `length`, `is_empty`, `slice`, `char_at`, `trim`, `split`, `lines`, `chars`, `contains`,
 `starts_with`, `ends_with`, `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`).
 
+## Tasks and channels
+
+```ostrin
+record Ask {
+    question: String
+    reply: Channel<String>
+}
+
+fn main() -> Void {
+    asks = channel<Ask>()
+    server = spawn {
+        for ask in asks { ask.reply.send("answer to ${ask.question}") }
+        "server ended"
+    }
+    reply = channel<String>()
+    asks.send(Ask { question: "q1", reply: reply })
+    match reply.receive() {
+        Some(text) => print(text),
+        None => print("closed"),
+    }
+    asks.close()
+    print(server.join())
+}
+```
+
+Output:
+
+```text
+answer to q1
+server ended
+```
+
+- `spawn { ... }` gives a `Task<T>`: `join()` returns the value of its block and `cancel()` returns a `Bool`.
+  `spawn_scope { ... }` ends when every task started in it has ended.
+- A task that waits (`receive`, `select([a, b])`, `join`, `yield()`) lets the others go on, in the same order in every run.
+- `receive()` gives `None` only when the channel is closed and empty. If nobody can ever answer, the program stops with
+  an error that says what it waited for. Close a channel that a `for` goes over.
+
 ## Errors
 
 ```ostrin

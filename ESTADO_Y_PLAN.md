@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-30 (3): las tareas se pausan mientras esperan, en el intérprete y en los programas nativos (nota 35). Cuentas: 369 ejemplos, 567 pruebas de integración.*
+
 *Actualización 2026-12-30 (2): un `receive` nativo que nadie puede contestar es un error y no `None`; las esperas nativas siguen el orden del intérprete. Cuentas: 369 ejemplos, 563 pruebas de integración.*
 
 *Actualización 2026-12-30: las tareas nativas conservan su resultado (se puede recoger dos veces) y las terminadas se olvidan, sin crecer en programas largos. Cuentas: 369 ejemplos, 561 pruebas de integración.*
@@ -704,7 +706,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 563 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 567 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
