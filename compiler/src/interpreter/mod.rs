@@ -213,7 +213,7 @@ pub enum Value {
 }
 
 /// Every evaluation returns a `Value` by value, so a large variant makes all of them slower: box the big payloads.
-const _: () = assert!(std::mem::size_of::<Value>() <= 72);
+const _: () = assert!(std::mem::size_of::<Value>() <= 48);
 
 fn candidate_positions(
     index: &HashMap<u64, Vec<usize>>,
@@ -795,9 +795,11 @@ type ClosureParts = (Rc<Vec<String>>, Rc<Block>, Rc<FunctionDecl>);
 pub struct Interpreter {
     functions: NameMap<String, Rc<FunctionDecl>>,
     records: NameMap<String, Rc<RecordDecl>>,
-    enums: NameMap<String, EnumDecl>,
+    enums: NameMap<String, Rc<EnumDecl>>,
     variant_to_enum: NameMap<String, String>,
     impls: NameMap<String, Vec<RuntimeImpl>>,
+    /// The type that each method written in an `impl` belongs to, by the address of the method; `None` for a generic one.
+    owners: HashMap<usize, Option<String>, fast::PointerHash>,
     /// The methods that each trait implements itself, made once: the register machine knows a loop by its address.
     default_methods: HashMap<String, Vec<Rc<FunctionDecl>>>,
     derives: HashMap<String, Vec<String>>,
@@ -835,6 +837,38 @@ pub struct Interpreter {
     closures: HashMap<usize, ClosureParts, fast::PointerHash>,
 }
 
+/// The method that a type with these implementations has: its own first, then one that a trait gives by default.
+fn find_method(
+    implementations: &[RuntimeImpl],
+    default_methods: &HashMap<String, Vec<Rc<FunctionDecl>>>,
+    type_args: &[Type],
+    method: &str,
+) -> Option<Rc<FunctionDecl>> {
+    for implementation in implementations {
+        if !applied_type_args_match(type_args, implementation) {
+            continue;
+        }
+        if let Some(explicit) = implementation.methods.iter().find(|f| f.name == method) {
+            return Some(explicit.clone());
+        }
+    }
+    for implementation in implementations {
+        if !applied_type_args_match(type_args, implementation) {
+            continue;
+        }
+        let Some(trait_name) = &implementation.trait_name else {
+            continue;
+        };
+        let default = default_methods
+            .get(trait_name)
+            .and_then(|methods| methods.iter().find(|f| f.name == method));
+        if let Some(default) = default {
+            return Some(Rc::clone(default));
+        }
+    }
+    None
+}
+
 fn default_methods_of(trait_decl: &TraitDecl) -> Vec<Rc<FunctionDecl>> {
     trait_decl
         .methods
@@ -868,6 +902,7 @@ impl Interpreter {
         let mut variant_to_enum = NameMap::default();
         let mut impls: NameMap<String, Vec<RuntimeImpl>> = NameMap::default();
         let mut default_methods = HashMap::new();
+        let mut owners: HashMap<usize, Option<String>, fast::PointerHash> = HashMap::default();
         let mut derives: HashMap<String, Vec<String>> = HashMap::new();
         for item in items {
             match item {
@@ -883,19 +918,25 @@ impl Interpreter {
                         variant_to_enum.insert(v.name.clone(), e.name.clone());
                     }
                     derives.insert(e.name.clone(), e.derives.clone());
-                    enums.insert(e.name.clone(), e.clone());
+                    enums.insert(e.name.clone(), Rc::new(e.clone()));
                 }
                 Item::Impl(im) => {
+                    let methods: Vec<Rc<FunctionDecl>> = im
+                        .methods
+                        .iter()
+                        .map(|method| Rc::new(method.clone()))
+                        .collect();
+                    let plain = im.generics.is_empty() && im.type_args.is_empty();
+                    for method in &methods {
+                        let owner = plain.then(|| im.type_name.clone());
+                        owners.insert(Rc::as_ptr(method) as usize, owner);
+                    }
                     let entry = impls.entry(im.type_name.clone()).or_default();
                     entry.push(RuntimeImpl {
                         generics: im.generics.clone(),
                         trait_name: im.trait_name.clone(),
                         type_args: im.type_args.clone(),
-                        methods: im
-                            .methods
-                            .iter()
-                            .map(|method| Rc::new(method.clone()))
-                            .collect(),
+                        methods,
                     });
                 }
                 // Los 'import' ya se resolvieron y desazucararon al fusionar
@@ -931,6 +972,7 @@ impl Interpreter {
             enums,
             variant_to_enum,
             impls,
+            owners,
             default_methods,
             derives,
             runtime_record_type_args: HashMap::new(),
@@ -1644,35 +1686,21 @@ impl Interpreter {
 
     fn find_method_for_value(&self, receiver: &Value, method: &str) -> Option<Rc<FunctionDecl>> {
         let implementations = self.impls.get(type_name_of(receiver))?;
-        let actual_type_args = self.runtime_type_args(receiver);
-        for implementation in implementations {
-            if !applied_type_args_match(&actual_type_args, implementation) {
-                continue;
-            }
-            if let Some(explicit) = implementation.methods.iter().find(|f| f.name == method) {
-                return Some(explicit.clone());
-            }
-        }
-        for implementation in implementations {
-            if !applied_type_args_match(&actual_type_args, implementation) {
-                continue;
-            }
-            let Some(trait_name) = &implementation.trait_name else {
-                continue;
-            };
-            let default = self
-                .default_methods
-                .get(trait_name)
-                .and_then(|methods| methods.iter().find(|f| f.name == method));
-            if let Some(default) = default {
-                return Some(Rc::clone(default));
-            }
-        }
-        None
+        let type_args = self.runtime_type_args(receiver);
+        find_method(implementations, &self.default_methods, &type_args, method)
     }
 
     fn runtime_type_args(&self, value: &Value) -> Vec<Type> {
         match value {
+            // Only a generic record has an entry; one at the address of another type's record is out of date.
+            Value::Record(name, _)
+                if self
+                    .records
+                    .get(name.as_str())
+                    .is_some_and(|decl| decl.generics.is_empty()) =>
+            {
+                Vec::new()
+            }
             Value::Record(_, data) => self
                 .runtime_record_type_args
                 .get(&(Rc::as_ptr(data) as usize))
@@ -1909,6 +1937,11 @@ impl Interpreter {
                     functions: &self.functions,
                     variant_to_enum: &self.variant_to_enum,
                     literal_kinds: &self.literal_kinds,
+                    records: &self.records,
+                    enums: &self.enums,
+                    impls: &self.impls,
+                    owners: &self.owners,
+                    default_methods: &self.default_methods,
                 },
             )
     }
@@ -1919,6 +1952,7 @@ impl Interpreter {
             return None;
         }
         let decl = &self.call_stack.last()?.decl;
+        let unmoved = self.moved.is_empty();
         self.fast.run_loop(
             stmt,
             env,
@@ -1927,7 +1961,13 @@ impl Interpreter {
                 functions: &self.functions,
                 variant_to_enum: &self.variant_to_enum,
                 literal_kinds: &self.literal_kinds,
+                records: &self.records,
+                enums: &self.enums,
+                impls: &self.impls,
+                owners: &self.owners,
+                default_methods: &self.default_methods,
             },
+            unmoved,
         )
     }
 
@@ -1945,7 +1985,7 @@ impl Interpreter {
         _caller_env: Env,
     ) -> EvalResult {
         if self.runs_fast(f) {
-            if let Some(result) = self.fast.call(f, &args) {
+            if let Some(result) = self.fast.call(f, &args, self.moved.is_empty()) {
                 return result;
             }
         }
@@ -2478,7 +2518,9 @@ impl Interpreter {
                         }
                     },
                     Value::List(state) => {
-                        for item in state.borrow().clone() {
+                        // The loop goes over the list as it was: the body can change it.
+                        let items = state.borrow().clone();
+                        for item in items {
                             let loop_env = env.child();
                             loop_env.define(pattern, item);
                             match self.eval_block(body, &loop_env) {
@@ -3703,14 +3745,16 @@ impl Interpreter {
                     "fold" => {
                         let mut acc = self.eval_arg(&args[0], env)?;
                         let f = self.eval_arg(&args[1], env)?;
-                        for it in state.borrow().clone() {
+                        let items = state.borrow().clone();
+                        for it in items {
                             acc = self.call_callable(f.clone(), vec![acc, it], env)?;
                         }
                         return Ok(acc);
                     }
                     "find" => {
                         let f = self.eval_arg(&args[0], env)?;
-                        for it in state.borrow().clone() {
+                        let items = state.borrow().clone();
+                        for it in items {
                             if truthy(&self.call_callable(f.clone(), vec![it.clone()], env)?) {
                                 return Ok(some_value(it));
                             }
@@ -3719,7 +3763,8 @@ impl Interpreter {
                     }
                     "any" => {
                         let f = self.eval_arg(&args[0], env)?;
-                        for it in state.borrow().clone() {
+                        let items = state.borrow().clone();
+                        for it in items {
                             if truthy(&self.call_callable(f.clone(), vec![it], env)?) {
                                 return Ok(Value::Bool(true));
                             }
@@ -3728,7 +3773,8 @@ impl Interpreter {
                     }
                     "all" => {
                         let f = self.eval_arg(&args[0], env)?;
-                        for it in state.borrow().clone() {
+                        let items = state.borrow().clone();
+                        for it in items {
                             if !truthy(&self.call_callable(f.clone(), vec![it], env)?) {
                                 return Ok(Value::Bool(false));
                             }
@@ -4161,7 +4207,8 @@ fn pattern_field_value<'a>(fields: &'a Fields, name: &str, position: usize) -> O
         .strip_prefix('@')
         .and_then(|index| index.parse::<usize>().ok())
     {
-        return fields.get(&index.to_string());
+        // The fields are in their declared order, whether they have names or not.
+        return fields.as_slice().get(index).map(|(_, value)| value);
     }
     fields
         .get(name)

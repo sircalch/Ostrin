@@ -25424,6 +25424,167 @@ fn main() -> Void {
     assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
 }
 
+/// Records, enums, methods, `match` and texts inside a loop, which the interpreter runs on its register machine.
+#[test]
+fn records_and_enums_in_loops_agree_with_native() {
+    let (interpreted, native) = run_both(
+        "records_and_enums_in_loops_agree_with_native",
+        r#"record Item {
+    mut n: Int
+    mut tag: String
+    mut next: Step
+}
+enum Step {
+    Stop
+    Go(by: Int)
+    Turn(Step, Int)
+}
+impl Item {
+    fn moved(self, d: Int) -> Item { Item { n: self.n + d, tag: self.tag, next: self.next } }
+    fn touch(self, d: Int) -> Int {
+        mut me = self
+        me.n = me.n + d
+        me.n
+    }
+}
+impl Step {
+    fn weight(self) -> Int {
+        match self {
+            Stop => 0,
+            Go(by) if by > 3 => by * 10,
+            Go(by) => by,
+            Turn(inner, 1) => inner.weight(),
+            Turn(inner, n) => inner.weight() + n,
+        }
+    }
+}
+fn grade(n: Int) -> String {
+    match n {
+        0 => "zero",
+        1 to 9 => "few",
+        _ => "many " + n.to_string(),
+    }
+}
+fn main() -> Void {
+    mut item = Item { n: 0, tag: "a", next: Stop }
+    first = item
+    mut items = [item]
+    mut words = ["start"]
+    mut total = 0
+    for i in 0 until 8 {
+        item.touch(i)
+        if i % 3 == 2 {
+            item = item.moved(100)
+            item.next = Turn(Go(i), i % 4)
+        }
+        items.push(item)
+        total = total + item.next.weight()
+        words.push(grade(item.n % 13))
+        if words[i] == "few" { item.tag = item.tag + "!" }
+    }
+    for each in items { total = total + each.n }
+    print(total)
+    print(first)
+    print(item)
+    print(items[4].tag)
+    for word in words { print(word) }
+}
+"#,
+    );
+    let expected = "1200\nItem { n: 3, tag: a, next: Stop }\nItem { n: 228, tag: a!!!!, next: Turn(Go(by: 5), 1) }\na!!\nstart\nzero\nfew\nmany 12\nfew\nfew\nfew\nzero\nfew\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+}
+
+/// The body of a loop can change the list that the loop goes over. The interpreter used to panic.
+#[test]
+fn a_list_can_change_while_a_loop_goes_over_it() {
+    let (interpreted, native) = run_both(
+        "a_list_can_change_while_a_loop_goes_over_it",
+        r#"record R {
+    mut n: Int
+}
+fn main() -> Void {
+    mut rs = [R { n: 1 }, R { n: 2 }]
+    for e in rs {
+        rs.set(0, R { n: e.n + 5 })
+    }
+    print(rs)
+    rs.set(1, rs[0])
+    print(rs)
+}
+"#,
+    );
+    let expected = "[R { n: 7 }, R { n: 2 }]\n[R { n: 7 }, R { n: 7 }]\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+}
+
+/// A pattern can give a named field by its position. In the interpreter such an arm never matched.
+#[test]
+fn named_enum_fields_match_by_position() {
+    let (interpreted, native) = run_both(
+        "named_enum_fields_match_by_position",
+        r#"enum Shape {
+    Dot
+    Rect(w: Int, h: Int)
+    Pair(a: Shape, b: Int)
+}
+fn f(s: Shape) -> Int {
+    match s {
+        Rect(w, 3) => 100 + w,
+        Rect(1, h) => 200 + h,
+        Pair(a: Dot, b) => 300 + b,
+        Pair(a: Rect(w, h), 7) => w * h,
+        _ => 0,
+    }
+}
+fn main() -> Void {
+    print(f(Rect(2, 3)))
+    print(f(Rect(1, 9)))
+    print(f(Rect(4, 4)))
+    print(f(Pair(Dot, 5)))
+    print(f(Pair(Rect(2, 5), 7)))
+}
+"#,
+    );
+    let expected = "102\n209\n0\n305\n10\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+}
+
+/// A complete `match` over a recursive enum with several variants is accepted; it was rejected as incomplete.
+#[test]
+fn a_match_over_a_large_recursive_enum_is_complete() {
+    let (interpreted, native) = run_both(
+        "a_match_over_a_large_recursive_enum_is_complete",
+        r#"enum Tree {
+    Leaf
+    Num(value: Int)
+    Add(left: Tree, right: Tree)
+    Neg(Tree)
+    Tag(String, Bool)
+}
+fn eval(tree: Tree) -> Int {
+    match tree {
+        Leaf => 0,
+        Num(value) => value,
+        Add(left, right: Num(0)) => eval(left),
+        Add(left, right) => eval(left) + eval(right),
+        Neg(inner) => 0 - eval(inner),
+        Tag(name, on) => if on { 1 } else { name.length() },
+    }
+}
+fn main() -> Void {
+    print(eval(Add(Num(5), Neg(Add(Num(2), Num(0))))))
+}
+"#,
+    );
+    let expected = "3\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+}
+
 /// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
 #[test]
 fn numeric_code_reports_its_errors() {

@@ -21,6 +21,8 @@
 
 ### Performance
 
+- The interpreter runs records, enums, `match`, methods and texts on its register machine too. Programs that work with
+  records and enums in loops run 3 to 4 times faster, about as fast as CPython.
 - The interpreter shares the names and fields of records and enums instead of copying them, and copies the code of an
   anonymous function once. Records run about 1.7 times faster and enums about 1.5 times.
 - The interpreter runs numeric functions and loops (`Int`, `Float`, `Bool` and lists of them) on a register machine
@@ -66,6 +68,11 @@
 
 ### Correctness
 
+- The interpreter no longer panics when the body of a loop, or of `fold`, `find`, `any` and `all`, changes the list being
+  read.
+- In the interpreter, a pattern that gives a named field by its position, such as `Rect(w, 3)` or `Rect(w, _)`, now
+  matches. It never did, so the program silently took another arm.
+- A complete `match` over a recursive enum with many combinations is no longer rejected as incomplete.
 - The interpreter prints the named fields of an enum value in their declared order; the order changed between runs.
 - The interpreter could run the numeric loop of another trait's default method, with a wrong result.
 - Arithmetic can follow a numeric conversion: `n as Float / 2.0` and `a as Float / b as Float`. These passed the check
@@ -316,7 +323,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 524-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 528-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

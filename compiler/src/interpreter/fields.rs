@@ -9,24 +9,25 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-/// The name of a type, a variant, a field or a variable. Cloning one does not allocate.
+/// The name of a type, a variant, a field or a variable. Cloning one does not allocate. There is one copy of each text,
+/// so two names are equal exactly when they are the same copy.
 #[derive(Clone, Eq)]
-pub struct Name(Rc<str>);
+pub struct Name(Rc<Box<str>>);
 
 thread_local! {
-    static NAMES: RefCell<NameMap<Rc<str>, ()>> = RefCell::new(NameMap::default());
+    static NAMES: RefCell<NameMap<Box<str>, Name>> = RefCell::new(NameMap::default());
 }
 
 impl Name {
     pub fn of(text: &str) -> Name {
         NAMES.with(|names| {
             let mut names = names.borrow_mut();
-            if let Some((name, ())) = names.get_key_value(text) {
-                return Name(Rc::clone(name));
+            if let Some(name) = names.get(text) {
+                return name.clone();
             }
-            let name: Rc<str> = Rc::from(text);
-            names.insert(Rc::clone(&name), ());
-            Name(name)
+            let name = Name(Rc::new(Box::from(text)));
+            names.insert(Box::from(text), name.clone());
+            name
         })
     }
 
@@ -44,25 +45,25 @@ impl std::ops::Deref for Name {
 
 impl PartialEq for Name {
     fn eq(&self, other: &Name) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
 impl PartialEq<str> for Name {
     fn eq(&self, other: &str) -> bool {
-        &*self.0 == other
+        self.as_str() == other
     }
 }
 
 impl PartialEq<&str> for Name {
     fn eq(&self, other: &&str) -> bool {
-        &*self.0 == *other
+        self.as_str() == *other
     }
 }
 
 impl PartialEq<String> for Name {
     fn eq(&self, other: &String) -> bool {
-        &*self.0 == other.as_str()
+        self.as_str() == other.as_str()
     }
 }
 
@@ -89,6 +90,10 @@ impl Fields {
 
     pub fn iter(&self) -> impl Iterator<Item = &(Name, Value)> {
         self.0.iter().flat_map(|fields| fields.iter())
+    }
+
+    pub fn as_slice(&self) -> &[(Name, Value)] {
+        self.0.as_ref().map_or(&[], |fields| fields.as_slice())
     }
 
     pub fn len(&self) -> usize {
