@@ -743,6 +743,7 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
                 rewrite_type(type_arg, ctx)?;
             }
             for m in &mut im.methods {
+                ctx.resolve_bounds(&mut m.generics)?;
                 rewrite_signature(&mut m.params, &mut m.return_type, ctx)?;
                 let mut bound: HashSet<String> = m.params.iter().map(|p| p.name.clone()).collect();
                 bound.insert("self".to_string());
@@ -752,11 +753,13 @@ fn rewrite_item(item: &mut Item, module_path: &[String], ctx: &RewriteCtx) -> Re
         Item::Import(_) => {}
         Item::Trait(t) => {
             t.module_path = module_path.to_vec();
+            ctx.resolve_bounds(&mut t.generics)?;
             for supertrait in &mut t.supertraits {
                 ctx.resolve_type_name(supertrait)?;
             }
             t.name = mangled(module_path, &t.name);
             for method in &mut t.methods {
+                ctx.resolve_bounds(&mut method.generics)?;
                 rewrite_signature(&mut method.params, &mut method.return_type, ctx)?;
                 if let Some(body) = &mut method.default_body {
                     let mut bound: HashSet<String> =
