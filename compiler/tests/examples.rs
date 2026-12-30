@@ -27901,3 +27901,457 @@ fn main() -> Void {
         "5\n2\ncn\nnone\ntrue\ntrue\n2\n",
     );
 }
+
+/// A task keeps its result: each `join` gives its own reference, and a result that nobody collects is released.
+#[test]
+fn a_task_can_be_joined_twice_or_never() {
+    assert_every_emitter_agrees(
+        "task_joined_twice",
+        r#"record Item {
+    name: String
+}
+
+fn main() -> Void {
+    t = spawn { "text${1}" }
+    a = t.join()
+    b = t.join()
+    print("${a} ${b}")
+    r = spawn { Item { name: "item${2}" } }
+    print(r.join().name)
+    print(r.join().name)
+    l = spawn { ["x${1}", "y${2}"] }
+    print(l.join())
+    print(l.join())
+}
+"#,
+        "text1 text1\nitem2\nitem2\n[x1, y2]\n[x1, y2]\n",
+    );
+    assert_every_emitter_agrees(
+        "task_results_by_value",
+        r#"enum E {
+    Full(s: String)
+    Empty
+}
+
+fn main() -> Void {
+    a = spawn { Some("some${1}") }
+    match a.join() {
+        Some(s) => print(s),
+        None => print("none"),
+    }
+    b = spawn { Full("full${2}") }
+    match b.join() {
+        Full(s) => print(s),
+        Empty => print("empty"),
+    }
+    match b.join() {
+        Full(s) => print(s),
+        Empty => print("empty"),
+    }
+    lost = spawn { Full("lost${3}") }
+    other = spawn { Some("other${4}") }
+    text = spawn { "text${5}" }
+    yield()
+    print("end")
+}
+"#,
+        "some1\nfull2\nfull2\nend\n",
+    );
+}
+
+/// A finished or cancelled task leaves the list of pending ones, so a long loop of tasks does not grow.
+#[test]
+fn finished_tasks_are_forgotten() {
+    assert_every_emitter_agrees(
+        "finished_tasks_are_forgotten",
+        r#"fn work(n: Int) -> String {
+    if n % 2 == 0 { yield() }
+    "w${n}"
+}
+
+fn main() -> Void {
+    mut total = 0
+    for i in 0 until 2000 {
+        spawn { work(i) }
+        t = spawn { work(i) }
+        total += t.join().length()
+        u = spawn { "never${i}" }
+        u.cancel()
+        yield()
+    }
+    print(total)
+    mut ts = List<Task<Int>>()
+    for i in 0 until 50 { ts.push(spawn { i * i }) }
+    mut sum = 0
+    for t in ts { sum += t.join() + t.join() }
+    print(sum)
+}
+"#,
+        "8890\n80850\n",
+    );
+}
+
+/// Cancelling a task releases once the children that it kept in lists and records.
+#[test]
+fn a_cancelled_task_can_keep_children_in_containers() {
+    let source = r#"record Pool {
+    mut tasks: List<Task<String>>
+}
+
+fn start(n: Int) -> Task<String> {
+    spawn { "made${n}" }
+}
+
+fn keep(ts: List<Task<String>>) -> Int { ts.length() }
+
+fn main() -> Void {
+    gate = channel<Int>()
+    parent = spawn {
+        mut some = [spawn { "a${1}" }, spawn { "b${2}" }]
+        some.push(spawn { "c${3}" })
+        mut pool = Pool { tasks: [start(4)] }
+        pool.tasks.push(start(5))
+        first = some[0]
+        some = []
+        pool.tasks = [first]
+        print(keep([spawn { "d${6}" }]))
+        gate.receive()
+        print("must not run ${pool.tasks.length()}")
+    }
+    stop = spawn { parent.cancel() }
+    yield()
+    print(stop.join())
+    print("end")
+}
+"#;
+    let file = temp_source("cancelled_children_in_containers", source);
+    for variables in [
+        &[][..],
+        &["OSTRIN_NO_IR_CODEGEN"],
+        &["OSTRIN_NO_IR_CODEGEN", "OSTRIN_NO_HIR_CODEGEN"],
+    ] {
+        let exe = temp_artifact("cancelled_children_in_containers.exe");
+        let compile = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args(["--compile", "--out", &exe, &file])
+            .envs(variables.iter().map(|variable| (variable, "1")))
+            .output()
+            .expect("run ostrinc");
+        if skip_if_no_c_compiler(&compile) {
+            return;
+        }
+        assert!(compile.status.success(), "{}", stderr(&compile));
+        let native = Command::new(&exe).output().expect("run native program");
+        let _ = fs::remove_file(&exe);
+        assert_eq!(
+            stdout(&native).replace("\r\n", "\n"),
+            "1\ntrue\nend\n",
+            "{}",
+            stderr(&native)
+        );
+    }
+}
+
+/// What a `spawn` block returns belongs to the task, and its other locals are released, in every emitter.
+#[test]
+fn a_task_releases_its_locals_and_keeps_its_result() {
+    assert_every_emitter_agrees(
+        "task_locals",
+        r#"record Item {
+    name: String
+}
+
+fn pick(xs: List<String>) -> Option<String> { Some(xs[0]) }
+
+fn main() -> Void {
+    word = "w${1}"
+    list = ["l${1}", "m${2}"]
+    a = spawn { word }
+    b = spawn { list }
+    c = spawn {
+        x = "x${3}"
+        y = x
+        y
+    }
+    d = spawn {
+        it = Item { name: "n${4}" }
+        it.name
+    }
+    e = spawn { list[1] }
+    f = spawn { pick(list) }
+    g = spawn {
+        o = Some("o${5}")
+        o
+    }
+    h = spawn {
+        mut s = ""
+        for w in list {
+            t = "${w}!"
+            if t.length() > 1 { s = s + t } else { continue }
+        }
+        s
+    }
+    i = spawn { if list.length() > 1 { word } else { "z${6}" } }
+    j = spawn { Some(word) }
+    k = spawn {
+        z = ["q${7}"]
+        fn() { z[0] }
+    }
+    print(a.join())
+    print(b.join())
+    print(c.join())
+    print(d.join())
+    print(e.join())
+    print(f.join())
+    print(g.join())
+    print(h.join())
+    print(i.join())
+    print(j.join())
+    q = k.join()
+    print(q())
+    print(word)
+    print(list)
+}
+"#,
+        "w1\n[l1, m2]\nx3\nn4\nm2\nSome(l1)\nSome(o5)\nl1!m2!\nw1\nSome(w1)\nq7\nw1\n[l1, m2]\n",
+    );
+}
+
+/// A child inside `Some`, `Ok` or an enum is released once when its parent is cancelled.
+#[test]
+fn a_cancelled_task_can_wrap_its_children() {
+    assert_every_emitter_agrees(
+        "child_in_option",
+        r#"record Box {
+    mut t: Task<String>
+}
+
+enum Slot {
+    Held(t: Task<String>)
+    Free
+}
+
+fn made(n: Int) -> Task<String> {
+    spawn { "m${n}" }
+}
+
+fn pack(n: Int) -> Result<Task<String>, String> {
+    Ok(made(n))
+}
+
+fn main() -> Void {
+    gate = channel<Int>()
+    n = 1
+    parent = spawn {
+        if n > 0 {
+        o = Some(spawn { "a${n}" })
+        match o { Some(t) => print(t.join()), None => print("none"), }
+        }
+        gate.receive()
+        print("must not run")
+    }
+    stop = spawn { parent.cancel() }
+    yield()
+    print(stop.join())
+}
+"#,
+        "a1\ntrue\n",
+    );
+    assert_every_emitter_agrees(
+        "child_in_result",
+        r#"record Box {
+    mut t: Task<String>
+}
+
+enum Slot {
+    Held(t: Task<String>)
+    Free
+}
+
+fn made(n: Int) -> Task<String> {
+    spawn { "m${n}" }
+}
+
+fn pack(n: Int) -> Result<Task<String>, String> {
+    Ok(made(n))
+}
+
+fn main() -> Void {
+    gate = channel<Int>()
+    n = 1
+    parent = spawn {
+        if n > 0 {
+        o = pack(n)
+        match o { Ok(t) => print(t.join()), Err(e) => print(e), }
+        }
+        gate.receive()
+        print("must not run")
+    }
+    stop = spawn { parent.cancel() }
+    yield()
+    print(stop.join())
+}
+"#,
+        "m1\ntrue\n",
+    );
+    assert_every_emitter_agrees(
+        "child_in_enum",
+        r#"record Box {
+    mut t: Task<String>
+}
+
+enum Slot {
+    Held(t: Task<String>)
+    Free
+}
+
+fn made(n: Int) -> Task<String> {
+    spawn { "m${n}" }
+}
+
+fn pack(n: Int) -> Result<Task<String>, String> {
+    Ok(made(n))
+}
+
+fn main() -> Void {
+    gate = channel<Int>()
+    n = 1
+    parent = spawn {
+        if n > 0 {
+        o = Held(spawn { "a${n}" })
+        match o { Held(t) => print(t.join()), Free => print("free"), }
+        }
+        gate.receive()
+        print("must not run")
+    }
+    stop = spawn { parent.cancel() }
+    yield()
+    print(stop.join())
+}
+"#,
+        "a1\ntrue\n",
+    );
+}
+
+/// With native threads, finished tasks are forgotten too, and tasks that outlive `main` do not touch freed memory.
+#[test]
+fn native_threads_forget_finished_tasks() {
+    for (name, source, expected, leaks) in [
+        (
+            "threads_forget",
+            r#"fn work(n: Int) -> String {
+    if n % 2 == 0 { yield() }
+    "w${n}"
+}
+
+fn main() -> Void {
+    mut total = 0
+    for i in 0 until 2000 {
+        spawn { work(i) }
+        t = spawn { work(i) }
+        total += t.join().length()
+        u = spawn { "never${i}" }
+        u.cancel()
+        yield()
+    }
+    print(total)
+    mut ts = List<Task<Int>>()
+    for i in 0 until 50 { ts.push(spawn { i * i }) }
+    mut sum = 0
+    for t in ts { sum += t.join() + t.join() }
+    print(sum)
+}
+"#,
+            "8890\n80850\n",
+            true,
+        ),
+        (
+            "threads_outlive_main",
+            r#"fn main() -> Void {
+    gate = channel<Int>()
+    a = spawn {
+        gate.close()
+        "late${1}"
+    }
+    lost = spawn { "lost${2}" }
+    print("end")
+}
+"#,
+            "end\n",
+            false,
+        ),
+    ] {
+        let file = temp_source(name, source);
+        let exe = temp_artifact(&format!("{name}.exe"));
+        let compile = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args([
+                "--compile",
+                "--native-threads",
+                "--leak-check",
+                "--out",
+                &exe,
+                &file,
+            ])
+            .output()
+            .expect("run ostrinc");
+        if skip_if_no_c_compiler(&compile) {
+            return;
+        }
+        assert!(compile.status.success(), "{}", stderr(&compile));
+        for _ in 0..5 {
+            let native = Command::new(&exe).output().expect("run native program");
+            assert!(native.status.success(), "{name}: {}", stderr(&native));
+            assert_eq!(stdout(&native).replace("\r\n", "\n"), expected, "{name}");
+            if leaks {
+                assert!(
+                    stderr(&native).contains("live_allocations=0"),
+                    "{name}: {}",
+                    stderr(&native)
+                );
+            }
+        }
+        let _ = fs::remove_file(&exe);
+    }
+}
+
+/// A cancelled task that reaches its end releases the child that it returns once.
+#[test]
+fn a_cancelled_task_can_return_a_child() {
+    assert_every_emitter_agrees(
+        "cancelled_task_returns_child",
+        r#"fn main() -> Void {
+    handles = channel<Task<Task<String>>>()
+    parent = spawn {
+        match handles.receive() {
+            Some(me) => { print(me.cancel()) },
+            None => { print("none") },
+        }
+        spawn { "child${1}" }
+    }
+    handles.send(parent)
+    yield()
+    yield()
+    print("end")
+}
+"#,
+        "true\nend\n",
+    );
+    assert_every_emitter_agrees(
+        "cancelled_task_returns_wrapped_child",
+        r#"fn main() -> Void {
+    handles = channel<Task<Option<Task<String>>>>()
+    parent = spawn {
+        match handles.receive() {
+            Some(me) => { print(me.cancel()) },
+            None => { print("none") },
+        }
+        Some(spawn { "child${1}" })
+    }
+    handles.send(parent)
+    yield()
+    yield()
+    print("end")
+}
+"#,
+        "true\nend\n",
+    );
+}

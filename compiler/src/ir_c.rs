@@ -5216,7 +5216,9 @@ fn emit_instruction(
                 Ty::String | Ty::List(_) | Ty::Map(_, _) | Ty::Set(_) => {
                     let code = value_code(values, *value)?;
                     out.push_str(&format!("    ostrin_release((void*){code});\n"));
-                    if matches!(ty, Ty::List(_)) {
+                    // `select` ends by releasing its list of channels, and a task can be cancelled there.
+                    if matches!(&ty, Ty::List(item) if matches!(&**item, Ty::Applied(name, _) if name == "Channel"))
+                    {
                         out.push_str("    ostrin_task_checkpoint();\n");
                     }
                 }
@@ -5260,7 +5262,7 @@ fn emit_instruction(
                     if name == "Task" && args.len() == 1 && task_supported(&args[0], records) =>
                 {
                     out.push_str(&format!(
-                        "    ostrin_release((void*){});\n",
+                        "    ostrin_release_owned((void*){});\n",
                         value_code(values, *value)?
                     ));
                 }
