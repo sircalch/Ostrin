@@ -1551,6 +1551,7 @@ impl Parser {
                             | TokenKind::CharLiteral(_)
                             | TokenKind::True
                             | TokenKind::False
+                            | TokenKind::Minus
                     )
                 {
                     fields.push((format!("@{position}"), self.parse_pattern()?));

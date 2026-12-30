@@ -27105,6 +27105,68 @@ outinout
 lowhigh
 "#,
     );
+    // The same inside a constructor. A range with a bound that is not a number holds nothing.
+    assert_every_emitter_agrees(
+        "patterns_accept_signs_inside_a_constructor",
+        r#"enum E {
+    Num(n: Int)
+    Pair(a: Int, b: Float)
+    Empty
+}
+
+fn o(x: Option<Int>) -> String {
+    match x {
+        Some(-1) => "minus one",
+        Some(-9 to -5) => "low",
+        Some(n) => "n",
+        None => "none",
+    }
+}
+
+fn r(x: Result<Int, Int>) -> String {
+    match x {
+        Ok(-1) => "ok-1",
+        Err(-2) => "err-2",
+        _ => "other",
+    }
+}
+
+fn e(x: E) -> String {
+    match x {
+        Num(-5 to -1) => "neg",
+        Num(n) => "num",
+        Pair(-1, -2.5) => "pair",
+        Pair(a: -3, b: b) => "a",
+        _ => "rest",
+    }
+}
+
+fn place(x: Float) -> String {
+    match x {
+        0.0 to (0.0 / 0.0) => "up to nan",
+        -1.5 to 9.0 => "inside",
+        _ => "outside",
+    }
+}
+
+fn main() -> Void {
+    print(place(5.0))
+    print(place(0.0 / 0.0))
+    print(o(Some(-1)))
+    print(o(Some(-6)))
+    print(o(Some(1)))
+    print(r(Ok(-1)))
+    print(r(Err(-2)))
+    print(r(Ok(1)))
+    print(e(Num(-3)))
+    print(e(Num(3)))
+    print(e(Pair(-1, -2.5)))
+    print(e(Pair(-3, 0.0)))
+    print(e(Empty))
+}
+"#,
+        "inside\noutside\nminus one\nlow\nn\nok-1\nerr-2\nother\nneg\nnum\npair\na\nrest\n",
+    );
 }
 
 /// Replacing the field that holds the list, inside the loop, used to free the list that native code was reading.

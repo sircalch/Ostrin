@@ -3181,7 +3181,10 @@ impl Interpreter {
             Pattern::Range(start, kind, end) => {
                 let start = self.eval_expr(start, env)?;
                 let end = self.eval_expr(end, env)?;
-                if is_nan_value(value) || compare(value, &start)? < 0 {
+                // `compare` finds NaN equal to every number, but a range with NaN holds none.
+                if [value, &start, &end].into_iter().any(is_nan_value)
+                    || compare(value, &start)? < 0
+                {
                     return Ok(false);
                 }
                 let above = compare(value, &end)?;
