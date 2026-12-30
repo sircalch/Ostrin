@@ -5525,7 +5525,11 @@ impl<'a> Codegen<'a> {
                     _ => return Err(format!("'{name}' has the wrong number of type arguments")),
                 };
                 self.register_list_types(&ty);
-                Ok((format!("{}_new()", mangle_ctype(&ty)), ty))
+                let maker = match ty {
+                    CType::List(_) => "new_from_array(NULL, 0)",
+                    _ => "new()",
+                };
+                Ok((format!("{}_{maker}", mangle_ctype(&ty)), ty))
             }
             Expr::SetLiteral(items) => {
                 let mut parts = Vec::new();

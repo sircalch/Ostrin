@@ -2322,7 +2322,11 @@ impl Emitter<'_> {
         if !matches!(e.ty, Ty::Map(..) | Ty::Set(_) | Ty::List(_)) {
             return Err(());
         }
-        Ok(format!("{}_new()", self.mangle_type(&e.ty)?))
+        let maker = match e.ty {
+            Ty::List(_) => "new_from_array(NULL, 0)",
+            _ => "new()",
+        };
+        Ok(format!("{}_{maker}", self.mangle_type(&e.ty)?))
     }
 
     /// A method of a List, Map or Set. A receiver made just for this call is released afterwards when the answer is a
