@@ -25351,6 +25351,57 @@ fn main() -> Void {
     );
 }
 
+/// Loops of two traits' default methods, called in turn: each one must run its own.
+#[test]
+fn numeric_loops_in_default_methods_are_not_mixed_up() {
+    let source = temp_source(
+        "default_method_loops",
+        r#"trait Adds {
+    fn run(self, n: Int) -> Int {
+        note = "a"
+        mut t = 0
+        for i in 0 until n { t = t + i }
+        t
+    }
+}
+trait Doubles {
+    fn run2(self, n: Int) -> Int {
+        note = "b"
+        mut t = 0
+        for i in 0 until n { t = t + 100 }
+        t
+    }
+}
+record A {
+    v: Int
+}
+record B {
+    v: Int
+}
+impl Adds for A {}
+impl Doubles for B {}
+fn main() -> Void {
+    a = A { v: 1 }
+    b = B { v: 1 }
+    mut out = List<Int>()
+    for k in 0 until 6 {
+        out.push(a.run(4))
+        out.push(b.run2(4))
+        s = "${k}"
+    }
+    print(out)
+}
+"#,
+    );
+    let out = run(&["--run", &source]);
+    assert_eq!(
+        stdout(&out).trim(),
+        "[6, 400, 6, 400, 6, 400, 6, 400, 6, 400, 6, 400]",
+        "{}",
+        stderr(&out)
+    );
+}
+
 /// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
 #[test]
 fn numeric_code_reports_its_errors() {

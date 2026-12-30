@@ -161,7 +161,11 @@ pub struct World<'a> {
 pub struct Engine {
     codes: Vec<Code>,
     functions: HashMap<usize, Option<Function>, PointerHash>,
-    regions: HashMap<usize, RegionState, PointerHash>,
+    /// Functions that cannot run here, kept for the same reason.
+    rejected: Vec<Rc<FunctionDecl>>,
+    /// The loops met so far, by address, with the function each one is in. Holding the function keeps the address from
+    /// being used again for another loop.
+    regions: HashMap<usize, (RegionState, Rc<FunctionDecl>), PointerHash>,
     registers: Vec<u64>,
     frames: Vec<(u32, u32, usize)>,
     lists: Vec<SharedList>,
@@ -1377,7 +1381,7 @@ impl Engine {
             return function.is_some();
         }
         if signature(decl).is_none() {
-            self.functions.insert(key, None);
+            self.reject(decl);
             return false;
         }
         let first = self.codes.len() as u32;
@@ -1387,10 +1391,17 @@ impl Engine {
             next_code: first + 1,
         };
         if !self.translate_pending(&mut pending, world) {
-            self.functions.insert(key, None);
+            self.reject(decl);
             return false;
         }
         true
+    }
+
+    fn reject(&mut self, decl: &Rc<FunctionDecl>) {
+        let key = Rc::as_ptr(decl) as usize;
+        if self.functions.insert(key, None).is_none() {
+            self.rejected.push(Rc::clone(decl));
+        }
     }
 
     /// Translates the functions that are waiting, and the ones they call. They are kept only if all of them can run
@@ -1401,7 +1412,7 @@ impl Engine {
             match self.translate_function(&decl, pending, world) {
                 Some(translated) => made.push((decl, code, translated)),
                 None => {
-                    self.functions.insert(Rc::as_ptr(&decl) as usize, None);
+                    self.reject(&decl);
                     return false;
                 }
             }
@@ -1469,7 +1480,7 @@ impl Engine {
         world: &World,
     ) -> Option<Result<Value, RuntimeError>> {
         let key = stmt as *const Stmt as usize;
-        let attempts = match self.regions.get(&key) {
+        let attempts = match self.regions.get(&key).map(|(state, _)| state) {
             Some(RegionState::Ready(_)) => None,
             Some(RegionState::Failed) => return None,
             Some(RegionState::Undecided(attempts)) => Some(*attempts),
@@ -1482,17 +1493,18 @@ impl Engine {
                 Err(_) => RegionState::Failed,
             };
             let ready = matches!(state, RegionState::Ready(_));
-            self.regions.insert(key, state);
+            self.regions.insert(key, (state, Rc::clone(decl)));
             if !ready {
                 return None;
             }
         }
         // Taken out while it runs, so that the machine can be borrowed; loops here never run one another.
-        let Some(RegionState::Ready(region)) = self.regions.remove(&key) else {
+        let Some((RegionState::Ready(region), owner)) = self.regions.remove(&key) else {
             unreachable!("the loop was translated");
         };
         let result = self.run_region(&region, env);
-        self.regions.insert(key, RegionState::Ready(region));
+        self.regions
+            .insert(key, (RegionState::Ready(region), owner));
         result
     }
 

@@ -64,6 +64,7 @@
 
 ### Correctness
 
+- The interpreter could run the numeric loop of another trait's default method, with a wrong result.
 - Arithmetic can follow a numeric conversion: `n as Float / 2.0` and `a as Float / b as Float`. These passed the check
   and then failed at run time. `as` with anything but a unit or a numeric type is now an error.
 - Native programs use the default value of a record field. They used to leave the field zeroed, so a `String` default
@@ -312,7 +313,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 522-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 523-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

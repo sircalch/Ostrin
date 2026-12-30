@@ -793,7 +793,8 @@ pub struct Interpreter {
     enums: HashMap<String, EnumDecl>,
     variant_to_enum: NameMap<String, String>,
     impls: HashMap<String, Vec<RuntimeImpl>>,
-    traits: HashMap<String, TraitDecl>,
+    /// The methods that each trait implements itself, made once: the register machine knows a loop by its address.
+    default_methods: HashMap<String, Vec<Rc<FunctionDecl>>>,
     derives: HashMap<String, Vec<String>>,
     runtime_record_type_args: HashMap<usize, Vec<Type>>,
     /// Names of records/enums whose representation contains mutable state.
@@ -827,6 +828,25 @@ pub struct Interpreter {
     in_declared_body: bool,
 }
 
+fn default_methods_of(trait_decl: &TraitDecl) -> Vec<Rc<FunctionDecl>> {
+    trait_decl
+        .methods
+        .iter()
+        .filter_map(|method| {
+            Some(Rc::new(FunctionDecl {
+                name: method.name.clone(),
+                is_pub: false,
+                generics: method.generics.clone(),
+                params: method.params.clone(),
+                return_type: method.return_type.clone(),
+                body: method.default_body.clone()?,
+                span: Span::default(),
+                source_file: None,
+            }))
+        })
+        .collect()
+}
+
 impl Interpreter {
     /// Supplies the checker's fixed-width literal choices.
     pub fn with_literal_kinds(mut self, kinds: HashMap<crate::typeck::ExprKey, LitKind>) -> Self {
@@ -840,7 +860,7 @@ impl Interpreter {
         let mut enums = HashMap::new();
         let mut variant_to_enum = NameMap::default();
         let mut impls: HashMap<String, Vec<RuntimeImpl>> = HashMap::new();
-        let mut traits: HashMap<String, TraitDecl> = HashMap::new();
+        let mut default_methods = HashMap::new();
         let mut derives: HashMap<String, Vec<String>> = HashMap::new();
         for item in items {
             match item {
@@ -877,7 +897,7 @@ impl Interpreter {
                 // Se conservan para que find_method pueda ejecutar cuerpos por
                 // defecto cuando un impl no proporciona una sobrescritura.
                 Item::Trait(trait_decl) => {
-                    traits.insert(trait_decl.name.clone(), trait_decl.clone());
+                    default_methods.insert(trait_decl.name.clone(), default_methods_of(trait_decl));
                 }
             }
         }
@@ -904,7 +924,7 @@ impl Interpreter {
             enums,
             variant_to_enum,
             impls,
-            traits,
+            default_methods,
             derives,
             runtime_record_type_args: HashMap::new(),
             movable_types,
@@ -1633,29 +1653,13 @@ impl Interpreter {
             let Some(trait_name) = &implementation.trait_name else {
                 continue;
             };
-            let Some(trait_decl) = self.traits.get(trait_name) else {
-                continue;
-            };
-            let Some(default) = trait_decl
-                .methods
-                .iter()
-                .find(|candidate| candidate.name == method)
-            else {
-                continue;
-            };
-            let Some(body) = &default.default_body else {
-                continue;
-            };
-            return Some(Rc::new(FunctionDecl {
-                name: default.name.clone(),
-                is_pub: false,
-                generics: default.generics.clone(),
-                params: default.params.clone(),
-                return_type: default.return_type.clone(),
-                body: body.clone(),
-                span: Span::default(),
-                source_file: None,
-            }));
+            let default = self
+                .default_methods
+                .get(trait_name)
+                .and_then(|methods| methods.iter().find(|f| f.name == method));
+            if let Some(default) = default {
+                return Some(Rc::clone(default));
+            }
         }
         None
     }
