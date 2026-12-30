@@ -384,7 +384,12 @@ impl fmt::Display for Value {
                         if i > 0 {
                             write!(f, ", ")?;
                         }
-                        write!(f, "{k}: {v}")?;
+                        // A field without a name is stored under its position, which is not shown.
+                        if k.parse::<usize>().is_ok() {
+                            write!(f, "{v}")?;
+                        } else {
+                            write!(f, "{k}: {v}")?;
+                        }
                     }
                     write!(f, ")")
                 }
@@ -4172,6 +4177,8 @@ impl Interpreter {
                 field_names
                     .iter()
                     .position(|declared| declared.as_ref() == Some(name))
+                    // A field without a name is stored under its position.
+                    .or_else(|| name.parse().ok())
             });
         }
         let type_args = explicit_type_args

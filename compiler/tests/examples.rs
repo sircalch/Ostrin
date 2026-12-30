@@ -25714,6 +25714,41 @@ fn main() -> Void {
     assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
 }
 
+/// A variant can mix fields with and without a name; each keeps its declared position.
+#[test]
+fn mixed_enum_fields_keep_their_positions() {
+    let (interpreted, native) = run_both(
+        "mixed_enum_fields_keep_their_positions",
+        r#"enum E {
+    V(first: Int, Int)
+    W(Int, second: String, Int)
+}
+fn show(e: E) -> Int {
+    match e {
+        V(first, 2) => first,
+        V(_, 7) => 70,
+        V(first, other) => first * 100 + other,
+        W(a, _, 3) => a,
+        W(a, second, b) => a * 1000 + b,
+    }
+}
+fn main() -> Void {
+    print(show(V(1, 2)))
+    print(show(V(1, 7)))
+    print(show(V(4, 5)))
+    print(show(W(9, "x", 3)))
+    print(V(1, 2))
+    mut t = 0
+    for i in 0 until 9 { t = t * 3 + show(V(i, i % 4)) + show(W(i, "x", i % 4)) }
+    print(t)
+}
+"#,
+    );
+    let expected = "1\n70\n405\n9\nV(first: 1, 2)\n4515304\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+}
+
 /// The body of a loop can change the list that the loop goes over. The interpreter used to panic.
 #[test]
 fn a_list_can_change_while_a_loop_goes_over_it() {
