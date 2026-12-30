@@ -171,11 +171,11 @@ pub struct Engine {
     lists: Vec<SharedList>,
 }
 
-type PointerHash = std::hash::BuildHasherDefault<PointerHasher>;
+pub type PointerHash = std::hash::BuildHasherDefault<PointerHasher>;
 
 /// Addresses are already well spread; one multiplication moves their entropy to the high bits too.
 #[derive(Default)]
-struct PointerHasher(u64);
+pub struct PointerHasher(u64);
 
 impl std::hash::Hasher for PointerHasher {
     fn finish(&self) -> u64 {

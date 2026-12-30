@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-29: los valores del intérprete comparten nombres y campos (registros 1,7 veces más rápidos). Cuentas: 369 ejemplos, 524 pruebas de integración.*
+
 *Actualización 2026-12-29: los ciclos numéricos de métodos por defecto de traits distintos ya no se confunden en el intérprete. Cuentas: 369 ejemplos, 523 pruebas de integración.*
 
 *Actualización 2026-12-29: el intérprete ejecuta funciones y ciclos numéricos en una máquina de registros. Cuentas: 369 ejemplos, 522 pruebas de integración.*
@@ -688,7 +690,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 523 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 524 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

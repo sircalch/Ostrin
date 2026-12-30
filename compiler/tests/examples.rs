@@ -25402,6 +25402,28 @@ fn main() -> Void {
     );
 }
 
+/// The named fields of an enum value print in their declared order. The interpreter used to pick a different one on each
+/// run.
+#[test]
+fn enum_fields_print_in_their_declared_order() {
+    let (interpreted, native) = run_both(
+        "enum_field_order",
+        r#"enum Shape {
+    Dot
+    Rect(w: Int, h: Int, tag: String)
+}
+fn main() -> Void {
+    print(Rect(h: 2, tag: "t", w: 1))
+    print(Rect(3, 4, "u"))
+    print(Dot)
+}
+"#,
+    );
+    let expected = "Rect(w: 1, h: 2, tag: t)\nRect(w: 3, h: 4, tag: u)\nDot\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+}
+
 /// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
 #[test]
 fn numeric_code_reports_its_errors() {

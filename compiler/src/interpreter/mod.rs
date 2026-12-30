@@ -13,6 +13,7 @@ use crate::protocol;
 mod array;
 mod detmath;
 mod fast;
+mod fields;
 mod math;
 mod qarray;
 mod regress;
@@ -24,6 +25,7 @@ use crate::types::{
     resolve_unit_expr, resolve_unit_factor, unit_combine, Dimension, QuantityArithmetic,
     QuantityRole, RoleAwareQuantity, UnitDefinition,
 };
+pub use fields::{Fields, Name, TypeArgs};
 
 #[derive(Clone)]
 pub(crate) struct MapState {
@@ -199,10 +201,10 @@ pub enum Value {
     // mismo binding, igual que Map y Set.
     List(Rc<RefCell<Vec<Value>>>),
     Closure(Rc<Vec<String>>, Rc<Block>, Env),
-    Record(String, Rc<RefCell<Vec<(String, Value)>>>),
+    Record(Name, Rc<RefCell<Vec<(Name, Value)>>>),
     /// `Weak(record)`: does not keep the record alive. The name is the record's type.
-    Weak(std::rc::Weak<RefCell<Vec<(String, Value)>>>, String),
-    EnumInstance(String, String, Box<HashMap<String, Value>>, Box<Vec<Type>>),
+    Weak(std::rc::Weak<RefCell<Vec<(Name, Value)>>>, Name),
+    EnumInstance(Name, Name, Fields, TypeArgs),
     Task(Rc<RefCell<TaskState>>),
     Channel(Rc<RefCell<ChannelState>>),
     Map(Rc<RefCell<MapState>>),
@@ -243,7 +245,7 @@ fn map_key_hash(value: &Value) -> Option<u64> {
 fn value_may_mutate(value: &Value) -> bool {
     match value {
         Value::List(_) | Value::Map(_) | Value::Set(_) | Value::Record(_, _) => true,
-        Value::EnumInstance(_, _, fields, _) => fields.values().any(value_may_mutate),
+        Value::EnumInstance(_, _, fields, _) => fields.iter().any(|(_, v)| value_may_mutate(v)),
         _ => false,
     }
 }
@@ -424,20 +426,20 @@ impl fmt::Display for Value {
     }
 }
 
-fn fields_get<'a>(data: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+fn fields_get<'a>(data: &'a [(Name, Value)], key: &str) -> Option<&'a Value> {
     data.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-fn fields_set(data: &mut Vec<(String, Value)>, key: &str, value: Value) {
+fn fields_set(data: &mut Vec<(Name, Value)>, key: &str, value: Value) {
     match data.iter_mut().find(|(k, _)| k == key) {
         Some(entry) => entry.1 = value,
-        None => data.push((key.to_string(), value)),
+        None => data.push((Name::of(key), value)),
     }
 }
 
-fn positional_fields(fields: &HashMap<String, Value>) -> Option<Vec<&Value>> {
+fn positional_fields(fields: &Fields) -> Option<Vec<&Value>> {
     let mut indexed: Vec<(usize, &Value)> = Vec::with_capacity(fields.len());
-    for (k, v) in fields {
+    for (k, v) in fields.iter() {
         indexed.push((k.parse::<usize>().ok()?, v));
     }
     indexed.sort_by_key(|(i, _)| *i);
@@ -501,7 +503,7 @@ const FRAME_INDEX_THRESHOLD: usize = 16;
 /// holds that name, so stale entries never answer a lookup. The debugger sorts the names it reports, so order is not
 /// observable.
 struct Frame {
-    vars: Vec<(String, Value)>,
+    vars: Vec<(Name, Value)>,
     live: usize,
     index: Option<HashMap<String, usize>>,
     parent: Option<Env>,
@@ -517,7 +519,7 @@ impl Frame {
         }
     }
 
-    fn live_vars(&self) -> &[(String, Value)] {
+    fn live_vars(&self) -> &[(Name, Value)] {
         &self.vars[..self.live]
     }
 
@@ -537,11 +539,12 @@ impl Frame {
         let position = self.live;
         if position < self.vars.len() {
             let slot = &mut self.vars[position];
-            slot.0.clear();
-            slot.0.push_str(name);
+            if slot.0 != name {
+                slot.0 = Name::of(name);
+            }
             slot.1 = value;
         } else {
-            self.vars.push((name.to_string(), value));
+            self.vars.push((Name::of(name), value));
         }
         self.live += 1;
         if let Some(index) = &mut self.index {
@@ -556,7 +559,7 @@ impl Frame {
                 self.vars[..self.live]
                     .iter()
                     .enumerate()
-                    .map(|(position, (n, _))| (n.clone(), position))
+                    .map(|(position, (n, _))| (n.to_string(), position))
                     .collect(),
             );
         }
@@ -787,12 +790,14 @@ fn dap_set_breakpoints(dbg: &mut Debugger, arguments: &JsonValue) -> JsonValue {
     json!({ "breakpoints": verified })
 }
 
+type ClosureParts = (Rc<Vec<String>>, Rc<Block>, Rc<FunctionDecl>);
+
 pub struct Interpreter {
     functions: NameMap<String, Rc<FunctionDecl>>,
-    records: HashMap<String, RecordDecl>,
-    enums: HashMap<String, EnumDecl>,
+    records: NameMap<String, Rc<RecordDecl>>,
+    enums: NameMap<String, EnumDecl>,
     variant_to_enum: NameMap<String, String>,
-    impls: HashMap<String, Vec<RuntimeImpl>>,
+    impls: NameMap<String, Vec<RuntimeImpl>>,
     /// The methods that each trait implements itself, made once: the register machine knows a loop by its address.
     default_methods: HashMap<String, Vec<Rc<FunctionDecl>>>,
     derives: HashMap<String, Vec<String>>,
@@ -800,7 +805,7 @@ pub struct Interpreter {
     /// Names of records/enums whose representation contains mutable state.
     /// Immutable records are copy/share-safe when sent through a channel.
     movable_types: HashSet<String>,
-    moved: HashMap<usize, Weak<RefCell<Vec<(String, Value)>>>>,
+    moved: HashMap<usize, Weak<RefCell<Vec<(Name, Value)>>>>,
     moved_sweep_at: usize,
     call_stack: Vec<CallFrame>,
     /// Frames of finished calls, reused so that a call does not allocate its scope again.
@@ -826,6 +831,8 @@ pub struct Interpreter {
     /// True while the code running belongs to a declared function, whose syntax tree lives as long as the program.
     /// The bodies of closures and tasks are copies that can disappear, so their loops are not remembered.
     in_declared_body: bool,
+    /// Closures evaluated before, by the address of their body, with the function that keeps that address valid.
+    closures: HashMap<usize, ClosureParts, fast::PointerHash>,
 }
 
 fn default_methods_of(trait_decl: &TraitDecl) -> Vec<Rc<FunctionDecl>> {
@@ -856,10 +863,10 @@ impl Interpreter {
 
     pub fn new(items: &[Item]) -> Self {
         let mut functions = NameMap::default();
-        let mut records = HashMap::new();
-        let mut enums = HashMap::new();
+        let mut records = NameMap::default();
+        let mut enums = NameMap::default();
         let mut variant_to_enum = NameMap::default();
-        let mut impls: HashMap<String, Vec<RuntimeImpl>> = HashMap::new();
+        let mut impls: NameMap<String, Vec<RuntimeImpl>> = NameMap::default();
         let mut default_methods = HashMap::new();
         let mut derives: HashMap<String, Vec<String>> = HashMap::new();
         for item in items {
@@ -869,7 +876,7 @@ impl Interpreter {
                 }
                 Item::Record(r) => {
                     derives.insert(r.name.clone(), r.derives.clone());
-                    records.insert(r.name.clone(), r.clone());
+                    records.insert(r.name.clone(), Rc::new(r.clone()));
                 }
                 Item::Enum(e) => {
                     for v in &e.variants {
@@ -936,6 +943,7 @@ impl Interpreter {
             literal_kinds: HashMap::new(),
             fast: fast::Engine::default(),
             in_declared_body: false,
+            closures: HashMap::default(),
             terminated: false,
             tasks: Vec::new(),
             active_tasks: Vec::new(),
@@ -1109,7 +1117,7 @@ impl Interpreter {
                 ))
             }
             Value::Record(type_name, data) if self.has_derive(type_name, "Hash") => {
-                let declaration = self.records.get(type_name)?;
+                let declaration = self.records.get(type_name.as_str())?;
                 let mut hash = stable_hash_string(&format!("Record::{type_name}"));
                 let fields = data.borrow();
                 for field in &declaration.fields {
@@ -1131,11 +1139,11 @@ impl Interpreter {
             Value::EnumInstance(type_name, variant_name, fields, _)
                 if self.has_derive(type_name, "Hash") =>
             {
-                let declaration = self.enums.get(type_name)?;
+                let declaration = self.enums.get(type_name.as_str())?;
                 let variant = declaration
                     .variants
                     .iter()
-                    .find(|candidate| candidate.name == *variant_name)?;
+                    .find(|candidate| *variant_name == candidate.name)?;
                 let mut hash = stable_hash_string(&format!("Enum::{type_name}::{variant_name}"));
                 for (index, field) in variant.fields.iter().enumerate() {
                     let key = field.name.clone().unwrap_or_else(|| index.to_string());
@@ -1246,7 +1254,7 @@ impl Interpreter {
                     && self.has_derive(type_name, "Eq")
                     && self.find_method_for_value(value, "equals").is_none() =>
             {
-                let declaration = self.records.get(type_name)?;
+                let declaration = self.records.get(type_name.as_str())?;
                 let mut hash = stable_hash_string(&format!("Record::{type_name}"));
                 let fields = data.borrow();
                 for field in &declaration.fields {
@@ -1260,11 +1268,11 @@ impl Interpreter {
                     && self.has_derive(type_name, "Eq")
                     && self.find_method_for_value(value, "equals").is_none() =>
             {
-                let declaration = self.enums.get(type_name)?;
+                let declaration = self.enums.get(type_name.as_str())?;
                 let variant = declaration
                     .variants
                     .iter()
-                    .find(|candidate| candidate.name == *variant_name)?;
+                    .find(|candidate| *variant_name == candidate.name)?;
                 let mut hash = stable_hash_string(&format!("Enum::{type_name}::{variant_name}"));
                 for (index, field) in variant.fields.iter().enumerate() {
                     let key = field.name.clone().unwrap_or_else(|| index.to_string());
@@ -1294,7 +1302,7 @@ impl Interpreter {
     fn derived_equals(&mut self, lv: &Value, rv: &Value, env: &Env) -> Result<bool, RuntimeError> {
         match (lv, rv) {
             (Value::Record(tn1, d1), Value::Record(tn2, d2)) if tn1 == tn2 => {
-                let Some(decl) = self.records.get(tn1).cloned() else {
+                let Some(decl) = self.records.get(tn1.as_str()).cloned() else {
                     return Ok(false);
                 };
                 for field in &decl.fields {
@@ -1489,7 +1497,7 @@ impl Interpreter {
             }
             if self.has_derive(&type_name, "Ord") {
                 if let (Value::Record(tn, d1), Value::Record(_, d2)) = (a, b) {
-                    let Some(decl) = self.records.get(tn).cloned() else {
+                    let Some(decl) = self.records.get(tn.as_str()).cloned() else {
                         return Err(RuntimeError::Error(format!(
                             "'{type_name}' has no field declaration to compare"
                         )));
@@ -1635,9 +1643,8 @@ impl Interpreter {
     }
 
     fn find_method_for_value(&self, receiver: &Value, method: &str) -> Option<Rc<FunctionDecl>> {
-        let type_name = value_type_name(receiver);
+        let implementations = self.impls.get(type_name_of(receiver))?;
         let actual_type_args = self.runtime_type_args(receiver);
-        let implementations = self.impls.get(&type_name)?;
         for implementation in implementations {
             if !applied_type_args_match(&actual_type_args, implementation) {
                 continue;
@@ -1671,13 +1678,13 @@ impl Interpreter {
                 .get(&(Rc::as_ptr(data) as usize))
                 .cloned()
                 .unwrap_or_default(),
-            Value::EnumInstance(_, _, _, type_args) => (**type_args).clone(),
+            Value::EnumInstance(_, _, _, type_args) => type_args.to_vec(),
             Value::Quantity(_, dimension, _) => vec![dimension_to_type(dimension)],
             _ => Vec::new(),
         }
     }
 
-    fn infer_record_type_args(&self, name: &str, fields: &[(String, Value)]) -> Vec<Type> {
+    fn infer_record_type_args(&self, name: &str, fields: &[(Name, Value)]) -> Vec<Type> {
         let Some(decl) = self.records.get(name) else {
             return Vec::new();
         };
@@ -1710,7 +1717,7 @@ impl Interpreter {
         &self,
         enum_name: &str,
         variant_name: &str,
-        fields: &HashMap<String, Value>,
+        fields: &[(Name, Value)],
     ) -> Vec<Type> {
         let Some(decl) = self.enums.get(enum_name) else {
             return Vec::new();
@@ -1733,7 +1740,7 @@ impl Interpreter {
         let mut substitutions = HashMap::new();
         for (index, field) in variant.fields.iter().enumerate() {
             let key = field.name.clone().unwrap_or_else(|| index.to_string());
-            let Some(value) = fields.get(&key) else {
+            let Some(value) = fields_get(fields, &key) else {
                 continue;
             };
             let actual = self.runtime_type_of_value(value);
@@ -1805,9 +1812,9 @@ impl Interpreter {
                     .unwrap_or_else(|| Type::Named("Unknown".to_string(), Vec::new()));
                 Type::Named("Set".to_string(), vec![element])
             }
-            Value::Record(name, _) => Type::Named(name.clone(), self.runtime_type_args(value)),
+            Value::Record(name, _) => Type::Named(name.to_string(), self.runtime_type_args(value)),
             Value::EnumInstance(name, _, _, type_args) => {
-                Type::Named(name.clone(), (**type_args).clone())
+                Type::Named(name.to_string(), type_args.to_vec())
             }
             Value::Int(_) => Type::Named("Int".to_string(), Vec::new()),
             Value::Float(_) => Type::Named("Float".to_string(), Vec::new()),
@@ -2300,7 +2307,7 @@ impl Interpreter {
             let parent = {
                 let borrowed = env.0.borrow();
                 for (name, value) in borrowed.live_vars() {
-                    if seen.insert(name.clone()) {
+                    if seen.insert(name.to_string()) {
                         variables.push((name.clone(), format!("{value}")));
                     }
                 }
@@ -2314,7 +2321,7 @@ impl Interpreter {
         variables.sort_by(|a, b| a.0.cmp(&b.0));
         let variables: Vec<JsonValue> = variables
             .into_iter()
-            .map(|(name, value)| json!({ "name": name, "value": value, "variablesReference": 0 }))
+            .map(|(name, value)| json!({ "name": name.as_str(), "value": value, "variablesReference": 0 }))
             .collect();
         json!({ "variables": variables })
     }
@@ -2586,8 +2593,8 @@ impl Interpreter {
         name: &str,
         fields: &[(String, Expr)],
         env: &Env,
-    ) -> Result<Vec<(String, Value)>, RuntimeError> {
-        let mut data: Vec<(String, Value)> = Vec::with_capacity(fields.len());
+    ) -> Result<Vec<(Name, Value)>, RuntimeError> {
+        let mut data: Vec<(Name, Value)> = Vec::with_capacity(fields.len());
         for (field, value) in fields {
             let value = self.eval_expr(value, env)?;
             fields_set(&mut data, field, value);
@@ -2607,10 +2614,40 @@ impl Interpreter {
                 data.insert(index.min(data.len()), entry);
             } else if let Some(default) = &field.default {
                 let value = self.eval_expr(default, &Env::root())?;
-                data.insert(index.min(data.len()), (field.name.clone(), value));
+                data.insert(index.min(data.len()), (Name::of(&field.name), value));
             }
         }
         Ok(data)
+    }
+
+    /// The parameters and body that a closure holds. Those of code in a declared function are copied once and kept with
+    /// that function, so that evaluating the same closure again does not copy its syntax tree.
+    fn closure_parts(
+        &mut self,
+        owner: Option<Rc<FunctionDecl>>,
+        body: &Block,
+        params: impl FnOnce() -> Vec<String>,
+    ) -> (Rc<Vec<String>>, Rc<Block>) {
+        let Some(owner) = owner else {
+            return (Rc::new(params()), Rc::new(body.clone()));
+        };
+        let (params, body, _) = self
+            .closures
+            .entry(body as *const Block as usize)
+            .or_insert_with(|| (Rc::new(params()), Rc::new(body.clone()), owner));
+        (Rc::clone(params), Rc::clone(body))
+    }
+
+    fn new_record(&mut self, name: &str, data: Vec<(Name, Value)>, type_args: Vec<Type>) -> Value {
+        let storage = Rc::new(RefCell::new(data));
+        let address = Rc::as_ptr(&storage) as usize;
+        if !type_args.is_empty() {
+            self.runtime_record_type_args.insert(address, type_args);
+        } else if !self.runtime_record_type_args.is_empty() {
+            // The address may have belonged to a generic record that is gone.
+            self.runtime_record_type_args.remove(&address);
+        }
+        Value::Record(Name::of(name), storage)
     }
 
     fn eval_expr(&mut self, expr: &Expr, env: &Env) -> EvalResult {
@@ -2673,20 +2710,19 @@ impl Interpreter {
                 }
                 if let Some(enum_name) = self.variant_to_enum.get(name).cloned() {
                     return Ok(Value::EnumInstance(
-                        enum_name,
-                        name.clone(),
-                        Box::new(HashMap::new()),
-                        Box::new(Vec::new()),
+                        Name::of(&enum_name),
+                        Name::of(name),
+                        Fields::default(),
+                        TypeArgs::default(),
                     ));
                 }
                 // A named function used as a value: a closure over its own parameters.
                 if let Some(decl) = self.functions.get(name).cloned() {
-                    let params: Vec<String> = decl.params.iter().map(|p| p.name.clone()).collect();
-                    return Ok(Value::Closure(
-                        Rc::new(params),
-                        Rc::new(decl.body.clone()),
-                        Env::root(),
-                    ));
+                    let (params, body) =
+                        self.closure_parts(Some(Rc::clone(&decl)), &decl.body, || {
+                            decl.params.iter().map(|p| p.name.clone()).collect()
+                        });
+                    return Ok(Value::Closure(params, body, Env::root()));
                 }
                 Err(RuntimeError::Error(format!("undefined name '{name}'")))
             }
@@ -2821,11 +2857,14 @@ impl Interpreter {
                 }
             }
             Expr::Block(b) => self.eval_block(b, env),
-            Expr::Lambda(params, body) => Ok(Value::Closure(
-                Rc::new(params.clone()),
-                Rc::new(body.clone()),
-                env.clone(),
-            )),
+            Expr::Lambda(params, body) => {
+                let owner = match self.call_stack.last() {
+                    Some(frame) if self.in_declared_body => Some(Rc::clone(&frame.decl)),
+                    _ => None,
+                };
+                let (params, body) = self.closure_parts(owner, body, || params.clone());
+                Ok(Value::Closure(params, body, env.clone()))
+            }
             Expr::ListLiteral(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for it in items {
@@ -3003,17 +3042,11 @@ impl Interpreter {
             Expr::RecordLiteral(name, fields) => {
                 let data = self.record_literal_fields(name, fields, env)?;
                 let type_args = self.infer_record_type_args(name, &data);
-                let storage = Rc::new(RefCell::new(data));
-                self.runtime_record_type_args
-                    .insert(Rc::as_ptr(&storage) as usize, type_args);
-                Ok(Value::Record(name.clone(), storage))
+                Ok(self.new_record(name, data, type_args))
             }
             Expr::GenericRecordLiteral(name, type_args, fields) => {
                 let data = self.record_literal_fields(name, fields, env)?;
-                let storage = Rc::new(RefCell::new(data));
-                self.runtime_record_type_args
-                    .insert(Rc::as_ptr(&storage) as usize, type_args.clone());
-                Ok(Value::Record(name.clone(), storage))
+                Ok(self.new_record(name, data, type_args.clone()))
             }
             Expr::Match(scrutinee, arms) => {
                 let v = self.eval_expr(scrutinee, env)?;
@@ -3134,7 +3167,7 @@ impl Interpreter {
                     Ok(true)
                 }
                 Value::Record(type_name, data) if type_name == vname => {
-                    let snapshot: Vec<(String, Value)> = data
+                    let snapshot: Vec<(Name, Value)> = data
                         .borrow()
                         .iter()
                         .map(|(k, v)| (k.clone(), v.clone()))
@@ -3962,7 +3995,7 @@ impl Interpreter {
                         }
                         let v = self.eval_arg(&args[0], env)?;
                         if let Value::Record(name, data) = &v {
-                            if self.movable_types.contains(name) {
+                            if self.movable_types.contains(name.as_str()) {
                                 if self.moved.len() >= self.moved_sweep_at {
                                     self.moved.retain(|_, record| record.strong_count() > 0);
                                     self.moved_sweep_at =
@@ -3983,18 +4016,18 @@ impl Interpreter {
                                 self.moved.remove(&ptr);
                             }
                             return Ok(Value::EnumInstance(
-                                "Option".to_string(),
-                                "Some".to_string(),
-                                Box::new(HashMap::from([("0".to_string(), v)])),
-                                Box::new(Vec::new()),
+                                Name::of("Option"),
+                                Name::of("Some"),
+                                Fields::single(v),
+                                TypeArgs::default(),
                             ));
                         }
                         if state.borrow().closed {
                             return Ok(Value::EnumInstance(
-                                "Option".to_string(),
-                                "None".to_string(),
-                                Box::new(HashMap::new()),
-                                Box::new(Vec::new()),
+                                Name::of("Option"),
+                                Name::of("None"),
+                                Fields::default(),
+                                TypeArgs::default(),
                             ));
                         }
                         if !self.run_one_pending_task()? {
@@ -4011,7 +4044,6 @@ impl Interpreter {
                     _ => {}
                 }
             }
-            let type_name = value_type_name(&receiver);
             if let Some(f) = self.find_method_for_value(&receiver, method) {
                 if args.iter().any(|a| matches!(a, Arg::Named(..)))
                     || args.len() + 1 < f.params.len()
@@ -4025,7 +4057,8 @@ impl Interpreter {
                 return self.call_user_function(&f, values, env.clone());
             }
             return Err(RuntimeError::Error(format!(
-                "no method '{method}' for type '{type_name}'"
+                "no method '{method}' for type '{}'",
+                type_name_of(&receiver)
             )));
         }
         let callee_v = self.eval_expr(callee, env)?;
@@ -4053,36 +4086,49 @@ impl Interpreter {
         env: &Env,
         explicit_type_args: Option<&[Type]>,
     ) -> EvalResult {
-        let field_names: Vec<Option<String>> = self
+        let field_names: Vec<Option<Name>> = self
             .enums
             .get(enum_name)
             .and_then(|e| e.variants.iter().find(|v| v.name == variant_name))
-            .map(|v| v.fields.iter().map(|f| f.name.clone()).collect())
+            .map(|v| {
+                v.fields
+                    .iter()
+                    .map(|f| f.name.as_deref().map(Name::of))
+                    .collect()
+            })
             .unwrap_or_default();
-        let mut fields = HashMap::new();
+        let mut fields: Vec<(Name, Value)> = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             match arg {
                 Arg::Named(fname, e) => {
-                    fields.insert(fname.clone(), self.eval_expr(e, env)?);
+                    let value = self.eval_expr(e, env)?;
+                    fields_set(&mut fields, fname, value);
                 }
                 Arg::Positional(e) => {
-                    let key = field_names
-                        .get(i)
-                        .cloned()
-                        .flatten()
-                        .unwrap_or_else(|| i.to_string());
-                    fields.insert(key, self.eval_expr(e, env)?);
+                    let value = self.eval_expr(e, env)?;
+                    match field_names.get(i) {
+                        Some(Some(name)) => fields_set(&mut fields, name, value),
+                        _ => fields_set(&mut fields, &i.to_string(), value),
+                    }
                 }
             }
+        }
+        // Named arguments can come in any order; the value keeps the declared one.
+        if fields.len() > 1 {
+            fields.sort_by_key(|(name, _)| {
+                field_names
+                    .iter()
+                    .position(|declared| declared.as_ref() == Some(name))
+            });
         }
         let type_args = explicit_type_args
             .map(|args| args.to_vec())
             .unwrap_or_else(|| self.infer_enum_type_args(enum_name, variant_name, &fields));
         Ok(Value::EnumInstance(
-            enum_name.to_string(),
-            variant_name.to_string(),
-            Box::new(fields),
-            Box::new(type_args),
+            Name::of(enum_name),
+            Name::of(variant_name),
+            Fields::new(fields),
+            TypeArgs::new(type_args),
         ))
     }
 
@@ -4110,11 +4156,7 @@ impl Interpreter {
     }
 }
 
-fn pattern_field_value<'a>(
-    fields: &'a HashMap<String, Value>,
-    name: &str,
-    position: usize,
-) -> Option<&'a Value> {
+fn pattern_field_value<'a>(fields: &'a Fields, name: &str, position: usize) -> Option<&'a Value> {
     if let Some(index) = name
         .strip_prefix('@')
         .and_then(|index| index.parse::<usize>().ok())
@@ -4127,28 +4169,32 @@ fn pattern_field_value<'a>(
 }
 
 fn value_type_name(v: &Value) -> String {
+    type_name_of(v).to_string()
+}
+
+fn type_name_of(v: &Value) -> &str {
     match v {
-        Value::Record(name, _) => name.clone(),
-        Value::EnumInstance(name, _, _, _) => name.clone(),
-        Value::List(_) => "List".to_string(),
-        Value::Int(_) => "Int".to_string(),
-        Value::Sized(_, kind) => kind.name().to_string(),
-        Value::F32(_) => "Float32".to_string(),
-        Value::Array(_) => "Array".to_string(),
-        Value::Rng(_) => "Rng".to_string(),
-        Value::Float(_) => "Float".to_string(),
-        Value::Bool(_) => "Bool".to_string(),
-        Value::Char(_) => "Char".to_string(),
-        Value::String(_) => "String".to_string(),
-        Value::Quantity(..) => "Quantity".to_string(),
-        Value::TemperaturePoint(..) => "TemperaturePoint".to_string(),
-        Value::Closure(..) => "Function".to_string(),
-        Value::Task(_) => "Task".to_string(),
-        Value::Channel(_) => "Channel".to_string(),
-        Value::Weak(..) => "Weak".to_string(),
-        Value::Map(_) => "Map".to_string(),
-        Value::Set(_) => "Set".to_string(),
-        Value::Void => "Void".to_string(),
+        Value::Record(name, _) => name,
+        Value::EnumInstance(name, _, _, _) => name,
+        Value::List(_) => "List",
+        Value::Int(_) => "Int",
+        Value::Sized(_, kind) => kind.name(),
+        Value::F32(_) => "Float32",
+        Value::Array(_) => "Array",
+        Value::Rng(_) => "Rng",
+        Value::Float(_) => "Float",
+        Value::Bool(_) => "Bool",
+        Value::Char(_) => "Char",
+        Value::String(_) => "String",
+        Value::Quantity(..) => "Quantity",
+        Value::TemperaturePoint(..) => "TemperaturePoint",
+        Value::Closure(..) => "Function",
+        Value::Task(_) => "Task",
+        Value::Channel(_) => "Channel",
+        Value::Weak(..) => "Weak",
+        Value::Map(_) => "Map",
+        Value::Set(_) => "Set",
+        Value::Void => "Void",
     }
 }
 
@@ -4329,37 +4375,37 @@ fn file_error_text(error: &std::io::Error) -> String {
 
 fn some_value(v: Value) -> Value {
     Value::EnumInstance(
-        "Option".to_string(),
-        "Some".to_string(),
-        Box::new(HashMap::from([("0".to_string(), v)])),
-        Box::new(Vec::new()),
+        Name::of("Option"),
+        Name::of("Some"),
+        Fields::single(v),
+        TypeArgs::default(),
     )
 }
 
 fn none_value() -> Value {
     Value::EnumInstance(
-        "Option".to_string(),
-        "None".to_string(),
-        Box::new(HashMap::new()),
-        Box::new(Vec::new()),
+        Name::of("Option"),
+        Name::of("None"),
+        Fields::default(),
+        TypeArgs::default(),
     )
 }
 
 fn ok_value(v: Value) -> Value {
     Value::EnumInstance(
-        "Result".to_string(),
-        "Ok".to_string(),
-        Box::new(HashMap::from([("0".to_string(), v)])),
-        Box::new(Vec::new()),
+        Name::of("Result"),
+        Name::of("Ok"),
+        Fields::single(v),
+        TypeArgs::default(),
     )
 }
 
 fn err_value(v: Value) -> Value {
     Value::EnumInstance(
-        "Result".to_string(),
-        "Err".to_string(),
-        Box::new(HashMap::from([("0".to_string(), v)])),
-        Box::new(Vec::new()),
+        Name::of("Result"),
+        Name::of("Err"),
+        Fields::single(v),
+        TypeArgs::default(),
     )
 }
 
