@@ -12,6 +12,7 @@ use crate::protocol;
 
 mod array;
 mod detmath;
+mod fast;
 mod math;
 mod qarray;
 mod regress;
@@ -819,6 +820,11 @@ pub struct Interpreter {
     scope_groups: Vec<Rc<RefCell<TaskGroup>>>,
     /// Integer literals the checker typed as fixed-width (see `TypedProgram::literal_kinds`).
     literal_kinds: HashMap<crate::typeck::ExprKey, LitKind>,
+    /// Runs the numeric functions and loops of the program.
+    fast: fast::Engine,
+    /// True while the code running belongs to a declared function, whose syntax tree lives as long as the program.
+    /// The bodies of closures and tasks are copies that can disappear, so their loops are not remembered.
+    in_declared_body: bool,
 }
 
 impl Interpreter {
@@ -908,6 +914,8 @@ impl Interpreter {
             frame_pool: Vec::new(),
             debugger: None,
             literal_kinds: HashMap::new(),
+            fast: fast::Engine::default(),
+            in_declared_body: false,
             terminated: false,
             tasks: Vec::new(),
             active_tasks: Vec::new(),
@@ -988,7 +996,7 @@ impl Interpreter {
         let outer_scope_groups = std::mem::take(&mut self.scope_groups);
         self.active_tasks.push(task.clone());
         task.borrow_mut().active_scope_groups.clear();
-        let outcome = match self.eval_block(&body, &env) {
+        let outcome = match self.eval_detached_body(&body, &env) {
             Ok(value) => Ok(value),
             Err(RuntimeError::Return(value)) => Ok(value),
             Err(RuntimeError::TaskCancelled) => Err(RuntimeError::TaskCancelled),
@@ -1578,7 +1586,7 @@ impl Interpreter {
                 for (p, a) in params.iter().zip(args.into_iter()) {
                     call_env.define(p, a);
                 }
-                match self.eval_block(&body, &call_env) {
+                match self.eval_detached_body(&body, &call_env) {
                     Ok(v) => Ok(v),
                     Err(RuntimeError::Return(v)) => Ok(v),
                     other => other,
@@ -1853,6 +1861,7 @@ impl Interpreter {
     /// declared name/source span worth showing as their own frame; their
     /// statements are attributed to whichever named frame called them).
     fn run_function_body(&mut self, f: &Rc<FunctionDecl>, call_env: &Env) -> EvalResult {
+        let outer = std::mem::replace(&mut self.in_declared_body, true);
         self.call_stack.push(CallFrame {
             decl: Rc::clone(f),
             line: f.span.line,
@@ -1865,10 +1874,50 @@ impl Interpreter {
             other => other,
         };
         self.call_stack.pop();
+        self.in_declared_body = outer;
         if self.frame_pool.len() < FRAME_POOL_LIMIT && call_env.reset_if_unshared() {
             self.frame_pool.push(call_env.clone());
         }
         result
+    }
+
+    /// Runs the body of a closure or a task.
+    fn eval_detached_body(&mut self, body: &Block, env: &Env) -> EvalResult {
+        let outer = std::mem::replace(&mut self.in_declared_body, false);
+        let result = self.eval_block(body, env);
+        self.in_declared_body = outer;
+        result
+    }
+
+    /// True when calls to `f` run on the register machine. Never under a debugger, which steps through the tree.
+    fn runs_fast(&mut self, f: &Rc<FunctionDecl>) -> bool {
+        self.debugger.is_none()
+            && self.fast.prepare(
+                f,
+                &fast::World {
+                    functions: &self.functions,
+                    variant_to_enum: &self.variant_to_enum,
+                    literal_kinds: &self.literal_kinds,
+                },
+            )
+    }
+
+    /// Runs a loop on the register machine, if it can run there.
+    fn fast_loop(&mut self, stmt: &Stmt, env: &Env) -> Option<EvalResult> {
+        if !self.in_declared_body || self.debugger.is_some() {
+            return None;
+        }
+        let decl = &self.call_stack.last()?.decl;
+        self.fast.run_loop(
+            stmt,
+            env,
+            decl,
+            &fast::World {
+                functions: &self.functions,
+                variant_to_enum: &self.variant_to_enum,
+                literal_kinds: &self.literal_kinds,
+            },
+        )
     }
 
     fn call_frame(&mut self) -> Env {
@@ -1884,6 +1933,11 @@ impl Interpreter {
         args: Vec<Value>,
         _caller_env: Env,
     ) -> EvalResult {
+        if self.runs_fast(f) {
+            if let Some(result) = self.fast.call(f, &args) {
+                return result;
+            }
+        }
         let call_env = self.call_frame();
         for (param, arg) in f.params.iter().zip(args.into_iter()) {
             call_env.define(&param.name, arg);
@@ -1915,6 +1969,13 @@ impl Interpreter {
             && args.len() == f.params.len()
             && args.iter().all(|arg| matches!(arg, Arg::Positional(_)))
         {
+            if self.runs_fast(f) {
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval_arg(arg, &closure_env)?);
+                }
+                return self.call_user_function(f, values, closure_env);
+            }
             let call_env = self.call_frame();
             for (param, arg) in f.params.iter().zip(args.iter()) {
                 let value = self.eval_arg(arg, &closure_env)?;
@@ -2303,6 +2364,16 @@ impl Interpreter {
     }
 
     fn eval_stmt(&mut self, stmt: &Stmt, env: &Env) -> EvalResult {
+        let is_loop = match stmt {
+            Stmt::For { .. } | Stmt::While { .. } => true,
+            Stmt::Expr(e) => matches!(e.unlocated(), Expr::Loop(_)),
+            _ => false,
+        };
+        if is_loop {
+            if let Some(result) = self.fast_loop(stmt, env) {
+                return result;
+            }
+        }
         match stmt {
             Stmt::Binding { name, value, .. } => {
                 let v = self.eval_expr(value, env)?;
@@ -2536,25 +2607,6 @@ impl Interpreter {
             }
         }
         Ok(data)
-    }
-
-    fn eval_iterable(&mut self, expr: &Expr, env: &Env) -> Result<Vec<Value>, RuntimeError> {
-        match expr.unlocated() {
-            Expr::Range(..) => {
-                let (s, e, step_v, kind) = self.range_plan(expr, env)?;
-                let mut values = Vec::new();
-                let mut i = s;
-                while Self::range_has_next(i, e, step_v, kind) {
-                    values.push(Value::Int(i));
-                    i += step_v;
-                }
-                Ok(values)
-            }
-            other => match self.eval_expr(other, env)? {
-                Value::List(state) => Ok(state.borrow().clone()),
-                v => Err(RuntimeError::Error(format!("'{v}' is not iterable"))),
-            },
-        }
     }
 
     fn eval_expr(&mut self, expr: &Expr, env: &Env) -> EvalResult {
@@ -3979,7 +4031,7 @@ impl Interpreter {
                 for (p, a) in params.iter().zip(args.iter()) {
                     call_env.define(p, self.eval_arg(a, env)?);
                 }
-                match self.eval_block(&body, &call_env) {
+                match self.eval_detached_body(&body, &call_env) {
                     Ok(v) => Ok(v),
                     Err(RuntimeError::Return(v)) => Ok(v),
                     other => other,

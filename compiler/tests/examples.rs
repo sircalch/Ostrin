@@ -25156,6 +25156,145 @@ fn main() -> Void {
     }
 }
 
+/// The interpreter runs numeric functions and loops on a register machine. These cases are the ones where it could differ
+/// from the tree walker: shared variables, scopes, NaN, early exits, lists that start empty, and evaluation order.
+#[test]
+fn numeric_code_gives_the_same_results_on_the_register_machine() {
+    let (interpreted, native) = run_both(
+        "register_machine",
+        r#"fn even(n: Int) -> Bool {
+    if n == 0 { true } else { odd(n - 1) }
+}
+fn odd(n: Int) -> Bool {
+    if n == 0 { false } else { even(n - 1) }
+}
+fn first_over(xs: List<Int>, limit: Int) -> Int {
+    for x in xs {
+        if x > limit { return x }
+    }
+    -1
+}
+fn total(xs: List<Float>) -> Float {
+    mut sum = 0.0
+    for i in 0 until xs.length() { sum = sum + xs[i] }
+    sum
+}
+fn find(limit: Int) -> Int {
+    for a in 1 until limit {
+        for b in a until limit {
+            if a * b == 77 and a > 1 { return a * 100 + b }
+        }
+    }
+    0
+}
+fn unordered(x: Float) -> Int {
+    mut seen = 0
+    if x < 1.0 { seen = seen + 1 }
+    if not (x < 1.0) { seen = seen + 10 }
+    if x == x { seen = seen + 100 }
+    if x != x { seen = seen + 1000 }
+    seen
+}
+fn main() -> Void {
+    mut squares = List<Int>()
+    for i in 0 until 6 { squares.push(i * i) }
+    print(squares)
+    mut count = 0
+    mut half = 0.5
+    mut found = false
+    for i in 10 to 0 step -3 {
+        if i == 4 { continue }
+        count = count + i
+        half = half * 2.0 + (i as Float)
+        inner = count * 2
+        found = found or inner > 40
+    }
+    print("${count} ${half} ${found}")
+    add: fn(Int) -> Int = fn(n) { n + count }
+    while count < 100 { count = count + 7 }
+    print(add(1))
+    print(even(100001))
+    print(first_over(squares, 5))
+    print(first_over(squares, 50))
+    print(total([0.5, 1.25, -2.0]))
+    print(find(20))
+    print(unordered(0.0 / 0.0))
+    print(unordered(0.5))
+    mut steps = 0
+    mut n = 27
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps = steps + 1
+        if steps > 1000 { break }
+    }
+    print(steps)
+    mut flags = [true, true, true, true, true, true, true, true, true, true]
+    for i in 2 until 10 {
+        if flags[i] {
+            mut j = i * i
+            while j < 10 {
+                flags.set(j, false)
+                j = j + i
+            }
+        }
+    }
+    print(flags)
+    mut order = 1
+    order = order + (if order > 0 {
+        order = 10
+        order
+    } else { 0 })
+    print(order)
+}
+"#,
+    );
+    let interpreted = stdout(&interpreted);
+    assert_eq!(interpreted, stdout(&native).replace("\r\n", "\n"));
+    let lines: Vec<&str> = interpreted.lines().collect();
+    assert_eq!(lines[0], "[0, 1, 4, 9, 16, 25]");
+    assert!(lines.contains(&"711"), "{interpreted}");
+    assert!(lines.contains(&"1010"), "{interpreted}");
+    assert!(lines.contains(&"111"), "{interpreted}");
+}
+
+/// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
+#[test]
+fn numeric_code_reports_its_errors() {
+    for (name, body, message) in [
+        (
+            "vm_overflow",
+            "mut x = 1\n    while true { x = x * 3 }",
+            "integer overflow: 4052555153018976267 * 3 does not fit in Int",
+        ),
+        (
+            "vm_zero",
+            "for i in 0 until 4 { q = 10 / (2 - i) }",
+            "division by zero",
+        ),
+        (
+            "vm_bounds",
+            "xs = [1, 2]\n    mut s = 0\n    for i in 0 to 2 { s = s + xs[i] }",
+            "index out of bounds: 2",
+        ),
+        (
+            "vm_convert",
+            "mut x = 1.0\n    for i in 0 until 20 { x = x * 1000.0\n n = x as Int }",
+            "does not fit in Int",
+        ),
+        ("vm_endless", "print(down(1))", "stack overflow"),
+    ] {
+        let source = temp_source(
+            name,
+            &format!(
+                "fn down(n: Int) -> Int {{ down(n + 1) + 1 }}\nfn main() -> Void {{\n    {body}\n}}\n"
+            ),
+        );
+        let out = run(&["--run", &source]);
+        assert!(!out.status.success(), "{name} should fail");
+        assert!(stderr(&out).contains(message), "{name}: {}", stderr(&out));
+    }
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
