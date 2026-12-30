@@ -51,7 +51,7 @@ traits, pattern matching, quantities and two concurrency modes: deterministic
 cooperative scheduling by default, plus opt-in native threads for compiled
 programs.
 
-The compiler suite currently passes **512 integration tests, 42 unit tests and 6 differential
+The compiler suite currently passes **516 integration tests, 42 unit tests and 6 differential
 interpreter↔native tests**. Reproduction commands and evidence boundaries are documented in
 [`README-reproduce.md`](README-reproduce.md). Function calls
 support named/default arguments, scalar and `String` collection lookups preserve `Option<T>`
@@ -184,6 +184,8 @@ ostrinc --symbols --json file.ostrin # symbols/signatures for editors
 ostrinc --members --json file.ostrin # type members/bindings for editors
 ostrinc --types --json file.ostrin   # inferred expression types for editors
 ostrinc --stdin --check --json --file file.ostrin # check unsaved editor text
+ostrinc --guide                   # short guide for language models and coding agents
+ostrinc --mcp                     # Model Context Protocol server for coding agents
 ostrinc --lsp                     # language server over stdio
 ostrinc --dap                     # debug adapter over stdio
 ostrinc --run file.ostrin       # type-check and run

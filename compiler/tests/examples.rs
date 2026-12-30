@@ -24675,6 +24675,331 @@ fn type_errors_show_their_place_and_unclear_names_get_no_suggestion() {
     let _ = fs::remove_file(file);
 }
 
+/// The guide for language models is only useful while it is true: every program in it runs on both backends and
+/// prints what the guide says. The website serves the same text.
+#[test]
+fn every_program_in_the_agent_guide_prints_what_it_says() {
+    let out = run(&["--guide"]);
+    assert!(out.status.success());
+    let guide = stdout(&out).replace("\r\n", "\n");
+    let site = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../website/llms.txt");
+    let published = fs::read_to_string(site).unwrap().replace("\r\n", "\n");
+    assert!(
+        guide == published,
+        "website/llms.txt and compiler/src/agent_guide.md differ"
+    );
+
+    let mut programs = 0;
+    for (index, section) in guide.split("```ostrin\n").skip(1).enumerate() {
+        let (source, rest) = section.split_once("```\n").unwrap();
+        let (_, expected) = rest
+            .split_once("Output:\n\n```text\n")
+            .unwrap_or_else(|| panic!("program {index} shows no output"));
+        let expected = expected.split_once("```").unwrap().0;
+        let (interpreted, native) = run_both(&format!("agent_guide_{index}"), source);
+        let shown = stdout(&interpreted).replace("\r\n", "\n");
+        assert_eq!(shown, expected, "{source}\n{}", stderr(&interpreted));
+        assert_eq!(stdout(&native).replace("\r\n", "\n"), expected, "{source}");
+        programs += 1;
+    }
+    assert!(programs >= 6, "the guide lost its programs");
+}
+
+/// `7 as Float / 2.0` used to read `Float / 2.0` as a unit and stop at run time, after passing the check.
+#[test]
+fn arithmetic_goes_on_after_a_numeric_conversion() {
+    let (interpreted, native) = run_both(
+        "arithmetic_after_conversion",
+        r#"fn main() -> Void {
+    a = 7
+    b = 2
+    print(a as Float / 2.0)
+    print(a as Float / b as Float)
+    print(a + b as Float)
+    print(a as Float * 2.0 + b as Float - 1.0)
+    print(3.9 as Int + 1)
+    print(36 km / 2 h as m/s)
+    print(a as Float > 6.5 and b as Float < 3.0)
+}
+"#,
+    );
+    let expected = "3.5\n3.5\n9\n15\n4\n5 m/s\ntrue\n";
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), expected);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    let file = temp_source(
+        "as-number.ostrin",
+        "fn main() -> Void {\n    print(3 as 4)\n}\n",
+    );
+    let text = stderr(&run(&["--check", &file]));
+    assert!(
+        text.contains("'as' expects a unit or a numeric type"),
+        "{text}"
+    );
+    let _ = fs::remove_file(file);
+}
+
+/// Talks to `ostrinc --mcp` the way a coding agent does: one JSON-RPC message per line.
+#[test]
+fn mcp_server_checks_runs_tests_and_formats() {
+    use std::io::Write;
+    let folder = std::env::temp_dir().join(format!("ostrin_mcp_test_{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let on_disk = folder.join("disk.ostrin");
+    fs::write(&on_disk, "fn main() -> Void {\n    print(\"disk\")\n}\n").unwrap();
+    let on_disk = on_disk.display().to_string().replace('\\', "/");
+    let call = |id: usize, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_string(),
+        call(2, "ostrin_check", r#"{"source":"fn main() -> Void {\n    prnt(1)\n}\n"}"#),
+        call(3, "ostrin_run", r#"{"source":"fn main() -> Void {\n    print(6 * 7)\n}\n"}"#),
+        call(4, "ostrin_run", r#"{"source":"fn main() -> Void {\n    while true {\n    }\n}\n","timeout_seconds":1}"#),
+        call(5, "ostrin_test", r#"{"source":"fn test_no() -> Void {\n    assert(1 == 2)\n}\n"}"#),
+        call(6, "ostrin_format", r#"{"source":"fn main() -> Void {\nprint(1)\n}\n"}"#),
+        call(7, "ostrin_run", &format!(r#"{{"path":"{on_disk}"}}"#)),
+        call(8, "ostrin_run", r#"{"path":"no-such-file.ostrin"}"#),
+        call(9, "ostrin_nope", "{}"),
+        call(10, "ostrin_guide", "{}"),
+        "not json".to_string(),
+        r#"{"jsonrpc":"2.0","id":11,"method":"resources/list"}"#.to_string(),
+    ];
+    let mut server = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+        .arg("--mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    server
+        .stdin
+        .take()
+        .unwrap()
+        .write_all((requests.join("\n") + "\n").as_bytes())
+        .unwrap();
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = stdout(&out);
+    let replies: Vec<&str> = text.lines().collect();
+    // Everything but the notification is answered, in order.
+    assert_eq!(replies.len(), requests.len() - 1, "{text}");
+    let expect = |index: usize, parts: &[&str]| {
+        for part in parts {
+            assert!(
+                replies[index].contains(part),
+                "reply {index} lacks {part}: {}",
+                replies[index]
+            );
+        }
+    };
+    expect(
+        0,
+        &["\"protocolVersion\":\"2025-03-26\"", "\"name\":\"ostrin\""],
+    );
+    expect(
+        1,
+        &[
+            "ostrin_guide",
+            "ostrin_check",
+            "ostrin_run",
+            "ostrin_test",
+            "ostrin_format",
+            "inputSchema",
+        ],
+    );
+    expect(
+        2,
+        &[
+            "Did you mean 'print'?",
+            "\\\"fix\\\"",
+            "\\\"file\\\":\\\"input.ostrin\\\"",
+            "\"isError\":false",
+        ],
+    );
+    expect(3, &["exit code 0", "42"]);
+    expect(4, &["Stopped after 1 s"]);
+    expect(5, &["exit code 1", "test_no"]);
+    expect(6, &["    print(1)"]);
+    expect(7, &["exit code 0", "disk"]);
+    expect(8, &["there is no file", "\"isError\":true"]);
+    expect(9, &["unknown tool 'ostrin_nope'", "\"error\""]);
+    expect(10, &["## Work loop"]);
+    expect(11, &["-32700"]);
+    expect(12, &["-32601", "\"id\":11"]);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// A module's types can be written with the module's name everywhere a type or a record literal goes.
+#[test]
+fn types_and_records_can_name_their_module() {
+    let folder = std::env::temp_dir().join(format!("ostrin_qualified_{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("geo.ostrin"),
+        r#"pub enum Kind {
+    Red
+    Mix(n: Int)
+}
+
+pub record Box<T> {
+    pub v: T
+    pub n: Int = 2
+}
+
+pub record Shape {
+    pub side: Int
+    pub tag: String = "s"
+}
+
+pub trait Area {
+    fn area(self) -> Int
+}
+
+record Secret {
+    x: Int
+}
+"#,
+    )
+    .unwrap();
+    let main = folder.join("main.ostrin");
+    fs::write(
+        &main,
+        r#"import geo
+import geo as g
+
+record Mine {
+    k: geo.Kind
+    s: g.Shape
+}
+
+impl geo.Area for Mine {
+    fn area(self) -> Int {
+        self.s.side * self.s.side
+    }
+}
+
+fn total<T: geo.Area>(x: T) -> Int {
+    x.area()
+}
+
+fn show(d: dyn geo.Area) -> Int {
+    d.area()
+}
+
+fn first(l: List<geo.Shape>) -> g.Shape {
+    l[0]
+}
+
+fn main() -> Void {
+    s = geo.Shape { side: 3 }
+    print("${s.side} ${s.tag}")
+    b = geo.Box<Int> { v: 4 }
+    c = geo.Box<Int>(v: 5)
+    d = g.Box<Int>(6, 7)
+    print(b.v + b.n + c.v + c.n + d.v + d.n)
+    mine = Mine { k: geo.Mix(8), s: s }
+    print(total(mine) + show(mine))
+    print(first([s, g.Shape { side: 9 }]).side)
+    match mine.k {
+        Mix(n) => print(n),
+        Red => print(0),
+    }
+    if s.side < b.v {
+        print("less")
+    }
+}
+"#,
+    )
+    .unwrap();
+    let path = main.display().to_string();
+    let expected = "3 s\n26\n18\n3\n8\nless\n";
+    let interpreted = run(&["--run", &path]);
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    let program = folder.join("main.exe").display().to_string();
+    let compiled = run(&["--compile", &path, "--out", &program]);
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+    let native = Command::new(&program).output().unwrap();
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    // A bound on a method or on a trait names its module too.
+    fs::write(
+        &main,
+        r#"import geo
+
+record Mine {
+    s: Int
+}
+
+impl geo.Area for Mine {
+    fn area(self) -> Int { self.s * self.s }
+}
+
+record Meter {
+    z: Int
+}
+
+impl Meter {
+    fn total<T: geo.Area>(self, x: T) -> Int { x.area() + self.z }
+}
+
+trait Twice {
+    fn twice<T: geo.Area>(self, x: T) -> Int { x.area() * 2 }
+}
+
+impl Twice for Meter {}
+
+trait Weigher<T: geo.Area> {
+    fn weigh(self, x: T) -> Int { x.area() * 3 }
+}
+
+impl Weigher<Mine> for Meter {}
+
+fn main() -> Void {
+    m = Meter { z: 1 }
+    print(m.total(Mine { s: 3 }))
+    print(m.twice(Mine { s: 3 }))
+    print(m.weigh(Mine { s: 3 }))
+}
+"#,
+    )
+    .unwrap();
+    let bounds = run(&["--run", &path]);
+    assert_eq!(
+        stdout(&bounds).replace("\r\n", "\n"),
+        "10\n18\n27\n",
+        "{}",
+        stderr(&bounds)
+    );
+
+    for (value, message) in [
+        ("nope.Shape { side: 1 }", "does not import"),
+        ("geo.Nope { x: 1 }", "Module 'geo' has no 'Nope'"),
+        ("geo.Secret { x: 1 }", "'Secret' is private to module 'geo'"),
+    ] {
+        fs::write(
+            &main,
+            format!("import geo\n\nfn main() -> Void {{\n    x = {value}\n}}\n"),
+        )
+        .unwrap();
+        let out = run(&["--check", &path]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(
+            !out.status.success() && all.contains(message),
+            "{value}: {all}"
+        );
+    }
+    let _ = fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.

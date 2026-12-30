@@ -33,6 +33,20 @@
   `Bool` and `String` keys. Each insert used to rebuild the whole index, and each missing key
   compared every entry: 40,000 inserts took about five minutes and now take under a second.
 
+### Language
+
+- Types and record literals can name their module: `geometry.Shape { side: 3 }`, `List<geometry.Shape>`,
+  `T: geometry.Area`, `impl geometry.Area for Mine`. An enum's variants can too: `geometry.Red`.
+- Generic records have the same constructor calls as the others: `Pair<Int>(left: 1, right: 2)`.
+- Using a name a module does not have says so, instead of calling it private.
+
+### Coding agents
+
+- `ostrinc --mcp` is a Model Context Protocol server: agents can check, run, test and format programs, from text or from
+  a file, and read the guide. Programs run in their own process with a time limit.
+- `ostrinc --guide` prints a short guide to Ostrin for language models, also served as `llms.txt` on the website. The
+  test suite runs every program in it on both backends.
+
 ### Diagnostics
 
 - Unknown names, fields, methods, records and types now suggest the name that was probably meant, including habits from
@@ -42,6 +56,8 @@
 
 ### Correctness
 
+- Arithmetic can follow a numeric conversion: `n as Float / 2.0` and `a as Float / b as Float`. These passed the check
+  and then failed at run time. `as` with anything but a unit or a numeric type is now an error.
 - Native programs use the default value of a record field. They used to leave the field zeroed, so a `String` default
   crashed the program. Defaults are now checked against the field type, and records print their fields in declaration
   order in the interpreter too.
@@ -288,7 +304,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 512-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 516-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

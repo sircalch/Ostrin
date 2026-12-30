@@ -17,6 +17,12 @@ pub struct Parser {
 
 type PResult<T> = Result<T, ParseError>;
 
+/// The types `as` converts numbers to; any other name after `as` is a unit.
+fn is_numeric_type(name: &str) -> bool {
+    matches!(name, "Int" | "Int64" | "Float" | "Float64" | "Float32")
+        || IntKind::from_name(name).is_some()
+}
+
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
         Parser {
@@ -268,9 +274,9 @@ impl Parser {
         };
         let mut supertraits = Vec::new();
         if self.eat(&TokenKind::Colon) {
-            supertraits.push(self.expect_ident()?);
+            supertraits.push(self.expect_type_name()?);
             while self.eat(&TokenKind::Plus) {
-                supertraits.push(self.expect_ident()?);
+                supertraits.push(self.expect_type_name()?);
             }
         }
         self.expect(&TokenKind::LBrace)?;
@@ -470,14 +476,14 @@ impl Parser {
         } else {
             Vec::new()
         };
-        let first = self.expect_ident()?;
+        let first = self.expect_type_name()?;
         let first_args = if self.check(&TokenKind::Lt) {
             self.parse_type_args()?
         } else {
             Vec::new()
         };
         let (trait_name, trait_args, type_name, type_args) = if self.eat(&TokenKind::For) {
-            let type_name = self.expect_ident()?;
+            let type_name = self.expect_type_name()?;
             let type_args = if self.check(&TokenKind::Lt) {
                 self.parse_type_args()?
             } else {
@@ -560,7 +566,17 @@ impl Parser {
         if self.eat(&TokenKind::Dimension) {
             return Ok("Dimension".to_string());
         }
-        self.expect_ident()
+        self.expect_type_name()
+    }
+
+    /// A type's name, which may say its module: `geometry.Shape`.
+    fn expect_type_name(&mut self) -> PResult<String> {
+        let mut name = self.expect_ident()?;
+        if self.eat(&TokenKind::Dot) {
+            name.push('.');
+            name.push_str(&self.expect_ident()?);
+        }
+        Ok(name)
     }
 
     fn parse_param_list(&mut self) -> PResult<Vec<Param>> {
@@ -633,9 +649,9 @@ impl Parser {
 
     fn parse_type_atom(&mut self) -> PResult<Type> {
         if self.eat(&TokenKind::Dyn) {
-            let mut names = vec![self.expect_ident()?];
+            let mut names = vec![self.expect_type_name()?];
             while self.eat(&TokenKind::Plus) {
-                names.push(self.expect_ident()?);
+                names.push(self.expect_type_name()?);
             }
             return Ok(Type::Dyn(names));
         }
@@ -658,7 +674,7 @@ impl Parser {
         let name = if self.eat(&TokenKind::SelfUpper) {
             "Self".to_string()
         } else {
-            self.expect_ident()?
+            self.expect_type_name()?
         };
         let mut args = Vec::new();
         if self.eat(&TokenKind::Lt) {
@@ -898,6 +914,14 @@ impl Parser {
                     self.unit_tail(&mut unit, line)?;
                     Expr::Ident(unit)
                 }
+                TokenKind::Ident(name) if is_numeric_type(&name) => {
+                    // `n as Float / 2.0` converts and goes on: a number's type is not a unit such as `m/s`.
+                    self.advance();
+                    let converted = Expr::As(Box::new(left), Box::new(Expr::Ident(name)));
+                    let factor = self.continue_multiplicative(converted, true)?;
+                    left = self.continue_additive(factor, true)?;
+                    continue;
+                }
                 _ => self.parse_multiplicative()?,
             };
             left = Expr::As(Box::new(left), Box::new(unit));
@@ -906,7 +930,13 @@ impl Parser {
     }
 
     fn parse_additive(&mut self) -> PResult<Expr> {
-        let mut left = self.parse_multiplicative()?;
+        let left = self.parse_multiplicative()?;
+        self.continue_additive(left, false)
+    }
+
+    /// The rest of a sum after its first term. After a numeric conversion (`converting`), a conversion written
+    /// on a later operand belongs to that operand: `a as Float / b as Float` divides two floats.
+    fn continue_additive(&mut self, mut left: Expr, converting: bool) -> PResult<Expr> {
         loop {
             let op = match self.peek().kind {
                 TokenKind::Plus => BinOp::Add,
@@ -914,14 +944,37 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_multiplicative()?;
+            let first = self.parse_factor(converting)?;
+            let right = self.continue_multiplicative(first, converting)?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
     fn parse_multiplicative(&mut self) -> PResult<Expr> {
-        let mut left = self.parse_unary()?;
+        let left = self.parse_unary()?;
+        self.continue_multiplicative(left, false)
+    }
+
+    fn parse_factor(&mut self, converting: bool) -> PResult<Expr> {
+        let mut factor = self.parse_unary()?;
+        while converting && self.check(&TokenKind::As) {
+            let Some(TokenKind::Ident(name)) =
+                self.tokens.get(self.pos + 1).map(|t| t.kind.clone())
+            else {
+                break;
+            };
+            if !is_numeric_type(&name) {
+                break;
+            }
+            self.advance();
+            self.advance();
+            factor = Expr::As(Box::new(factor), Box::new(Expr::Ident(name)));
+        }
+        Ok(factor)
+    }
+
+    fn continue_multiplicative(&mut self, mut left: Expr, converting: bool) -> PResult<Expr> {
         loop {
             let op = match self.peek().kind {
                 TokenKind::Star => BinOp::Mul,
@@ -930,7 +983,7 @@ impl Parser {
                 TokenKind::At => {
                     // `a @ b` is `a.matmul(b)`: no new AST node, so every later stage already handles it.
                     self.advance();
-                    let right = self.parse_unary()?;
+                    let right = self.parse_factor(converting)?;
                     left = Expr::Call(
                         Box::new(Expr::FieldAccess(Box::new(left), "matmul".to_string())),
                         vec![Arg::Positional(right)],
@@ -940,7 +993,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_unary()?;
+            let right = self.parse_factor(converting)?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -967,10 +1020,40 @@ impl Parser {
                 } else {
                     self.expect_ident()?
                 };
+                // `geometry.Shape { side: 3 }`
+                if let Expr::Ident(module) = expr.unlocated() {
+                    if !self.no_struct_literal
+                        && self.check(&TokenKind::LBrace)
+                        && self.looks_like_record_literal()
+                    {
+                        let name = format!("{module}.{field}");
+                        expr = self.parse_record_literal(name)?;
+                        continue;
+                    }
+                }
                 expr = Expr::FieldAccess(Box::new(expr), field);
             } else if self.check(&TokenKind::Lt) && !self.newline_breaks_statement() {
                 let checkpoint = self.pos;
                 let type_args = match self.parse_type_args() {
+                    Ok(type_args)
+                        if !self.no_struct_literal
+                            && self.check(&TokenKind::LBrace)
+                            && self.looks_like_record_literal() =>
+                    {
+                        let name = match expr.unlocated() {
+                            Expr::FieldAccess(module, name) => match module.unlocated() {
+                                Expr::Ident(module) => Some(format!("{module}.{name}")),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(name) = name else {
+                            self.pos = checkpoint;
+                            break;
+                        };
+                        expr = self.parse_generic_record_literal(name, type_args)?;
+                        continue;
+                    }
                     Ok(type_args) if self.check(&TokenKind::LParen) => type_args,
                     _ => {
                         self.pos = checkpoint;
