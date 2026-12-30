@@ -28313,6 +28313,126 @@ fn main() -> Void {
     }
 }
 
+/// `join`, `receive` and `select` run only the tasks that they need, in the same order as the interpreter.
+#[test]
+fn native_waits_run_tasks_in_the_interpreter_order() {
+    assert_every_emitter_agrees(
+        "waits_in_order",
+        r#"fn main() -> Void {
+    ch = channel<Int>()
+    a = spawn { print("a") }
+    b = spawn {
+        print("b")
+        ch.send(1)
+        "vb"
+    }
+    c = spawn {
+        print("c")
+        ch.send(2)
+    }
+    print(ch.receive())
+    print("after receive")
+    d = spawn {
+        print("d")
+        "vd"
+    }
+    print(d.join())
+    print(select([ch]))
+    e = spawn { print("e") }
+    yield()
+    print(b.join())
+    print("end")
+}
+"#,
+        "a\nb\nSome(1)\nafter receive\nd\nvd\nc\nSome(2)\ne\nvb\nend\n",
+    );
+    assert_every_emitter_agrees(
+        "join_of_a_waiting_task",
+        r#"fn main() -> Void {
+    go = channel<Int>()
+    work = spawn {
+        go.receive()
+        "worked"
+    }
+    waiter = spawn { work.join() }
+    starter = spawn {
+        yield()
+        go.send(1)
+    }
+    print(waiter.join())
+}
+"#,
+        "worked\n",
+    );
+}
+
+/// A `receive` that nobody can answer is an error in native programs too: `None` means that the channel was closed.
+#[test]
+fn a_native_receive_that_cannot_end_is_an_error() {
+    let source = r#"fn main() -> Void {
+    first = channel<Int>()
+    second = channel<Int>()
+    done = channel<Int>()
+    producer = spawn {
+        for i in 1 to 4 {
+            first.send(i)
+            done.receive()
+        }
+        first.close()
+    }
+    middle = spawn {
+        mut go = true
+        while go {
+            match first.receive() {
+                Some(v) => { second.send(v * v) },
+                None => { go = false },
+            }
+        }
+        second.close()
+    }
+    last = spawn {
+        mut total = 0
+        mut go = true
+        while go {
+            match second.receive() {
+                Some(v) => {
+                    total += v
+                    done.send(v)
+                },
+                None => { go = false },
+            }
+        }
+        total
+    }
+    print(last.join())
+}
+"#;
+    let file = temp_source("receive_without_sender", source);
+    let interpreted = run(&["--run", &file]);
+    assert!(stderr(&interpreted).contains("channel receive would block"));
+    for variables in [&[][..], &["OSTRIN_NO_IR_CODEGEN", "OSTRIN_NO_HIR_CODEGEN"]] {
+        let exe = temp_artifact("receive_without_sender.exe");
+        let compile = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args(["--compile", "--out", &exe, &file])
+            .envs(variables.iter().map(|variable| (variable, "1")))
+            .output()
+            .expect("run ostrinc");
+        if skip_if_no_c_compiler(&compile) {
+            return;
+        }
+        assert!(compile.status.success(), "{}", stderr(&compile));
+        let native = Command::new(&exe).output().expect("run native program");
+        let _ = fs::remove_file(&exe);
+        assert!(!native.status.success(), "{}", stdout(&native));
+        assert_eq!(stdout(&native), "");
+        assert!(
+            stderr(&native).contains("channel receive would block: no runnable task remains"),
+            "{}",
+            stderr(&native)
+        );
+    }
+}
+
 /// A cancelled task that reaches its end releases the child that it returns once.
 #[test]
 fn a_cancelled_task_can_return_a_child() {

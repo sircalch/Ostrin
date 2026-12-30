@@ -1081,10 +1081,6 @@ static bool ostrin_poll_tasks_from(size_t minimum_ordinal) {\n\
     return progress;\n\
 }\n\
 \n\
-static bool ostrin_poll_all(void) {\n\
-    return ostrin_poll_tasks_from(0);\n\
-}\n\
-\n\
 static bool ostrin_poll_one(void) {\n\
     void* task = NULL;\n\
     OstrinTaskPoll poll = NULL;\n\
@@ -10090,7 +10086,7 @@ impl<'a> Codegen<'a> {
                 let wait = if self.native_threads {
                     "ostrin_select_wait();".to_string()
                 } else {
-                    "if (!ostrin_poll_all()) OSTRIN_FAIL(\"select would block: no runnable task remains\");".to_string()
+                    "if (!ostrin_poll_one()) OSTRIN_FAIL(\"select would block: no runnable task remains\");".to_string()
                 };
                 let release_input = if select_owns_input {
                     format!(" ostrin_release((void*){list});")
@@ -12088,7 +12084,7 @@ fn generate_impl(
                             format!("    (void){name}_cancel(({name}*)raw);\n"),
                         ));
                         funcs.push((format!("static {ret} {name}_join({name}* task)"), format!(
-                         "    while (task->status == 0) {{\n        if (!ostrin_poll_all()) OSTRIN_FAIL(\"task join would block: no runnable task remains\");\n    }}\n    if (task->status == 1) OSTRIN_FAIL(\"cyclic task join would deadlock\");\n    if (task->status == 3) OSTRIN_FAIL(\"task was cancelled\");\n    ostrin_unregister_task(task);\n{result}\n"
+                         "    if (task->status == 0) (void){name}_poll(task);\n    if (task->status == 1) OSTRIN_FAIL(\"cyclic task join would deadlock\");\n    if (task->status == 3) OSTRIN_FAIL(\"task was cancelled\");\n    ostrin_unregister_task(task);\n{result}\n"
                      )));
                     }
                 }
@@ -12147,7 +12143,7 @@ fn generate_impl(
                              "    if (c->length >= c->capacity) {{\n        c->capacity = c->capacity == 0 ? 4 : c->capacity * 2;\n        c->items = ({tc}*)ostrin_realloc(c->items, sizeof({tc}) * (size_t)c->capacity);\n    }}\n    c->items[c->length] = item;\n{retain}{mark_moved}    c->length = c->length + 1;\n",
                              retain = if is_reference_type(t) { "    ostrin_retain((void*)item);\n" } else { "" }
                          )));
-                        funcs.push((format!("static {opt} {name}_receive({name}* c)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    ostrin_task_checkpoint();\n    while (c->head >= c->length && !c->closed) {{\n        bool progress = ostrin_poll_all();\n        ostrin_task_checkpoint();\n        if (!progress) break;\n    }}\n    if (c->head < c->length) {{ r.has = true; r.value = c->items[c->head++]; }}\n{unmark_received}    return r;\n")));
+                        funcs.push((format!("static {opt} {name}_receive({name}* c)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    ostrin_task_checkpoint();\n    while (c->head >= c->length && !c->closed) {{\n        bool progress = ostrin_poll_one();\n        ostrin_task_checkpoint();\n        if (!progress) OSTRIN_FAIL(\"channel receive would block: no runnable task remains\");\n    }}\n    if (c->head < c->length) {{ r.has = true; r.value = c->items[c->head++]; }}\n{unmark_received}    return r;\n")));
                         funcs.push((
                             format!("static void {name}_close({name}* c)"),
                             "    c->closed = true;\n".to_string(),
