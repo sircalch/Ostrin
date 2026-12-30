@@ -50,14 +50,12 @@ fn char_is(text: String, index: Int, expected: String) -> Bool {
 
 fn append_text(out: String, part: String) -> String {
     result = out + part
-    drop(out)
     result
 }
 
 fn append_value(values: List<Value>, value: Value) -> Void {
     mut list = values
     list.push(value)
-    drop(value)
 }
 
 pub fn null_value() -> Value {
@@ -494,7 +492,6 @@ fn render(value: Value) -> String {
                 if i > 0 { out = append_text(out, ",") }
                 child = render(value.items[i])
                 out = append_text(out, child)
-                drop(child)
                 i = i + 1
             }
             out + "]"
@@ -509,8 +506,6 @@ fn render(value: Value) -> String {
                 out = append_text(out, key)
                 out = append_text(out, ":")
                 out = append_text(out, child)
-                drop(key)
-                drop(child)
                 i = i + 1
             }
             out + "}"

@@ -1085,47 +1085,6 @@ fn release_payload(access: &str, ty: &Ty, records: &RecordFields) -> Option<Stri
     }
 }
 
-/// Consume an explicitly dropped value while preserving task-handle
-/// bookkeeping. Task handles are released by the ordinary last-use cleanup;
-/// this marker prevents the execution cleanup from releasing the same handle
-/// a second time.
-fn release_owned_payload(access: &str, ty: &Ty, records: &RecordFields) -> Option<String> {
-    match ty {
-        Ty::Applied(name, args)
-            if name == "Task" && args.len() == 1 && task_supported(&args[0], records) =>
-        {
-            Some(format!("ostrin_mark_task_handle_released((void*){access})"))
-        }
-        Ty::Applied(name, args)
-            if name == "Option"
-                && args.len() == 1
-                && option_supported(&args[0], records)
-                && option_managed_payload(&args[0], records) =>
-        {
-            release_owned_payload(&format!("({access}).value"), &args[0], records)
-                .map(|body| format!("if (({access}).has) {{ {body}; }}"))
-        }
-        Ty::Applied(name, args)
-            if name == "Result"
-                && args.len() == 2
-                && result_supported(&args[0], &args[1], records)
-                && result_managed_payload(ty, records) =>
-        {
-            let ok = release_owned_payload(&format!("({access}).value"), &args[0], records);
-            let err = release_owned_payload(&format!("({access}).error"), &args[1], records);
-            match (ok, err) {
-                (Some(ok), Some(err)) => {
-                    Some(format!("if (({access}).ok) {{ {ok}; }} else {{ {err}; }}"))
-                }
-                (Some(ok), None) => Some(format!("if (({access}).ok) {{ {ok}; }}")),
-                (None, Some(err)) => Some(format!("if (!({access}).ok) {{ {err}; }}")),
-                (None, None) => None,
-            }
-        }
-        _ => release_payload(access, ty, records),
-    }
-}
-
 fn value_name(value: ValueId) -> String {
     format!("__ir_v{value}")
 }
@@ -2137,6 +2096,74 @@ fn list_combinator_call(
         }
         _ => Err(()),
     }
+}
+
+/// The `Phi`s of a block take their values at the same time. When one of them reads another that comes before it, as in
+/// `y = x; x = next` inside a loop, assigning them in turn would give it the new value, so they are emitted together, edge
+/// by edge, with the old values saved first. Returns how many instructions were emitted: 0 when the order does not matter.
+fn emit_parallel_phis(
+    instructions: &[IrInstr],
+    values: &Values,
+    records: &RecordFields,
+    out: &mut String,
+) -> Bail<usize> {
+    let phis: Vec<(usize, &ValueId, &Vec<(crate::ir::BlockId, ValueId)>, &Ty)> = instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(at, instruction)| match instruction {
+            IrInstr::Phi { dst, incoming, ty } => Some((at, dst, incoming, ty)),
+            _ => None,
+        })
+        .collect();
+    let read_later = |index: usize, edge: Option<crate::ir::BlockId>| {
+        phis[index + 1..].iter().any(|(_, _, incoming, _)| {
+            incoming.iter().any(|(predecessor, value)| {
+                value == phis[index].1 && edge.is_none_or(|edge| edge == *predecessor)
+            })
+        })
+    };
+    if !(0..phis.len()).any(|index| read_later(index, None)) {
+        return Ok(0);
+    }
+    // Anything between the phis, or phis with other edges, is left to the next emitter.
+    let edges: Vec<crate::ir::BlockId> = phis[0].2.iter().map(|(edge, _)| *edge).collect();
+    for (index, (at, _, incoming, ty)) in phis.iter().enumerate() {
+        if index != *at
+            || !supported(ty, records)
+            || **ty == Ty::Void
+            || incoming.len() != edges.len()
+        {
+            return Err(());
+        }
+    }
+    for (position, edge) in edges.iter().enumerate() {
+        let keyword = if position == 0 { "if" } else { "else if" };
+        out.push_str(&format!("    {keyword} (__ostrin_ir_pred == {edge}) {{"));
+        for (index, (_, dst, _, ty)) in phis.iter().enumerate() {
+            if read_later(index, Some(*edge)) {
+                let name = value_name(**dst);
+                out.push_str(&format!(" {} {name}_old = {name};", c_type(ty, records)?));
+            }
+        }
+        for (index, (_, dst, incoming, ty)) in phis.iter().enumerate() {
+            let (_, value) = incoming.iter().find(|(from, _)| from == edge).ok_or(())?;
+            if value_ty(values, *value)? != **ty {
+                return Err(());
+            }
+            let saved = phis[..index]
+                .iter()
+                .any(|(_, earlier, _, _)| *earlier == value);
+            let code = if saved {
+                format!("{}_old", value_name(*value))
+            } else {
+                value_code(values, *value)?
+            };
+            out.push_str(&format!(" {} = {code};", value_name(**dst)));
+        }
+        out.push_str(" }\n");
+    }
+    out.push_str("    else { abort(); }\n");
+    Ok(phis.len())
 }
 
 fn emit_instruction(
@@ -3174,6 +3201,9 @@ fn emit_instruction(
                             "length" | "count" if args.is_empty() && *ty == Ty::Int => {
                                 format!("{list_name}_length({receiver})")
                             }
+                            crate::ir::LIST_COPY if args.is_empty() => format!(
+                                "{list_name}_new_from_array(({receiver})->items, ({receiver})->length)"
+                            ),
                             "push"
                                 if args.len() == 1
                                     && *ty == Ty::Void
@@ -3782,11 +3812,8 @@ fn emit_instruction(
                 if !supported(&arg_ty, records) {
                     return Err(());
                 }
-                if let Some(release) = release_owned_payload(&codes[0], &arg_ty, records) {
-                    format!("({{ {release}; (void)0; }})")
-                } else {
-                    "(void)0".to_string()
-                }
+                // The value keeps its references: the end of its lifetime releases them, here as anywhere else.
+                "(void)0".to_string()
             } else if callee == "temperature_point"
                 && args.len() == 2
                 && *ty == Ty::TemperaturePoint
@@ -6039,7 +6066,9 @@ fn build_spawn_helpers(
         for block_id in &region_blocks {
             let block = function.blocks.get(*block_id).ok_or(())?;
             body.push_str(&format!("{}:\n", block_label(block.id)));
-            for instruction in &block.instructions {
+            let emitted =
+                emit_parallel_phis(&block.instructions, &helper_values, records, &mut body)?;
+            for instruction in &block.instructions[emitted..] {
                 emit_instruction(
                     instruction,
                     &helper_values,
@@ -6387,7 +6416,8 @@ pub fn generate_with_dyn_metadata(
             continue;
         }
         out.push_str(&format!("{}:\n", block_label(block.id)));
-        for instruction in &block.instructions {
+        let emitted = emit_parallel_phis(&block.instructions, &values, records, &mut out).ok()?;
+        for instruction in &block.instructions[emitted..] {
             if emit_instruction(
                 instruction,
                 &values,

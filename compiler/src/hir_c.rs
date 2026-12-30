@@ -98,6 +98,16 @@ struct Emitter<'a> {
     owned_locals: Vec<(String, Ty)>,
     owned_block_locals: Vec<Vec<(String, Ty)>>,
     ownership_control_frames: Vec<usize>,
+    /// The expressions being emitted whose operands need their order; the innermost is last.
+    ordered: Vec<OrderedOperands>,
+}
+
+/// The operands of one expression that are evaluated into temporaries, from left to right, before the expression.
+struct OrderedOperands {
+    /// The addresses of the operands, in source order.
+    operands: Vec<usize>,
+    /// For each operand emitted so far, its temporary and the statement that fills it.
+    temporaries: Vec<Option<(String, String)>>,
 }
 
 impl Emitter<'_> {
@@ -393,6 +403,7 @@ pub fn generate(f: &HirFunction, world: &World) -> Option<String> {
         owned_locals: Vec::new(),
         owned_block_locals: Vec::new(),
         ownership_control_frames: Vec::new(),
+        ordered: Vec::new(),
     };
     if !f.generics.is_empty() || f.params.iter().any(|(_, t)| e.c_type(t).is_err()) {
         return None;
@@ -503,6 +514,8 @@ impl Emitter<'_> {
             // A field or element read from a temporary container is an owned value: the read retains it and releases the
             // container (see the Field and Index emitters), so consumers must treat it as fresh.
             HirKind::Field(obj, _) | HirKind::Index(obj, _) => Self::borrowed_expr(obj),
+            // `?` lends the payload of a wrapper that someone else holds.
+            HirKind::Try(inner, _) => Self::borrowed_expr(inner),
             // A by-value wrapper does not create another payload reference.
             // Unwrapping a borrowed wrapper borrows its payload; binding or
             // returning that payload must retain it, and iteration must not
@@ -547,19 +560,93 @@ impl Emitter<'_> {
         Ok(format!("({{ {rc} {temp} = {recv_code}; if (!{temp}.{check}) {{ fprintf(stderr, \"ostrin: {message}\\n\"); exit(1); }} {payload_c} {value} = {temp}.value; {retain}{release}{value}; }})"))
     }
 
-    fn contains_enum(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Named(name) => self.world.enums.contains(name),
-            Ty::Applied(..) if self.world.applied_enums.contains_key(&ty.describe()) => true,
-            Ty::Applied(name, args) if name == "Option" || name == "Result" => {
-                args.iter().any(|arg| self.contains_enum(arg))
-            }
-            _ => false,
-        }
+    /// Whether `expr` makes a value that whoever uses it must release: a call, a literal of a record or a list, a
+    /// concatenation... A function value and a text literal are not counted.
+    fn owned_value(&self, expr: &HirExpr) -> bool {
+        !matches!(
+            expr.kind,
+            HirKind::Str(_) | HirKind::Global(_) | HirKind::Lambda(_)
+        ) && !is_fn(&expr.ty)
+            && !Self::borrowed_expr(expr)
+            && self.managed(&expr.ty)
     }
 
-    fn owned_record_literal(expr: &HirExpr) -> bool {
-        matches!(expr.kind, HirKind::Record { .. })
+    /// The code that passes `value` to a call. An owned value goes to a temporary, filled in `setup` and released in
+    /// `cleanup`, because the function only borrows its parameters.
+    fn passed(
+        &mut self,
+        value: &HirExpr,
+        code: String,
+        setup: &mut String,
+        cleanup: &mut String,
+    ) -> Bail<String> {
+        if !self.owned_value(value) {
+            return Ok(code);
+        }
+        let temp = self.next_temp();
+        let release = self.release_managed_value(&temp, &value.ty).ok_or(())?;
+        setup.push_str(&format!("{} {temp} = {code}; ", self.c_type(&value.ty)?));
+        cleanup.push_str(&format!("{release}; "));
+        Ok(temp)
+    }
+
+    /// A call between the statements that fill its owned arguments and the ones that release them.
+    fn call_between(&mut self, call: String, ty: &Ty, setup: &str, cleanup: &str) -> Bail<String> {
+        if setup.is_empty() {
+            return Ok(call);
+        }
+        if *ty == Ty::Void {
+            return Ok(format!("({{ {setup} {call}; {cleanup} (void)0; }})"));
+        }
+        let result = self.next_temp();
+        let result_ty = self.c_type(ty)?;
+        Ok(format!(
+            "({{ {setup} {result_ty} {result} = {call}; {cleanup} {result}; }})"
+        ))
+    }
+
+    /// The statement that gives a managed value one more reference, or nothing.
+    fn keep(&self, access: &str, ty: &Ty) -> String {
+        self.retain_managed_value(access, ty)
+            .map(|code| format!("{code}; "))
+            .unwrap_or_default()
+    }
+
+    /// The statement that releases the receiver of a method when it was made for the call, or nothing.
+    fn release_receiver(&self, recv: &HirExpr, temp: &str) -> Bail<String> {
+        if !self.owned_value(recv) {
+            return Ok(String::new());
+        }
+        let code = self.release_managed_value(temp, &recv.ty).ok_or(())?;
+        Ok(format!("{code}; "))
+    }
+
+    /// `use_operands` applied to the two operands; the owned ones are kept in temporaries and released after it.
+    fn with_operands(
+        &mut self,
+        (left, lc): (&HirExpr, String),
+        (right, rc): (&HirExpr, String),
+        result: &Ty,
+        use_operands: impl Fn(&str, &str) -> String,
+    ) -> Bail<String> {
+        let (a, b, out) = (self.next_temp(), self.next_temp(), self.next_temp());
+        if !self.owned_value(left) && !self.owned_value(right) {
+            return Ok(use_operands(&lc, &rc));
+        }
+        let mut after = String::new();
+        for (operand, temp) in [(left, &a), (right, &b)] {
+            if self.owned_value(operand) {
+                let code = self.release_managed_value(temp, &operand.ty).ok_or(())?;
+                after.push_str(&format!("{code}; "));
+            }
+        }
+        Ok(format!(
+            "({{ {} {a} = {lc}; {} {b} = {rc}; {} {out} = {}; {after}{out}; }})",
+            self.c_type(&left.ty)?,
+            self.c_type(&right.ty)?,
+            self.c_type(result)?,
+            use_operands(&a, &b)
+        ))
     }
 
     fn owned_local(&self, name: &str) -> bool {
@@ -912,15 +999,17 @@ impl Emitter<'_> {
                     }
                     let (s, e) = (self.expr(start)?, self.expr(end)?);
                     let cmp = if *kind == RangeKind::To { "<=" } else { "<" };
+                    // The bounds are evaluated once, before the loop variable exists.
+                    let (first, last) = (self.next_temp(), self.next_temp());
                     out.push_str(&format!(
-                        "    for (int64_t {var} = {s}; {var} {cmp} {e}; {var}++) {{\n"
+                        "    {{ int64_t {first} = {s}; int64_t {last} = {e}; for (int64_t {var} = {first}; {var} {cmp} {last}; {var}++) {{\n"
                     ));
                     let frame = self.begin_loop();
                     self.scopes.push(HashSet::from([var.clone()]));
                     self.scoped_stmts(body, out)?;
                     self.scopes.pop();
                     self.end_loop(frame, out);
-                    out.push_str("    }\n");
+                    out.push_str("    } }\n");
                     return Ok(());
                 }
 
@@ -931,8 +1020,22 @@ impl Emitter<'_> {
                 let elem_c = self.c_type(elem)?;
                 let list_temp = self.next_temp();
                 let index_temp = self.next_temp();
-                let iter_code = self.expr(iter)?;
-                let owns_iter = !Self::borrowed_expr(iter);
+                let mut iter_code = self.expr(iter)?;
+                let mut owns_iter = !Self::borrowed_expr(iter);
+                let effect = crate::order::hir_loop_effect(iter, body);
+                if effect == crate::order::ListEffect::Change {
+                    let name = list_c.trim_end_matches('*');
+                    let (source, copy) = (self.next_temp(), self.next_temp());
+                    let release = if owns_iter {
+                        format!("ostrin_release((void*){source}); ")
+                    } else {
+                        String::new()
+                    };
+                    iter_code = format!(
+                        "({{ {list_c} {source} = {iter_code}; {list_c} {copy} = {name}_new_from_array({source}->items, {source}->length); {release}{copy}; }})"
+                    );
+                    owns_iter = true;
+                }
                 // Keep an owned iterable outside the per-iteration control
                 // frame: return must release it, while break/continue must
                 // leave its final release to the enclosing loop scope.
@@ -941,8 +1044,15 @@ impl Emitter<'_> {
                 } else {
                     Vec::new()
                 });
+                // Elements that the body adds at the end are not visited.
+                let (length, end) = if effect == crate::order::ListEffect::Append {
+                    let length = self.next_temp();
+                    (format!("int64_t {length} = {list_temp}->length; "), length)
+                } else {
+                    (String::new(), format!("{list_temp}->length"))
+                };
                 out.push_str(&format!(
-                    "    {{ {list_c} {list_temp} = {iter_code}; for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ {elem_c} {var} = {list_temp}->items[{index_temp}];\n"
+                    "    {{ {list_c} {list_temp} = {iter_code}; {length}for (int64_t {index_temp} = 0; {index_temp} < {end}; {index_temp}++) {{ {elem_c} {var} = {list_temp}->items[{index_temp}];\n"
                 ));
                 let frame = self.begin_loop();
                 self.scopes.push(HashSet::from([var.clone()]));
@@ -988,7 +1098,17 @@ impl Emitter<'_> {
             }
             _ => {
                 let code = self.expr(e)?;
-                out.push_str(&format!("    {code};\n"));
+                let discarded = self.next_temp();
+                match self.release_managed_value(&discarded, &e.ty) {
+                    // An owned result that nobody uses is released at once.
+                    Some(release) if !Self::borrowed_expr(e) => {
+                        let ty = self.c_type(&e.ty)?;
+                        out.push_str(&format!(
+                            "    {{ {ty} {discarded} = {code}; {release}; }}\n"
+                        ));
+                    }
+                    _ => out.push_str(&format!("    {code};\n")),
+                }
             }
         }
         Ok(())
@@ -1019,6 +1139,13 @@ impl Emitter<'_> {
             format!("__hir_m{}", self.temp),
             format!("__hir_r{}", self.temp),
         );
+        // A scrutinee made for this match belongs to it: `return` inside an arm releases it too.
+        let owned = self.owned_value(scrutinee);
+        self.owned_block_locals.push(if owned {
+            vec![(svar.clone(), scrutinee.ty.clone())]
+        } else {
+            Vec::new()
+        });
         let mut blocks = String::new();
         for arm in arms {
             let mut condition = format!("!{mvar}");
@@ -1051,6 +1178,17 @@ impl Emitter<'_> {
             };
             blocks.push_str(&format!("if ({condition}) {{ {bindings} {commit} }} "));
         }
+        self.owned_block_locals
+            .pop()
+            .expect("scrutinee ownership frame must exist");
+        let release = if owned {
+            format!(
+                "{};",
+                self.release_managed_value(&svar, &scrutinee.ty).ok_or(())?
+            )
+        } else {
+            String::new()
+        };
         let decl = if void {
             String::new()
         } else {
@@ -1058,7 +1196,7 @@ impl Emitter<'_> {
         };
         let yielded = if void { "(void)0".to_string() } else { rvar };
         Ok(format!(
-            "({{ {scrutinee_c} {svar} = {scrutinee_code}; int {mvar} = 0; {decl} {blocks} if (!{mvar}) {{ fprintf(stderr, \"ostrin: non-exhaustive match at runtime\\n\"); abort(); }} {yielded}; }})"
+            "({{ {scrutinee_c} {svar} = {scrutinee_code}; int {mvar} = 0; {decl} {blocks} if (!{mvar}) {{ fprintf(stderr, \"ostrin: non-exhaustive match at runtime\\n\"); abort(); }} {release} {yielded}; }})"
         ))
     }
 
@@ -1264,15 +1402,25 @@ impl Emitter<'_> {
             }
             format!("({{ {body} {temp}; }})")
         } else {
+            // The value can read the locals of the block, so they are released after it.
+            let mut releases = String::new();
             for (name, ty) in self.owned_block_locals[frame].iter().rev() {
                 if !self.managed(ty) {
                     continue;
                 }
                 if let Some(release) = self.release_managed_value(name, ty) {
-                    body.push_str(&format!("    {release};\n"));
+                    releases.push_str(&format!("    {release};\n"));
                 }
             }
-            format!("({{ {body} {tail}; }})")
+            if releases.is_empty() {
+                format!("({{ {body} {tail}; }})")
+            } else if tail_ty == Ty::Void {
+                format!("({{ {body} {tail};\n{releases} (void)0; }})")
+            } else {
+                let cty = self.c_type(&tail_ty)?;
+                let temp = self.next_temp();
+                format!("({{ {body} {cty} {temp} = {tail};\n{releases} {temp}; }})")
+            }
         };
         self.owned_block_locals
             .pop()
@@ -1350,6 +1498,57 @@ impl Emitter<'_> {
     }
 
     fn expr(&mut self, e: &HirExpr) -> Bail<String> {
+        let code = self.expr_in_order(e)?;
+        // When `e` is an operand whose order matters, its value goes to a temporary.
+        let address = std::ptr::from_ref(e) as usize;
+        let found = self.ordered.last().and_then(|ordered| {
+            let index = ordered.operands.iter().position(|at| *at == address)?;
+            Some((index, ordered.temporaries[index].clone()))
+        });
+        let Some((index, before)) = found.filter(|_| e.ty != Ty::Void) else {
+            return Ok(code);
+        };
+        let temporary = match before {
+            Some((temporary, _)) => temporary,
+            None => self.next_temp(),
+        };
+        let statement = format!("{} {temporary} = {code}; ", self.c_type(&e.ty)?);
+        if let Some(ordered) = self.ordered.last_mut() {
+            ordered.temporaries[index] = Some((temporary.clone(), statement));
+        }
+        Ok(temporary)
+    }
+
+    /// Emits `e`; when the order of its operands can be noticed, C evaluates them first, one per statement.
+    fn expr_in_order(&mut self, e: &HirExpr) -> Bail<String> {
+        let operands: Vec<usize> = crate::order::ordered_hir_operands(e)
+            .into_iter()
+            .map(|operand| std::ptr::from_ref(operand) as usize)
+            .collect();
+        if operands.is_empty() {
+            return self.expr_value(e);
+        }
+        let depth = self.ordered.len();
+        self.ordered.push(OrderedOperands {
+            temporaries: vec![None; operands.len()],
+            operands,
+        });
+        let code = self.expr_value(e);
+        let ordered = self.ordered.drain(depth..).next();
+        let code = code?;
+        let statements: String = ordered
+            .into_iter()
+            .flat_map(|ordered| ordered.temporaries)
+            .flatten()
+            .map(|(_, statement)| statement)
+            .collect();
+        if statements.is_empty() {
+            return Ok(code);
+        }
+        Ok(format!("({{ {statements}{code}; }})"))
+    }
+
+    fn expr_value(&mut self, e: &HirExpr) -> Bail<String> {
         if e.ty != Ty::Void {
             self.c_type(&e.ty)?;
         }
@@ -1578,14 +1777,18 @@ impl Emitter<'_> {
                 } else if ret != self.c_type(&e.ty)? {
                     return Err(());
                 }
-                let mut codes = vec![self.expr(recv)?];
+                let (mut setup, mut cleanup) = (String::new(), String::new());
+                let code = self.expr(recv)?;
+                let mut codes = vec![self.passed(recv, code, &mut setup, &mut cleanup)?];
                 for (arg, want) in args.iter().zip(&params[1..]) {
                     if !c_compatible(&self.c_type(&arg.value.ty)?, want) {
                         return Err(());
                     }
-                    codes.push(self.expr(&arg.value)?);
+                    let code = self.expr(&arg.value)?;
+                    codes.push(self.passed(&arg.value, code, &mut setup, &mut cleanup)?);
                 }
-                Ok(format!("{c_name}({})", codes.join(", ")))
+                let call = format!("{c_name}({})", codes.join(", "));
+                self.call_between(call, &e.ty, &setup, &cleanup)
             }
             HirKind::Unary(op, inner) => {
                 if !is_scalar(&inner.ty) {
@@ -1618,30 +1821,21 @@ impl Emitter<'_> {
                 if l.ty == Ty::String || r.ty == Ty::String {
                     return match op {
                         BinOp::Add if l.ty == Ty::String && r.ty == Ty::String => {
-                            // A fresh operand (another concatenation or a call's result)
-                            // is released once it has been copied into the new string.
-                            let (lf, rf) = (fresh_string(l), fresh_string(r));
-                            if !lf && !rf {
-                                return Ok(format!("ostrin_str_concat({lc}, {rc})"));
-                            }
-                            let (a, b, out) =
-                                (self.next_temp(), self.next_temp(), self.next_temp());
-                            let release_a = if lf {
-                                format!("ostrin_release((void*){a}); ")
-                            } else {
-                                String::new()
-                            };
-                            let release_b = if rf {
-                                format!("ostrin_release((void*){b}); ")
-                            } else {
-                                String::new()
-                            };
-                            Ok(format!(
-                                "({{ const char* {a} = {lc}; const char* {b} = {rc}; const char* {out} = ostrin_str_concat({a}, {b}); {release_a}{release_b}{out}; }})"
-                            ))
+                            // An owned operand is released once it has been copied into the new string.
+                            self.with_operands((l, lc), (r, rc), &Ty::String, |a, b| {
+                                format!("ostrin_str_concat({a}, {b})")
+                            })
                         }
-                        BinOp::Eq if l.ty == r.ty => Ok(format!("(strcmp({lc}, {rc}) == 0)")),
-                        BinOp::NotEq if l.ty == r.ty => Ok(format!("(strcmp({lc}, {rc}) != 0)")),
+                        BinOp::Eq if l.ty == r.ty => {
+                            self.with_operands((l, lc), (r, rc), &Ty::Bool, |a, b| {
+                                format!("(strcmp({a}, {b}) == 0)")
+                            })
+                        }
+                        BinOp::NotEq if l.ty == r.ty => {
+                            self.with_operands((l, lc), (r, rc), &Ty::Bool, |a, b| {
+                                format!("(strcmp({a}, {b}) != 0)")
+                            })
+                        }
                         BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq if l.ty == r.ty => {
                             let c_op = match op {
                                 BinOp::Lt => "<",
@@ -1649,7 +1843,9 @@ impl Emitter<'_> {
                                 BinOp::LtEq => "<=",
                                 _ => ">=",
                             };
-                            Ok(format!("(strcmp({lc}, {rc}) {c_op} 0)"))
+                            self.with_operands((l, lc), (r, rc), &Ty::Bool, |a, b| {
+                                format!("(strcmp({a}, {b}) {c_op} 0)")
+                            })
                         }
                         _ => Err(()),
                     };
@@ -1808,32 +2004,12 @@ impl Emitter<'_> {
                             .ok_or(())?;
                         cleanup.push_str(&format!("{release}; "));
                         codes.push(temp);
-                    } else if (Self::owned_record_literal(&arg.value)
-                        || self.contains_enum(&arg.value.ty))
-                        && !Self::borrowed_expr(&arg.value)
-                    {
-                        let temp = self.next_temp();
-                        let cty = self.c_type(&arg.value.ty)?;
-                        setup.push_str(&format!("{cty} {temp} = {code}; "));
-                        let release = self.release_managed_value(&temp, &arg.value.ty).ok_or(())?;
-                        cleanup.push_str(&format!("{release}; "));
-                        codes.push(temp);
                     } else {
-                        codes.push(code);
+                        codes.push(self.passed(&arg.value, code, &mut setup, &mut cleanup)?);
                     }
                 }
                 let call = format!("{}({})", emitted_name, codes.join(", "));
-                if setup.is_empty() {
-                    Ok(call)
-                } else if e.ty == Ty::Void {
-                    Ok(format!("({{ {setup} {call}; {cleanup} (void)0; }})"))
-                } else {
-                    let result = self.next_temp();
-                    let result_ty = self.c_type(&e.ty)?;
-                    Ok(format!(
-                        "({{ {setup} {result_ty} {result} = {call}; {cleanup} {result}; }})"
-                    ))
-                }
+                self.call_between(call, &e.ty, &setup, &cleanup)
             }
             HirKind::If(cond, then_block, Some(else_block)) if e.ty != Ty::Void => {
                 let c = self.expr(cond)?;
@@ -1932,8 +2108,17 @@ impl Emitter<'_> {
             }
             "unwrap_or" if args.len() == 1 && e.ty == inner && args[0].value.ty == inner => {
                 let fallback = self.expr(&args[0].value)?;
+                let result = self.c_type(&e.ty)?;
+                let chosen = self.next_temp();
+                let keep = self.keep(&chosen, &e.ty);
+                let keep_fallback = if self.owned_value(&args[0].value) {
+                    ""
+                } else {
+                    keep.as_str()
+                };
+                let release = self.release_receiver(recv, &temp)?;
                 Ok(format!(
-                    "({{ {rc} {temp} = {recv_code}; {temp}.has ? {temp}.value : ({fallback}); }})"
+                    "({{ {rc} {temp} = {recv_code}; {result} {chosen}; if ({temp}.has) {{ {chosen} = {temp}.value; {keep}}} else {{ {chosen} = {fallback}; {keep_fallback}}} {release}{chosen}; }})"
                 ))
             }
             "ok_or" if args.len() == 1 => {
@@ -1950,7 +2135,14 @@ impl Emitter<'_> {
                 }
                 let result_c = self.c_type(&e.ty)?;
                 let error_code = self.expr(&args[0].value)?;
-                Ok(format!("({{ {rc} {temp} = {recv_code}; {result_c} __hir_r; memset(&__hir_r, 0, sizeof __hir_r); if ({temp}.has) {{ __hir_r.ok = true; __hir_r.value = {temp}.value; }} else {{ __hir_r.ok = false; __hir_r.error = {error_code}; }} __hir_r; }})"))
+                let keep = self.keep("__hir_r.value", &inner);
+                let keep_error = if self.owned_value(&args[0].value) {
+                    String::new()
+                } else {
+                    self.keep("__hir_r.error", &error)
+                };
+                let release = self.release_receiver(recv, &temp)?;
+                Ok(format!("({{ {rc} {temp} = {recv_code}; {result_c} __hir_r; memset(&__hir_r, 0, sizeof __hir_r); if ({temp}.has) {{ __hir_r.ok = true; __hir_r.value = {temp}.value; {keep}}} else {{ __hir_r.ok = false; __hir_r.error = {error_code}; {keep_error}}} {release}__hir_r; }})"))
             }
             _ => Err(()),
         }
@@ -1994,8 +2186,17 @@ impl Emitter<'_> {
             }
             "unwrap_or" if args.len() == 1 && e.ty == ok && args[0].value.ty == ok => {
                 let fallback = self.expr(&args[0].value)?;
+                let result = self.c_type(&e.ty)?;
+                let chosen = self.next_temp();
+                let keep = self.keep(&chosen, &e.ty);
+                let keep_fallback = if self.owned_value(&args[0].value) {
+                    ""
+                } else {
+                    keep.as_str()
+                };
+                let release = self.release_receiver(recv, &temp)?;
                 Ok(format!(
-                    "({{ {rc} {temp} = {recv_code}; {temp}.ok ? {temp}.value : ({fallback}); }})"
+                    "({{ {rc} {temp} = {recv_code}; {result} {chosen}; if ({temp}.ok) {{ {chosen} = {temp}.value; {keep}}} else {{ {chosen} = {fallback}; {keep_fallback}}} {release}{chosen}; }})"
                 ))
             }
             "ok" if args.is_empty() => {
@@ -2063,6 +2264,7 @@ impl Emitter<'_> {
             owned_locals: Vec::new(),
             owned_block_locals: Vec::new(),
             ownership_control_frames: Vec::new(),
+            ordered: Vec::new(),
         };
         let mut body_c = String::new();
         lambda_emitter.body(body, &mut body_c)?;
@@ -2805,89 +3007,90 @@ impl Emitter<'_> {
 }
 
 fn hir_contains_lambda(block: &HirBlock) -> bool {
-    block.stmts.iter().any(hir_stmt_contains_lambda)
-        || block.tail.as_deref().is_some_and(hir_expr_contains_lambda)
+    hir_block_any(block, &|e| matches!(e.kind, HirKind::Lambda(..)))
 }
 
-fn hir_stmt_contains_lambda(stmt: &HirStmt) -> bool {
+/// True when `pred` holds for any expression inside `block`.
+pub fn hir_block_any(block: &HirBlock, pred: &dyn Fn(&HirExpr) -> bool) -> bool {
+    block.stmts.iter().any(|stmt| hir_stmt_any(stmt, pred))
+        || block.tail.as_deref().is_some_and(|e| hir_expr_any(e, pred))
+}
+
+fn hir_stmt_any(stmt: &HirStmt, pred: &dyn Fn(&HirExpr) -> bool) -> bool {
     match stmt {
-        HirStmt::Let { value, .. } | HirStmt::Assign { value, .. } => {
-            hir_expr_contains_lambda(value)
-        }
+        HirStmt::Let { value, .. } | HirStmt::Assign { value, .. } => hir_expr_any(value, pred),
         HirStmt::FieldAssign { target, value } => {
-            hir_expr_contains_lambda(target) || hir_expr_contains_lambda(value)
+            hir_expr_any(target, pred) || hir_expr_any(value, pred)
         }
         HirStmt::Return(value) | HirStmt::Break(value) => {
-            value.as_ref().is_some_and(hir_expr_contains_lambda)
+            value.as_ref().is_some_and(|e| hir_expr_any(e, pred))
         }
         HirStmt::Continue => false,
         HirStmt::While { cond, body }
         | HirStmt::For {
             iter: cond, body, ..
-        } => hir_expr_contains_lambda(cond) || hir_contains_lambda(body),
-        HirStmt::Expr(value) => hir_expr_contains_lambda(value),
+        } => hir_expr_any(cond, pred) || hir_block_any(body, pred),
+        HirStmt::Expr(value) => hir_expr_any(value, pred),
     }
 }
 
-fn hir_expr_contains_lambda(expr: &HirExpr) -> bool {
+/// True when `pred` holds for `expr` or for any expression nested inside it.
+pub fn hir_expr_any(expr: &HirExpr, pred: &dyn Fn(&HirExpr) -> bool) -> bool {
+    if pred(expr) {
+        return true;
+    }
     match &expr.kind {
-        HirKind::Lambda(..) => true,
+        HirKind::Lambda(lambda) => hir_block_any(&lambda.body, pred),
         HirKind::Unit(value, _)
         | HirKind::Unary(_, value)
         | HirKind::Field(value, _)
         | HirKind::As(value, _)
         | HirKind::DynCoerce(value)
-        | HirKind::Try(value, None) => hir_expr_contains_lambda(value),
+        | HirKind::Try(value, None) => hir_expr_any(value, pred),
         HirKind::Try(value, Some(handler)) => {
-            hir_expr_contains_lambda(value) || hir_expr_contains_lambda(handler)
+            hir_expr_any(value, pred) || hir_expr_any(handler, pred)
         }
         HirKind::Binary(_, left, right)
         | HirKind::Index(left, right)
-        | HirKind::Within(left, right) => {
-            hir_expr_contains_lambda(left) || hir_expr_contains_lambda(right)
-        }
+        | HirKind::Within(left, right) => hir_expr_any(left, pred) || hir_expr_any(right, pred),
         HirKind::Approximately(a, b, tolerance) => {
-            hir_expr_contains_lambda(a)
-                || hir_expr_contains_lambda(b)
-                || hir_expr_contains_lambda(tolerance)
+            hir_expr_any(a, pred) || hir_expr_any(b, pred) || hir_expr_any(tolerance, pred)
         }
         HirKind::Range(start, _, end, step) => {
-            hir_expr_contains_lambda(start)
-                || hir_expr_contains_lambda(end)
-                || step.as_deref().is_some_and(hir_expr_contains_lambda)
+            hir_expr_any(start, pred)
+                || hir_expr_any(end, pred)
+                || step.as_deref().is_some_and(|e| hir_expr_any(e, pred))
         }
         HirKind::Call { callee, args, .. } => {
-            hir_expr_contains_lambda(callee)
-                || args.iter().any(|arg| hir_expr_contains_lambda(&arg.value))
+            hir_expr_any(callee, pred) || args.iter().any(|arg| hir_expr_any(&arg.value, pred))
         }
         HirKind::MethodCall { recv, args, .. } => {
-            hir_expr_contains_lambda(recv)
-                || args.iter().any(|arg| hir_expr_contains_lambda(&arg.value))
+            hir_expr_any(recv, pred) || args.iter().any(|arg| hir_expr_any(&arg.value, pred))
         }
         HirKind::If(cond, then_block, else_block) => {
-            hir_expr_contains_lambda(cond)
-                || hir_contains_lambda(then_block)
-                || else_block.as_ref().is_some_and(hir_contains_lambda)
+            hir_expr_any(cond, pred)
+                || hir_block_any(then_block, pred)
+                || else_block.as_ref().is_some_and(|b| hir_block_any(b, pred))
         }
         HirKind::Block(block)
         | HirKind::Loop(block)
         | HirKind::Spawn(block)
-        | HirKind::SpawnScope(block) => hir_contains_lambda(block),
-        HirKind::List(values) | HirKind::Set(values) => values.iter().any(hir_expr_contains_lambda),
+        | HirKind::SpawnScope(block) => hir_block_any(block, pred),
+        HirKind::List(values) | HirKind::Set(values) => {
+            values.iter().any(|e| hir_expr_any(e, pred))
+        }
         HirKind::Map(values) => values
             .iter()
-            .any(|(key, value)| hir_expr_contains_lambda(key) || hir_expr_contains_lambda(value)),
-        HirKind::Record { fields, .. } => fields
-            .iter()
-            .any(|(_, value)| hir_expr_contains_lambda(value)),
+            .any(|(key, value)| hir_expr_any(key, pred) || hir_expr_any(value, pred)),
+        HirKind::Record { fields, .. } => fields.iter().any(|(_, value)| hir_expr_any(value, pred)),
         HirKind::Match(scrutinee, arms) => {
-            hir_expr_contains_lambda(scrutinee)
+            hir_expr_any(scrutinee, pred)
                 || arms.iter().any(|arm| {
-                    arm.guard.as_ref().is_some_and(hir_expr_contains_lambda)
-                        || hir_contains_lambda(&arm.body)
+                    arm.guard.as_ref().is_some_and(|e| hir_expr_any(e, pred))
+                        || hir_block_any(&arm.body, pred)
                 })
         }
-        HirKind::Channel(_, capacity) => capacity.as_deref().is_some_and(hir_expr_contains_lambda),
+        HirKind::Channel(_, capacity) => capacity.as_deref().is_some_and(|e| hir_expr_any(e, pred)),
         HirKind::Int(_)
         | HirKind::Sized(..)
         | HirKind::Float(_)
@@ -3083,15 +3286,4 @@ fn result_types(ty: &Ty) -> Bail<(Ty, Ty)> {
     (name == "Result" && args.len() == 2)
         .then(|| (args[0].clone(), args[1].clone()))
         .ok_or(())
-}
-
-/// A `String` expression whose value the caller owns: a concatenation or the
-/// result of a call (functions and string methods return a new reference).
-fn fresh_string(e: &HirExpr) -> bool {
-    e.ty == Ty::String
-        && !Emitter::borrowed_expr(e)
-        && matches!(
-            &e.kind,
-            HirKind::Binary(BinOp::Add, ..) | HirKind::Call { .. } | HirKind::MethodCall { .. }
-        )
 }

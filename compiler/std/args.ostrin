@@ -7,7 +7,6 @@ pub fn all() -> List<String> {
 pub fn count() -> Int {
     values = args()
     result = values.length()
-    drop(values)
     result
 }
 

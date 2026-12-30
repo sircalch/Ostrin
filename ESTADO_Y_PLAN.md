@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-29: el código nativo da los mismos resultados que el intérprete en bucles que intercambian variables, en el orden de evaluación y al cambiar una lista mientras se recorre; `drop` ya no libera memoria en uso. Cuentas: 369 ejemplos, 544 pruebas de integración.*
+
 *Actualización 2026-12-29: el código nativo ya no libera antes de tiempo lo que se guarda en un enum, y una función propia gana a la incorporada del mismo nombre. Cuentas: 369 ejemplos, 533 pruebas de integración.*
 
 *Actualización 2026-12-29: registros, enums, `match` y textos se ejecutan en la máquina de registros del intérprete, a la par de CPython. Cuentas: 369 ejemplos, 529 pruebas de integración.*
@@ -694,7 +696,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 533 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 544 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
