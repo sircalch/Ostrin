@@ -9902,14 +9902,9 @@ impl<'a> Codegen<'a> {
                 Ok(Some((codes[0].clone(), ty)))
             }
             "drop" => {
-                let ty = types.first().cloned().unwrap_or(CType::Void);
-                // A named value keeps its reference, which the end of its scope releases; a fresh argument is released
-                // after the call like any other.
-                if is_reference_type(&ty) {
-                    Ok(Some((format!("({{ ostrin_mark_task_handle_released((void*){}); (void)0; }})", codes[0]), CType::Void)))
-                } else {
-                    Ok(Some((format!("({{ (void)({}); (void)0; }})", codes[0]), CType::Void)))
-                }
+                // A named value keeps its reference, which the end of its scope releases, or the cleanup of a task that
+                // is cancelled before; a fresh argument is released after the call like any other.
+                Ok(Some((format!("({{ (void)({}); (void)0; }})", codes[0]), CType::Void)))
             }
             "args" => {
                 let ty = CType::List(Box::new(CType::Str));

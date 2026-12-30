@@ -26773,6 +26773,53 @@ a1a2a3
 a3a5
 "#,
     );
+
+    // A task that is cancelled later still releases the child it dropped: `drop` changes nothing there.
+    let cancelled = |name: &str, drop: &str| -> Option<String> {
+        let source = r#"fn main() -> Void {
+    ready = channel<Int>()
+    gate = channel<Int>()
+    spawn_scope {
+        parent = spawn {
+            child = spawn { "child${1}" }
+            DROP
+            ready.send(1)
+            gate.receive()
+            print("must not run")
+        }
+        spawn {
+            ready.receive()
+            print(parent.cancel())
+        }
+        yield()
+    }
+}
+"#
+        .replace("DROP", drop);
+        let file = temp_source(name, &source);
+        let exe = temp_artifact(&format!("{name}.exe"));
+        let compile = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args(["--compile", "--leak-check", "--out", &exe, &file])
+            .env("OSTRIN_NO_IR_CODEGEN", "1")
+            .output()
+            .expect("run ostrinc");
+        if skip_if_no_c_compiler(&compile) {
+            return None;
+        }
+        assert!(compile.status.success(), "{}", stderr(&compile));
+        let native = Command::new(&exe).output().expect("run native program");
+        let _ = fs::remove_file(&exe);
+        assert_eq!(stdout(&native).trim(), "true", "{}", stderr(&native));
+        let report = stderr(&native);
+        let live = report
+            .split_whitespace()
+            .find(|word| word.starts_with("live_allocations="));
+        Some(live.expect("a leak report").to_string())
+    };
+    assert_eq!(
+        cancelled("drop_before_cancel", "drop(child)"),
+        cancelled("no_drop_before_cancel", "")
+    );
 }
 
 /// `unwrap_or` and `ok_or` skip their argument when they do not need it, and the result has its own reference.

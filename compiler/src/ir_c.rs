@@ -3813,14 +3813,7 @@ fn emit_instruction(
                     return Err(());
                 }
                 // The value keeps its references: the end of its lifetime releases them, here as anywhere else.
-                if matches!(&arg_ty, Ty::Applied(name, _) if name == "Task") {
-                    format!(
-                        "({{ ostrin_mark_task_handle_released((void*){}); (void)0; }})",
-                        codes[0]
-                    )
-                } else {
-                    "(void)0".to_string()
-                }
+                "(void)0".to_string()
             } else if callee == "temperature_point"
                 && args.len() == 2
                 && *ty == Ty::TemperaturePoint

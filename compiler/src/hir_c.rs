@@ -560,17 +560,6 @@ impl Emitter<'_> {
         Ok(format!("({{ {rc} {temp} = {recv_code}; if (!{temp}.{check}) {{ fprintf(stderr, \"ostrin: {message}\\n\"); exit(1); }} {payload_c} {value} = {temp}.value; {retain}{release}{value}; }})"))
     }
 
-    fn contains_enum(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Named(name) => self.world.enums.contains(name),
-            Ty::Applied(..) if self.world.applied_enums.contains_key(&ty.describe()) => true,
-            Ty::Applied(name, args) if name == "Option" || name == "Result" => {
-                args.iter().any(|arg| self.contains_enum(arg))
-            }
-            _ => false,
-        }
-    }
-
     /// Whether `expr` makes a value that whoever uses it must release: a call, a literal of a record or a list, a
     /// concatenation... A function value and a text literal are not counted.
     fn owned_value(&self, expr: &HirExpr) -> bool {
