@@ -22,7 +22,7 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 
 ## Differences that matter
 
-- No `let`, `var` or `const`: write `x = 1`. Write `mut x = 1` to be able to change it.
+- No `let`, `var` or `const`: write `x = 1`. Write `mut x = 1` to be able to change it. `x += 1` works; `x++` does not exist.
 - No semicolons. Record fields go one per line, without commas.
 - The last expression of a block is its value; `return` is only needed to leave early.
 - `if` and `match` are expressions. Conditions must be `Bool`; use `and`, `or`, `not`.

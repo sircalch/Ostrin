@@ -814,7 +814,52 @@ impl Parser {
             };
             return Ok(self.located(stmt, span));
         }
+        if let TokenKind::CompoundEq(op) = self.peek().kind.clone() {
+            return self.parse_compound_assignment(expr, op, span);
+        }
         Ok(self.located(Stmt::Expr(expr), span))
+    }
+
+    /// `x += e` means `x = x + e`. The target is written twice, so it may not contain anything that acts.
+    fn parse_compound_assignment(
+        &mut self,
+        target: Expr,
+        op: BinOp,
+        span: Span,
+    ) -> PResult<LocatedStmt> {
+        let is_name = matches!(target.unlocated(), Expr::Ident(_));
+        if !is_name && !is_assignable_target(&target) {
+            return Err(self.error("only a variable, a field or an element can be assigned"));
+        }
+        if !repeatable(&target) {
+            return Err(self.error(
+                "the left side of this assignment calls something; keep that result in a variable first",
+            ));
+        }
+        self.advance();
+        let operand = self.parse_expr()?;
+        let end = self.previous_span();
+        let value = Expr::Located(
+            Box::new(Expr::Binary(
+                op,
+                Box::new(target.clone()),
+                Box::new(operand),
+            )),
+            SourceRange { start: span, end },
+        );
+        let target = match target {
+            Expr::Located(inner, _) => *inner,
+            other => other,
+        };
+        let stmt = match target {
+            Expr::Ident(name) => Stmt::Assign { name, value },
+            Expr::Index(object, index) => Stmt::Expr(Expr::Call(
+                Box::new(Expr::FieldAccess(object, "set".to_string())),
+                vec![Arg::Positional(*index), Arg::Positional(value)],
+            )),
+            target => Stmt::FieldAssign { target, value },
+        };
+        Ok(self.located(stmt, span))
     }
 
     pub fn parse_expr(&mut self) -> PResult<Expr> {
@@ -1669,6 +1714,24 @@ impl Parser {
             line: tok.line,
             col: tok.col,
         }
+    }
+}
+
+/// Whether evaluating the expression twice is the same as once.
+fn repeatable(expr: &Expr) -> bool {
+    match expr {
+        Expr::Located(inner, _) | Expr::FieldAccess(inner, _) | Expr::Unary(_, inner) => {
+            repeatable(inner)
+        }
+        Expr::Index(left, right) | Expr::Binary(_, left, right) => {
+            repeatable(left) && repeatable(right)
+        }
+        Expr::Ident(_)
+        | Expr::IntLiteral(_)
+        | Expr::StringLiteral(_)
+        | Expr::CharLiteral(_)
+        | Expr::BoolLiteral(_) => true,
+        _ => false,
     }
 }
 

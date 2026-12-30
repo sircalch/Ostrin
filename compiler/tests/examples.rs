@@ -25083,6 +25083,79 @@ fn main() -> Void {
     assert_eq!(stdout(&native).replace("\r\n", "\n"), shown);
 }
 
+/// `x += e` is `x = x + e` for variables, fields and elements; a target that calls something is refused, because it
+/// would run twice.
+#[test]
+fn compound_assignment_works_on_variables_fields_and_elements() {
+    let (interpreted, native) = run_both(
+        "compound_assignment",
+        r#"record P {
+    mut n: Int
+    mut v: List<Int>
+}
+
+fn main() -> Void {
+    mut a = 7
+    a += 3
+    a -= 1
+    a *= 2 + 1
+    a /= 2
+    a %= 10
+    print(a)
+    mut s = "a"
+    s += "b"
+    print(s)
+    mut xs = [1, 2, 3]
+    i = 1
+    xs[i + 1] += 10
+    xs[0] -= 5
+    print(xs)
+    mut p = P { n: 1, v: [4] }
+    p.n += 2
+    p.v[0] *= 3
+    print("${p.n} ${p.v[0]}")
+    mut t = 1.5 m
+    t += 50 cm
+    print(t)
+    mut m = Map<String, Int>()
+    m["k"] = 1
+    for k in 0 until 3 {
+        a += k
+        if k == 1 { a -=1 }
+    }
+    print(a)
+}
+"#,
+    );
+    let expected = "3\nab\n[-4, 2, 13]\n3 12\n2 m\n5\n";
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    for (body, message) in [
+        ("x = 1\n    x += 1", "Cannot reassign immutable binding 'x'"),
+        ("mut x = [1]\n    x[f()] += 1", "calls something"),
+        ("f() += 1", "only a variable, a field or an element"),
+        ("y += 1", "Undefined name 'y'"),
+    ] {
+        let file = temp_source(
+            "compound-assignment.ostrin",
+            &format!("fn f() -> Int {{\n    0\n}}\n\nfn main() -> Void {{\n    {body}\n}}\n"),
+        );
+        let out = run(&["--check", &file]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(
+            !out.status.success() && all.contains(message),
+            "{body}: {all}"
+        );
+        let _ = fs::remove_file(file);
+    }
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.

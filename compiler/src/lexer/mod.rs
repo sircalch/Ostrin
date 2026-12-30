@@ -538,8 +538,19 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.last_token_start = start;
         let c = self.advance().unwrap();
+        use crate::ast::BinOp;
         use TokenKind::*;
         let kind = match c {
+            '+' | '-' | '*' | '/' | '%' if self.peek() == Some('=') => {
+                self.advance();
+                CompoundEq(match c {
+                    '+' => BinOp::Add,
+                    '-' => BinOp::Sub,
+                    '*' => BinOp::Mul,
+                    '/' => BinOp::Div,
+                    _ => BinOp::Rem,
+                })
+            }
             '+' => Plus,
             '-' => {
                 if self.peek() == Some('>') {
