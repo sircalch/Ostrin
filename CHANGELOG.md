@@ -28,6 +28,9 @@
 - The interpreter runs numeric functions and loops (`Int`, `Float`, `Bool` and lists of them) on a register machine
   instead of walking the syntax tree. Typical numeric programs run about 8 to 40 times faster, with the same results and
   error messages. Endless recursion in such a function is now an error instead of a crash.
+- In native programs, a `receive` that no task can answer is an error, as in the interpreter. It returned `None`, which
+  means that the channel was closed, so a program could go on with a wrong result. `join`, `receive` and `select` now
+  run waiting tasks in the interpreter's order.
 - Joining a task twice in a native program gives the same result twice; it read freed memory. Results that nobody
   collects are released, and finished tasks are forgotten, so a program that keeps starting tasks does not grow.
 - Cancelling a native task that keeps children in a list literal, a record, `Some`, `Ok` or an enum no longer releases
@@ -356,7 +359,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 561-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 563-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 
