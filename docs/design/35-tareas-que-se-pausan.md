@@ -48,12 +48,14 @@ deja la suya para la siguiente. Además, un programa que no usa `receive`, `sele
 el compilador deja sus tareas como estaban.
 
 Resultado en programas nativos, en Windows: `spawn` y `join` sin canales sigue en 0,1 µs; con canales pasa de 0,11 a
-0,25 µs; una pregunta con su respuesta entre dos tareas cuesta 0,18 µs. Con 8.000 tareas pausadas a la vez, elegir la
+0,25 µs; una pregunta con su respuesta entre dos tareas cuesta 0,18 µs. En Linux, con el cambio de pila propio,
+cuesta 0,09 µs. Con 8.000 tareas pausadas a la vez, elegir la
 siguiente recorre toda la lista: el coste crece con el cuadrado del número de tareas y queda por mejorar.
 
 ## 4. Implementación
 
-- **Programas nativos**: fibras en Windows, `ucontext` en Linux y macOS. Al cambiar de pila se guardan y restauran la
+- **Programas nativos**: fibras en Windows; en Linux y macOS, un cambio de pila propio para x86-64 y ARM64 y `ucontext`
+  en las demás arquitecturas. Con `ucontext` los programas fallaban en macOS, que ya no lo mantiene. Al cambiar de pila se guardan y restauran la
   ejecución actual y la pila de `spawn_scope`. AddressSanitizer necesita que se le anuncie cada cambio.
 - **Intérprete**: corrutinas con pila, con la biblioteca `corosensei`. Los valores no son compartibles entre
   hilos, así que un hilo por tarea no sirve. El estado que hoy describe «la ejecución actual» pasa a ser de cada tarea.

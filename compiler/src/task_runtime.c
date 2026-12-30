@@ -25,8 +25,53 @@ extern void* ostrin_k32_create_fiber(size_t, size_t, unsigned long, void (*)(voi
 extern void ostrin_k32_switch(void*) __asm__("SwitchToFiber");
 extern void ostrin_k32_delete_fiber(void*) __asm__("DeleteFiber");
 #else
-#include <ucontext.h>
 #include <sys/mman.h>
+#if defined(__APPLE__)
+#define OSTRIN_ASM_NAME(name) "_" name
+#else
+#define OSTRIN_ASM_NAME(name) name
+#endif
+/* Leaves the running stack, whose pointer goes to `*from`, for the one at `to`. Only the registers that a call keeps have
+   to be saved. `ucontext` does this too, with a system call each time, and macOS no longer supports it. */
+#if defined(__x86_64__)
+#define OSTRIN_STACK_ASM
+#define OSTRIN_SAVED_WORDS 7
+extern void ostrin_stack_switch(void** from, void* to);
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl " OSTRIN_ASM_NAME("ostrin_stack_switch") "\n"
+    OSTRIN_ASM_NAME("ostrin_stack_switch") ":\n"
+    "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+    "  subq $8, %rsp\n  stmxcsr (%rsp)\n  fnstcw 4(%rsp)\n"
+    "  movq %rsp, (%rdi)\n  movq %rsi, %rsp\n"
+    "  ldmxcsr (%rsp)\n  fldcw 4(%rsp)\n  addq $8, %rsp\n"
+    "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n"
+    "  retq\n");
+#elif defined(__aarch64__)
+#define OSTRIN_STACK_ASM
+#define OSTRIN_SAVED_WORDS 20
+extern void ostrin_stack_switch(void** from, void* to);
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".globl " OSTRIN_ASM_NAME("ostrin_stack_switch") "\n"
+    OSTRIN_ASM_NAME("ostrin_stack_switch") ":\n"
+    "  sub sp, sp, #160\n"
+    "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
+    "  stp x25, x26, [sp, #48]\n  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
+    "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n"
+    "  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n"
+    "  mov x9, sp\n  str x9, [x0]\n  mov sp, x1\n"
+    "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n"
+    "  ldp x25, x26, [sp, #48]\n  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
+    "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n"
+    "  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
+    "  add sp, sp, #160\n"
+    "  ret\n");
+#else
+#include <ucontext.h>
+#endif
 #endif
 
 /* Only the pages that a stack uses take memory. */
@@ -36,6 +81,8 @@ extern void ostrin_k32_delete_fiber(void*) __asm__("DeleteFiber");
 typedef struct OstrinFiber {
 #if defined(_WIN64)
     void* handle;
+#elif defined(OSTRIN_STACK_ASM)
+    void* pointer;
 #else
     ucontext_t context;
 #endif
@@ -69,6 +116,8 @@ static void ostrin_fiber_switch(OstrinFiber* from, OstrinFiber* to) {
 #if defined(_WIN64)
     (void)from;
     ostrin_k32_switch(to->handle);
+#elif defined(OSTRIN_STACK_ASM)
+    ostrin_stack_switch(&from->pointer, to->pointer);
 #else
     if (swapcontext(&from->context, &to->context) != 0) OSTRIN_FAIL("cannot switch to a task");
 #endif
@@ -127,13 +176,30 @@ static OstrinFiber* ostrin_fiber_take(void) {
 #endif
     fiber->stack_size = OSTRIN_FIBER_STACK;
     fiber->stack = mmap(NULL, fiber->stack_size, PROT_READ | PROT_WRITE, flags, -1, 0);
-    if (fiber->stack == MAP_FAILED || getcontext(&fiber->context) != 0) OSTRIN_FAIL("cannot make a stack for a task");
+    if (fiber->stack == MAP_FAILED) OSTRIN_FAIL("cannot make a stack for a task");
     /* The lowest pages stay closed, so that a task that runs out of stack stops instead of writing elsewhere. */
     (void)mprotect(fiber->stack, 65536, PROT_NONE);
+#if defined(OSTRIN_STACK_ASM)
+    /* What the first switch takes: empty registers, and where to start. */
+    void** top = (void**)((char*)fiber->stack + fiber->stack_size) - 2;
+#if defined(__x86_64__)
+    /* The return address, right above the saved registers. */
+    top[0] = (void*)(uintptr_t)ostrin_fiber_main;
+    void** saved = top - OSTRIN_SAVED_WORDS;
+    unsigned int control[2] = {0x1f80, 0x037f};
+    memcpy(saved, control, sizeof control);
+#else
+    void** saved = top - OSTRIN_SAVED_WORDS;
+    saved[11] = (void*)(uintptr_t)ostrin_fiber_main;
+#endif
+    fiber->pointer = saved;
+#else
+    if (getcontext(&fiber->context) != 0) OSTRIN_FAIL("cannot make a stack for a task");
     fiber->context.uc_stack.ss_sp = fiber->stack;
     fiber->context.uc_stack.ss_size = fiber->stack_size;
     fiber->context.uc_link = NULL;
     makecontext(&fiber->context, ostrin_fiber_main, 0);
+#endif
 #endif
     return fiber;
 }

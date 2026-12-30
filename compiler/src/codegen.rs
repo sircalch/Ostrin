@@ -13024,10 +13024,7 @@ fn generate_impl(
             .iter()
             .any(|wait| program.contains(wait))
     {
-        out.insert_str(
-            0,
-            "#define OSTRIN_TASKS_PAUSE\n#if defined(__APPLE__)\n#define _XOPEN_SOURCE 700\n#define _DARWIN_C_SOURCE\n#endif\n",
-        );
+        out.insert_str(0, "#define OSTRIN_TASKS_PAUSE\n");
     }
     let mut report = codegen.type_report.clone();
     report.sends_records = codegen.saw_record_send;
