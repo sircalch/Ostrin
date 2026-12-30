@@ -438,34 +438,6 @@ const MAX_STACK: usize = 16 * 1024 * 1024;
 const MAX_OBJECTS: usize = 4 * 1024 * 1024;
 const UNDECIDED_ATTEMPTS: u8 = 8;
 
-/// Built-in functions that win over a declared function of the same name.
-const RESERVED: &[&str] = &[
-    "print",
-    "args",
-    "yield",
-    "env",
-    "path_join",
-    "cwd",
-    "file_exists",
-    "char_from_codepoint",
-    "hash",
-    "format",
-    "format_float_value",
-    "temperature_point",
-    "temperature_point_to",
-    "select",
-    "clone",
-    "drop",
-    "sum",
-    "read_file",
-    "write_file",
-    "parse_csv",
-    "parse_int",
-    "panic",
-    "assert",
-    "assert_eq",
-];
-
 fn elem_type(elem: Elem) -> Option<Ty> {
     match elem {
         Elem::Int => Some(Ty::Int),
@@ -2003,7 +1975,7 @@ impl<'a> Translator<'a> {
         let Expr::Ident(name) = callee.unlocated() else {
             return None;
         };
-        if self.is_variable(name) || RESERVED.contains(&name.as_str()) {
+        if self.is_variable(name) || name == "print" {
             return None;
         }
         if self.world.variant_to_enum.contains_key(name) {

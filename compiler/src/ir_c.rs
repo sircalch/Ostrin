@@ -74,6 +74,15 @@ fn enum_name(ty: &Ty, records: &RecordFields) -> Option<String> {
     }
 }
 
+/// The C name of an enum, or of an instance of a generic one, whose variants hold references.
+fn managed_enum(ty: &Ty, records: &RecordFields) -> Option<String> {
+    enum_name(ty, records).filter(|name| {
+        records
+            .get(&enum_marker(name))
+            .is_some_and(|fields| fields.iter().any(|field| field == MANAGED_ENUM_MARKER))
+    })
+}
+
 fn scalar_enum(ty: &Ty, records: &RecordFields) -> bool {
     enum_name(ty, records)
         .and_then(|name| records.get(&enum_marker(&name)))
@@ -845,13 +854,7 @@ fn managed_payload(ty: &Ty, records: &RecordFields) -> bool {
         | Ty::Fn(_, _) => true,
         Ty::Applied(name, args) if name == "Array" && args.len() == 1 => array_supported(ty),
         Ty::Named(name) if name == "Rng" => true,
-        Ty::Named(name)
-            if records
-                .get(&enum_marker(name))
-                .is_some_and(|fields| fields.iter().any(|field| field == MANAGED_ENUM_MARKER)) =>
-        {
-            true
-        }
+        Ty::Named(_) | Ty::Applied(_, _) if managed_enum(ty, records).is_some() => true,
         Ty::Named(name) => records.contains_key(name),
         Ty::Applied(_, _) if record_name(ty, records).is_some() => true,
         Ty::Applied(name, args) if name == "Channel" && args.len() == 1 => {
@@ -997,8 +1000,8 @@ fn retain_payload(access: &str, ty: &Ty, records: &RecordFields) -> Option<Strin
             Some(format!("ostrin_retain((void*){access})"))
         }
         Ty::Named(name) if name == "Rng" => Some(format!("ostrin_retain((void*){access})")),
-        Ty::Named(name) if is_plain_enum(ty, records) && managed_payload(ty, records) => {
-            Some(format!("ostrin_retain_enum_{name}({access})"))
+        Ty::Named(_) | Ty::Applied(_, _) if managed_enum(ty, records).is_some() => {
+            managed_enum(ty, records).map(|name| format!("ostrin_retain_enum_{name}({access})"))
         }
         Ty::Named(name) if records.contains_key(name) => {
             Some(format!("ostrin_retain((void*){access})"))
@@ -1048,8 +1051,8 @@ fn release_payload(access: &str, ty: &Ty, records: &RecordFields) -> Option<Stri
             "if (({access}).vtable && ({access}).vtable->release) {{ ({access}).vtable->release(({access}).self); }}"
         )),
         Ty::Quantity(_) => Some(format!("ostrin_qty_release({access})")),
-        Ty::Named(name) if is_plain_enum(ty, records) && managed_payload(ty, records) => {
-            Some(format!("ostrin_drop_enum_{name}({access})"))
+        Ty::Named(_) | Ty::Applied(_, _) if managed_enum(ty, records).is_some() => {
+            managed_enum(ty, records).map(|name| format!("ostrin_drop_enum_{name}({access})"))
         }
         Ty::Applied(name, args)
             if name == "Option"
@@ -3751,8 +3754,16 @@ fn emit_instruction(
                 .iter()
                 .map(|value| value_code(values, *value))
                 .collect::<Bail<Vec<_>>>()?;
-            let call = if callee == "clone" && args.len() == 1 && *ty == value_ty(values, args[0])?
-            {
+            // A function the program declares wins over a built-in of the same name; `print` is the exception.
+            let declared = known_functions.get(callee).filter(|_| callee != "print");
+            let call = if let Some(c_function) = declared {
+                for value in args {
+                    if !supported(&value_ty(values, *value)?, records) {
+                        return Err(());
+                    }
+                }
+                format!("{}({})", c_function, codes.join(", "))
+            } else if callee == "clone" && args.len() == 1 && *ty == value_ty(values, args[0])? {
                 let arg_ty = value_ty(values, args[0])?;
                 if !supported(&arg_ty, records) || arg_ty == Ty::Void {
                     return Err(());
@@ -4542,15 +4553,7 @@ fn emit_instruction(
                     format!("({{ {} {value}; }})", setup.join(" "))
                 }
             } else {
-                let Some(c_function) = known_functions.get(callee) else {
-                    return Err(());
-                };
-                for value in args {
-                    if !supported(&value_ty(values, *value)?, records) {
-                        return Err(());
-                    }
-                }
-                format!("{}({})", c_function, codes.join(", "))
+                return Err(());
             };
             if let Some(dst) = dst {
                 if *ty == Ty::Void {
