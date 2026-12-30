@@ -25307,6 +25307,50 @@ fn main() -> Void {
     assert!(lines.contains(&"111"), "{interpreted}");
 }
 
+/// A `return` inside a loop leaves the variables that the loop shares with the code around it as they were.
+#[test]
+fn a_return_from_a_numeric_loop_keeps_the_shared_variables() {
+    let source = temp_source(
+        "return_from_loop",
+        r#"fn pick(ys: List<Int>) -> Int {
+    print("pick")
+    mut xs = [1, 2]
+    for i in 0 until 5 {
+        xs = ys
+        if i == 2 { return 99 }
+    }
+    0
+}
+
+fn counter(calls: List<fn(Int) -> Int>) -> Int {
+    mut seen = 5
+    mut shared = calls
+    shared.push(fn(n) { seen + n })
+    while true {
+        seen = seen + 1
+        if seen > 9 { return 1000 }
+    }
+    0
+}
+
+fn main() -> Void {
+    print(pick([3, 4]))
+    mut calls = List<fn(Int) -> Int>()
+    print(counter(calls))
+    later = calls[0]
+    print(later(0))
+}
+"#,
+    );
+    let out = run(&["--run", &source]);
+    assert_eq!(
+        stdout(&out).replace("\r\n", "\n"),
+        "pick\n99\n1000\n10\n",
+        "{}",
+        stderr(&out)
+    );
+}
+
 /// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
 #[test]
 fn numeric_code_reports_its_errors() {

@@ -1847,16 +1847,17 @@ fn execute(
                     Op::Return(a) => Some(r[a as usize]),
                     _ => None,
                 };
-                // The caller finds the result where it put the first argument.
-                if let Some(bits) = result {
-                    r[0] = bits;
-                }
                 let Some((caller, at, caller_base)) = frames.pop() else {
                     return Ok(match result {
                         Some(bits) => Outcome::Return(bits),
                         None => Outcome::End,
                     });
                 };
+                // The caller finds the result where it put the first argument. Without a caller, that register can hold
+                // a variable of the code around a loop, which still has to be written back.
+                if let Some(bits) = result {
+                    r[0] = bits;
+                }
                 current = caller;
                 code = &codes[caller as usize];
                 base = caller_base;

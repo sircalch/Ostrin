@@ -1,6 +1,6 @@
 # Ostrin — estado del proyecto y plan de avance
 
-*Actualización 2026-12-29: el intérprete ejecuta funciones y ciclos numéricos en una máquina de registros. Cuentas: 369 ejemplos, 521 pruebas de integración.*
+*Actualización 2026-12-29: el intérprete ejecuta funciones y ciclos numéricos en una máquina de registros. Cuentas: 369 ejemplos, 522 pruebas de integración.*
 
 *Actualización 2026-12-29: `+=`, `-=`, `*=`, `/=` y `%=` sobre variables, campos y elementos. Cuentas: 369 ejemplos, 519 pruebas de integración.*
 
@@ -686,7 +686,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 521 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 522 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
