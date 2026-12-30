@@ -21,7 +21,7 @@ pub const UNARY: &[&str] = &[
     "sqrt", "floor", "ceil", "round", "erf",
 ];
 
-fn f64_fn(name: &str, x: f64) -> f64 {
+pub fn f64_fn(name: &str, x: f64) -> f64 {
     match name {
         "sin" => detmath::sin(x),
         "cos" => detmath::cos(x),

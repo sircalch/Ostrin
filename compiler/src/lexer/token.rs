@@ -58,6 +58,8 @@ pub enum TokenKind {
     Slash,
     Caret,
     Percent,
+    /// `+=`, `-=`, `*=`, `/=` or `%=`, with its operator.
+    CompoundEq(crate::ast::BinOp),
     Pipe,
     Amp,
 

@@ -269,7 +269,7 @@ De mayor a menor precedencia (documento 08, §6, ya corregida tras la segunda re
 9.  within, approximately ... tolerance ...
 10. and
 11. or
-12. = (asignación — solo como sentencia)
+12. = += -= *= /= %= (asignación — solo como sentencia; `x += e` equivale a `x = x + e`)
 ```
 
 ---

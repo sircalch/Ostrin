@@ -25133,6 +25133,262 @@ fn main() -> Void {
     assert_eq!(stdout(&native).replace("\r\n", "\n"), shown);
 }
 
+/// `x += e` is `x = x + e` for variables, fields and elements; a target that calls something is refused, because it
+/// would run twice.
+#[test]
+fn compound_assignment_works_on_variables_fields_and_elements() {
+    let (interpreted, native) = run_both(
+        "compound_assignment",
+        r#"record P {
+    mut n: Int
+    mut v: List<Int>
+}
+
+fn main() -> Void {
+    mut a = 7
+    a += 3
+    a -= 1
+    a *= 2 + 1
+    a /= 2
+    a %= 10
+    print(a)
+    mut s = "a"
+    s += "b"
+    print(s)
+    mut xs = [1, 2, 3]
+    i = 1
+    xs[i + 1] += 10
+    xs[0] -= 5
+    print(xs)
+    mut p = P { n: 1, v: [4] }
+    p.n += 2
+    p.v[0] *= 3
+    print("${p.n} ${p.v[0]}")
+    mut t = 1.5 m
+    t += 50 cm
+    print(t)
+    mut m = Map<String, Int>()
+    m["k"] = 1
+    for k in 0 until 3 {
+        a += k
+        if k == 1 { a -=1 }
+    }
+    print(a)
+}
+"#,
+    );
+    let expected = "3\nab\n[-4, 2, 13]\n3 12\n2 m\n5\n";
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    for (body, message) in [
+        ("x = 1\n    x += 1", "Cannot reassign immutable binding 'x'"),
+        ("mut x = [1]\n    x[f()] += 1", "calls something"),
+        ("f() += 1", "only a variable, a field or an element"),
+        ("y += 1", "Undefined name 'y'"),
+    ] {
+        let file = temp_source(
+            "compound-assignment.ostrin",
+            &format!("fn f() -> Int {{\n    0\n}}\n\nfn main() -> Void {{\n    {body}\n}}\n"),
+        );
+        let out = run(&["--check", &file]);
+        let all = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(
+            !out.status.success() && all.contains(message),
+            "{body}: {all}"
+        );
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// The interpreter runs numeric functions and loops on a register machine. These cases are the ones where it could differ
+/// from the tree walker: shared variables, scopes, NaN, early exits, lists that start empty, and evaluation order.
+#[test]
+fn numeric_code_gives_the_same_results_on_the_register_machine() {
+    let (interpreted, native) = run_both(
+        "register_machine",
+        r#"fn even(n: Int) -> Bool {
+    if n == 0 { true } else { odd(n - 1) }
+}
+fn odd(n: Int) -> Bool {
+    if n == 0 { false } else { even(n - 1) }
+}
+fn first_over(xs: List<Int>, limit: Int) -> Int {
+    for x in xs {
+        if x > limit { return x }
+    }
+    -1
+}
+fn total(xs: List<Float>) -> Float {
+    mut sum = 0.0
+    for i in 0 until xs.length() { sum = sum + xs[i] }
+    sum
+}
+fn find(limit: Int) -> Int {
+    for a in 1 until limit {
+        for b in a until limit {
+            if a * b == 77 and a > 1 { return a * 100 + b }
+        }
+    }
+    0
+}
+fn unordered(x: Float) -> Int {
+    mut seen = 0
+    if x < 1.0 { seen = seen + 1 }
+    if not (x < 1.0) { seen = seen + 10 }
+    if x == x { seen = seen + 100 }
+    if x != x { seen = seen + 1000 }
+    seen
+}
+fn main() -> Void {
+    mut squares = List<Int>()
+    for i in 0 until 6 { squares.push(i * i) }
+    print(squares)
+    mut count = 0
+    mut half = 0.5
+    mut found = false
+    for i in 10 to 0 step -3 {
+        if i == 4 { continue }
+        count = count + i
+        half = half * 2.0 + (i as Float)
+        inner = count * 2
+        found = found or inner > 40
+    }
+    print("${count} ${half} ${found}")
+    add: fn(Int) -> Int = fn(n) { n + count }
+    while count < 100 { count = count + 7 }
+    print(add(1))
+    print(even(100001))
+    print(first_over(squares, 5))
+    print(first_over(squares, 50))
+    print(total([0.5, 1.25, -2.0]))
+    print(find(20))
+    print(unordered(0.0 / 0.0))
+    print(unordered(0.5))
+    mut steps = 0
+    mut n = 27
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps = steps + 1
+        if steps > 1000 { break }
+    }
+    print(steps)
+    mut flags = [true, true, true, true, true, true, true, true, true, true]
+    for i in 2 until 10 {
+        if flags[i] {
+            mut j = i * i
+            while j < 10 {
+                flags.set(j, false)
+                j = j + i
+            }
+        }
+    }
+    print(flags)
+    mut order = 1
+    order = order + (if order > 0 {
+        order = 10
+        order
+    } else { 0 })
+    print(order)
+}
+"#,
+    );
+    let interpreted = stdout(&interpreted);
+    assert_eq!(interpreted, stdout(&native).replace("\r\n", "\n"));
+    let lines: Vec<&str> = interpreted.lines().collect();
+    assert_eq!(lines[0], "[0, 1, 4, 9, 16, 25]");
+    assert!(lines.contains(&"711"), "{interpreted}");
+    assert!(lines.contains(&"1010"), "{interpreted}");
+    assert!(lines.contains(&"111"), "{interpreted}");
+}
+
+/// A `return` inside a loop leaves the variables that the loop shares with the code around it as they were.
+#[test]
+fn a_return_from_a_numeric_loop_keeps_the_shared_variables() {
+    let source = temp_source(
+        "return_from_loop",
+        r#"fn pick(ys: List<Int>) -> Int {
+    print("pick")
+    mut xs = [1, 2]
+    for i in 0 until 5 {
+        xs = ys
+        if i == 2 { return 99 }
+    }
+    0
+}
+
+fn counter(calls: List<fn(Int) -> Int>) -> Int {
+    mut seen = 5
+    mut shared = calls
+    shared.push(fn(n) { seen + n })
+    while true {
+        seen = seen + 1
+        if seen > 9 { return 1000 }
+    }
+    0
+}
+
+fn main() -> Void {
+    print(pick([3, 4]))
+    mut calls = List<fn(Int) -> Int>()
+    print(counter(calls))
+    later = calls[0]
+    print(later(0))
+}
+"#,
+    );
+    let out = run(&["--run", &source]);
+    assert_eq!(
+        stdout(&out).replace("\r\n", "\n"),
+        "pick\n99\n1000\n10\n",
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A failure inside numeric code has the message it always had, and endless recursion is an error instead of a crash.
+#[test]
+fn numeric_code_reports_its_errors() {
+    for (name, body, message) in [
+        (
+            "vm_overflow",
+            "mut x = 1\n    while true { x = x * 3 }",
+            "integer overflow: 4052555153018976267 * 3 does not fit in Int",
+        ),
+        (
+            "vm_zero",
+            "for i in 0 until 4 { q = 10 / (2 - i) }",
+            "division by zero",
+        ),
+        (
+            "vm_bounds",
+            "xs = [1, 2]\n    mut s = 0\n    for i in 0 to 2 { s = s + xs[i] }",
+            "index out of bounds: 2",
+        ),
+        (
+            "vm_convert",
+            "mut x = 1.0\n    for i in 0 until 20 { x = x * 1000.0\n n = x as Int }",
+            "does not fit in Int",
+        ),
+        ("vm_endless", "print(down(1))", "stack overflow"),
+    ] {
+        let source = temp_source(
+            name,
+            &format!(
+                "fn down(n: Int) -> Int {{ down(n + 1) + 1 }}\nfn main() -> Void {{\n    {body}\n}}\n"
+            ),
+        );
+        let out = run(&["--run", &source]);
+        assert!(!out.status.success(), "{name} should fail");
+        assert!(stderr(&out).contains(message), "{name}: {}", stderr(&out));
+    }
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.
