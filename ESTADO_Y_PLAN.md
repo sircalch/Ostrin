@@ -1,5 +1,9 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-29: los bloques pequeños de los programas nativos llevan su cabecera al lado en vez de en una tabla hash (un millón de registros vivos: 2,5 s a 0,26 s; árboles: 2,8 s a 0,5 s). Cuentas: 369 ejemplos, 518 pruebas de integración.*
+
+*Actualización 2026-12-29: `List<T>()` crea una lista vacía. Cuentas: 369 ejemplos, 517 pruebas de integración.*
+
 *Actualización 2026-12-28: los tipos y registros se pueden escribir con su módulo (`geometria.Forma { lado: 3 }`) y los registros genéricos admiten la llamada constructora. Cuentas: 369 ejemplos, 516 pruebas de integración.*
 
 *Actualización 2026-12-28: guía de Ostrin para modelos de lenguaje (`ostrinc --guide` y `llms.txt`), con sus programas ejecutados por las pruebas; servidor MCP para agentes (`ostrinc --mcp`); `n as Float / 2.0` funciona. Cuentas: 369 ejemplos, 515 pruebas de integración.*
@@ -678,7 +682,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 516 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 518 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

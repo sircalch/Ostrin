@@ -25000,6 +25000,139 @@ fn main() -> Void {
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// `List<T>()` is the empty list, as `Map<K, V>()` and `Set<T>()` are for theirs.
+#[test]
+fn an_empty_list_can_be_written_with_its_type() {
+    let (interpreted, native) = run_both(
+        "empty_list_constructor",
+        r#"record Bag<T> {
+    items: List<T>
+}
+
+fn fresh<T>(x: T) -> List<T> {
+    mut l = List<T>()
+    l.push(x)
+    l
+}
+
+fn squares(n: Int) -> List<Int> {
+    mut out = List<Int>()
+    for i in 0 until n {
+        out.push(i * i)
+    }
+    out
+}
+
+fn main() -> Void {
+    print(squares(4))
+    mut names = List<String>()
+    print(names.length())
+    names.push("a" + "b")
+    print(names)
+    print(fresh("x" + "y"))
+    print(fresh(2.5))
+    b = Bag<Int> { items: List<Int>() }
+    print(b.items.length())
+    mut m = Map<String, List<Int>>()
+    m["k"] = List<Int>()
+    print(m.count())
+    print(List<Int>().length())
+    mut nested = List<List<Int>>()
+    nested.push([1, 2])
+    print(nested)
+    // A Weak reference sends the whole function down another path of the native backend.
+    bag = Bag<Int> { items: List<Int>() }
+    w = Weak(bag)
+    mut bags = List<Bag<Int>>()
+    bags.push(bag)
+    match w.upgrade() {
+        Some(it) => print(it.items.length() + bags.length()),
+        None => print("gone"),
+    }
+}
+"#,
+    );
+    let expected = "[0, 1, 4, 9]\n0\n[ab]\n[xy]\n[2.5]\n0\n1\n0\n[[1, 2]]\n1\n";
+    assert_eq!(
+        stdout(&interpreted).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), expected);
+
+    let file = temp_source(
+        "list-two-types.ostrin",
+        "fn main() -> Void {\n    x = List<Int, Int>()\n}\n",
+    );
+    let text = stderr(&run(&["--check", &file]));
+    assert!(text.contains("'List' expects 1 type argument"), "{text}");
+    let _ = fs::remove_file(file);
+}
+
+/// Blocks move from the small ones to malloc as they grow, and many live ones share chunks: contents, weak
+/// references and releases must survive both.
+#[test]
+fn native_blocks_keep_their_contents_as_they_grow_and_multiply() {
+    let (interpreted, native) = run_both(
+        "blocks_grow_and_multiply",
+        r#"record Item {
+    id: Int
+    name: String
+    tags: List<Int>
+}
+
+fn item(i: Int) -> Item {
+    mut tags = List<Int>()
+    for t in 0 until i % 50 {
+        tags.push(t)
+    }
+    Item { id: i, name: "n" + i.to_string(), tags: tags }
+}
+
+fn main() -> Void {
+    mut items = List<Item>()
+    for i in 0 until 20000 {
+        items.push(item(i))
+    }
+    mut total = 0
+    for it in items {
+        total = total + it.id + it.name.length() + it.tags.length()
+    }
+    print(total)
+    print(items[10049].tags[48])
+
+    mut text = ""
+    mut kept = List<String>()
+    for i in 0 until 40 {
+        text = text + "0123456789"
+        kept.push(text)
+    }
+    print(kept[24].length() + kept[25].length() + kept[39].length())
+    print(kept[25] == text.slice(0, 260))
+
+    w = Weak(items[7])
+    match w.upgrade() {
+        Some(it) => print(it.name),
+        None => print("gone"),
+    }
+    items = List<Item>()
+    match w.upgrade() {
+        Some(it) => print(it.name),
+        None => print("gone"),
+    }
+}
+"#,
+    );
+    let shown = stdout(&interpreted).replace("\r\n", "\n");
+    assert!(
+        shown.ends_with("48\n910\ntrue\nn7\ngone\n"),
+        "{shown}{}",
+        stderr(&interpreted)
+    );
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), shown);
+}
+
 #[test]
 fn std_data_calibration_case_reports_its_uncertainties() {
     // The reference numbers were computed independently from the same readings.

@@ -2488,6 +2488,17 @@ impl Checker {
                 ty
             }
             Expr::EmptyCollection(name, type_args) => {
+                let wanted = if name == "Map" { 2 } else { 1 };
+                if type_args.len() != wanted {
+                    self.push(
+                        "E1042",
+                        format!(
+                            "'{name}' expects {wanted} type argument(s), received {}.",
+                            type_args.len()
+                        ),
+                    );
+                    return Ty::Unknown;
+                }
                 // The written type arguments are the collection's real type.
                 let arg = |index: usize| {
                     type_args
@@ -2496,6 +2507,8 @@ impl Checker {
                 };
                 let ty = if name == "Map" {
                     Ty::Map(Box::new(arg(0)), Box::new(arg(1)))
+                } else if name == "List" {
+                    Ty::List(Box::new(arg(0)))
                 } else {
                     Ty::Set(Box::new(arg(0)))
                 };
