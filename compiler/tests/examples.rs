@@ -954,6 +954,13 @@ fn compiler_dap_hits_breakpoints_and_reports_locals() {
     messages.push(next(
         json!({"command":"evaluate","arguments":{"expression":"n","frameId":0}}),
     ));
+    // Each expression is a new syntax tree: the code of one lambda must not answer for the next one.
+    for k in 0..20 {
+        let expression = format!("[10].map(fn(v) {{ v + {k} }})");
+        messages.push(next(
+            json!({"command":"evaluate","arguments":{"expression":expression,"frameId":0}}),
+        ));
+    }
     for _ in 0..10 {
         messages.push(next(
             json!({"command":"continue","arguments":{"threadId":1}}),
@@ -997,6 +1004,10 @@ fn compiler_dap_hits_breakpoints_and_reports_locals() {
     assert!(stopped
         .iter()
         .all(|event| event["body"]["reason"] == "breakpoint"));
+
+    for k in 0..20 {
+        assert_eq!(response(9 + k)["body"]["result"], format!("[{}]", 10 + k));
+    }
 
     let stack_trace = &response(5)["body"];
     let top_frame = &stack_trace["stackFrames"][0];
