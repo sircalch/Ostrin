@@ -1372,7 +1372,7 @@ fn option_value_payload(ty: &Ty) -> bool {
     )
 }
 
-fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
+pub(crate) fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
     match instruction {
         IrInstr::Param { dst, ty, .. }
         | IrInstr::Const { dst, ty, .. }

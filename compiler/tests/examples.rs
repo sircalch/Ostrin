@@ -28730,6 +28730,353 @@ fn a_paused_task_can_be_cancelled() {
     );
 }
 
+/// A task that is cancelled in the middle of a wait releases what all its functions hold: locals, temporaries, partly
+/// built lists and records, loop variables and function values. Each program is cancelled at each of its waits.
+#[test]
+fn a_cancelled_task_releases_what_it_holds() {
+    assert_every_emitter_agrees(
+        "cancelled_at_every_wait",
+        r#"record Job {
+    name: String
+    mut parts: List<String>
+}
+
+record Box<T> {
+    item: T
+    label: String
+}
+
+enum Msg {
+    Text(body: String)
+    Many(items: List<String>)
+    Empty
+}
+
+trait Named {
+    fn title(self, c: Channel<String>) -> String
+}
+
+impl Named for Job {
+    fn title(self, c: Channel<String>) -> String {
+        own = "t${self.name}"
+        "${own}${tick(c)}"
+    }
+}
+
+fn tick(c: Channel<String>) -> String {
+    held = "h${1}"
+    got = c.receive().unwrap_or("none")
+    "${held}${got}"
+}
+
+fn maybe(c: Channel<String>, yes: Bool) -> Option<String> {
+    if yes { Some(tick(c)) } else { None }
+}
+
+fn risky(c: Channel<String>, ok: Bool) -> Result<String, String> {
+    note = "n${2}"
+    if ok { Ok("${note}${tick(c)}") } else { Err(tick(c)) }
+}
+
+fn chain(c: Channel<String>) -> Result<Int, String> {
+    before = ["b${3}"]
+    a = try risky(c, true)
+    b = try risky(c, false)
+    Ok(a.length() + b.length() + before.length())
+}
+
+fn early(c: Channel<String>, n: Int) -> List<String> {
+    mut acc = ["e${n}"]
+    for i in 0 until n {
+        piece = "${i}${tick(c)}"
+        if i == 2 { return acc }
+        if i == 0 { continue }
+        acc.push(piece)
+    }
+    acc
+}
+
+fn text(m: Msg, c: Channel<String>) -> String {
+    match m {
+        Text(body) => "${body}${tick(c)}",
+        Many(items) => "${items.length()}${tick(c)}${items.length()}",
+        Empty => tick(c),
+    }
+}
+
+fn wrap<T>(x: T, c: Channel<String>) -> Box<T> {
+    Box { item: x, label: tick(c) }
+}
+
+fn apply(f: fn(String) -> String, x: String) -> String {
+    kept = "k${x}"
+    out = f(x)
+    "${kept}${out}"
+}
+
+fn try_it(c: Channel<String>) -> Result<Int, String> {
+    lines = ["l${1}"]
+    for line in lines {
+        w = "${line}w"
+        n = try pick(c, w)
+        if n > 100 { return Err("big${n}") }
+    }
+    Ok(lines.length())
+}
+
+fn pick(c: Channel<String>, w: String) -> Result<Int, String> {
+    if tick(c).length() > 3 { Ok(w.length()) } else { Err("e${w}") }
+}
+
+fn work0(c: Channel<String>) -> Int {
+    mut job = Job { name: tick(c), parts: ["a${1}", tick(c)] }
+    job.parts.push(tick(c))
+    job.parts = [tick(c)]
+    job.name.length()
+}
+
+fn work1(c: Channel<String>) -> Int {
+    mut m = Map<String, String>()
+    m["x${1}"] = tick(c)
+    m["y${2}"] = tick(c)
+    xs = [tick(c), tick(c), "z${3}"]
+    m.count() + xs.length() + "${tick(c)}${tick(c)}".length()
+}
+
+fn work2(c: Channel<String>) -> Int {
+    a = early(c, 5)
+    b = early(c, 2)
+    a.length() + b.length()
+}
+
+fn work3(c: Channel<String>) -> Int {
+    a = text(Text("q${1}"), c)
+    m = Many(["w${2}"])
+    b = text(m, c)
+    d = text(Empty, c)
+    a.length() + b.length() + d.length()
+}
+
+fn work4(c: Channel<String>) -> Int {
+    names = ["a${1}", "b${2}", "c${3}"]
+    ys = names.map(fn(n) { "${n}${tick(c)}" })
+    zs = ys.filter(fn(n) { tick(c).length() > 0 })
+    t = zs.fold("s${0}", fn(acc, n) { "${acc}${n}" })
+    t.length()
+}
+
+fn work5(c: Channel<String>) -> Int {
+    extra = "x${7}"
+    f: fn(String) -> String = fn(s) { "${s}${extra}${tick(c)}" }
+    a = apply(f, "p${1}")
+    b = f("q${2}")
+    a.length() + b.length()
+}
+
+fn work6(c: Channel<String>) -> Int {
+    job = Job { name: "j${1}", parts: [] }
+    d: dyn Named = job
+    a = d.title(c)
+    b = job.title(c)
+    a.length() + b.length()
+}
+
+fn work7(c: Channel<String>) -> Int {
+    b = wrap("v${1}", c)
+    d = wrap(["v${2}"], c)
+    e = maybe(c, true)
+    g = maybe(c, false).unwrap_or("u${1}")
+    b.label.length() + d.item.count() + e.unwrap_or("k").length() + g.length()
+}
+
+fn work8(c: Channel<String>) -> Int {
+    mut s = "s${0}"
+    mut n = 0
+    while tick(c).length() > 0 and n < 4 {
+        s = "${s}${tick(c)}"
+        n = n + 1
+    }
+    s.length()
+}
+
+fn work9(c: Channel<String>) -> Int {
+    own = ["o${1}"]
+    other = channel<String>()
+    r = select([c, other])
+    s = "${own.length()}${r.unwrap_or("d${1}")}"
+    t = select([other, c]).unwrap_or("e${2}")
+    s.length() + t.length()
+}
+
+fn work10(c: Channel<String>) -> Int {
+    r = risky(c, false)
+    o = maybe(c, true)
+    m = Text(tick(c))
+    n = Many([tick(c)])
+    text(m, c).length() + text(n, c).length() + r.unwrap_or("u").length() + o.unwrap_or("w").length()
+}
+
+fn work11(c: Channel<String>) -> Int {
+    pipe = channel<String>()
+    for i in 0 until 3 { pipe.send("p${i}") }
+    pipe.close()
+    mut total = 0
+    for item in pipe {
+        both = "${item}${tick(c)}"
+        total = total + both.length()
+    }
+    total
+}
+
+fn work12(c: Channel<String>) -> Int {
+    mut fs: List<fn(String) -> String> = []
+    base = "b${1}"
+    fs.push(fn(s) { "${base}${s}${tick(c)}" })
+    fs.push(fn(s) { "${tick(c)}${s}" })
+    mut out = "o${0}"
+    for f in fs { out = apply(f, out) }
+    out.length()
+}
+
+fn work13(c: Channel<String>) -> Int {
+    mut job = Job { name: "j${1}", parts: ["a${1}"] }
+    job = Job { name: tick(c), parts: job.parts }
+    job.parts.push(job.title(c))
+    boxed = wrap(job, c)
+    boxed.item.parts.length() + boxed.label.length()
+}
+
+fn work14(c: Channel<String>) -> Int {
+    pairs = ["b${1}", "a${1}"].map(fn(x) { Job { name: x, parts: [tick(c)] } })
+    any = pairs.any(fn(p) { p.title(c).length() > 90 })
+    n = if any { 1 } else { 0 }
+    pairs.length() + n
+}
+
+fn work15(c: Channel<String>) -> Int {
+    x = try_it(c).unwrap_or(1)
+    y = match try_it(c) { Ok(n) => n + tick(c).length(), Err(e) => e.length(), }
+    x + y
+}
+
+fn work(which: Int, c: Channel<String>) -> Int {
+    if which == 0 { return work0(c) }
+    if which == 1 { return work1(c) }
+    if which == 2 { return work2(c) }
+    if which == 3 { return work3(c) }
+    if which == 4 { return work4(c) }
+    if which == 5 { return work5(c) }
+    if which == 6 { return work6(c) }
+    if which == 7 { return work7(c) }
+    if which == 8 { return work8(c) }
+    if which == 9 { return work9(c) }
+    if which == 10 { return work10(c) }
+    if which == 11 { return work11(c) }
+    if which == 12 { return work12(c) }
+    if which == 13 { return work13(c) }
+    if which == 14 { return work14(c) }
+    if which == 15 { return work15(c) }
+    0
+}
+
+fn main() -> Void {
+    for which in 0 until 16 {
+        mut line = "${which}:"
+        for sent in 0 until 9 {
+            gate = channel<String>()
+            for i in 0 until sent { gate.send("g${i}") }
+            ended = channel<Int>()
+            parent = spawn { ended.send(work(which, gate)) }
+            stop = spawn { parent.cancel() }
+            yield()
+            line = if stop.join() { "${line} -" } else { "${line} ${ended.receive().unwrap_or(0)}" }
+        }
+        print(line)
+    }
+}
+"#,
+        "\
+0: - - - - 4 4 4 4 4\n\
+1: - - - - - - 13 13 13\n\
+2: - - - - - 4 4 4 4\n\
+3: - - - 16 16 16 16 16 16\n\
+4: - - - - - - 20 20 20\n\
+5: - - 19 19 19 19 19 19 19\n\
+6: - - 14 14 14 14 14 14 14\n\
+7: - - - 11 11 11 11 11 11\n\
+8: - - - - - - - - -\n\
+9: - - 5 5 5 5 5 5 5\n\
+10: - - - - - - 19 19 19\n\
+11: - - - 18 18 18 18 18 18\n\
+12: - - 27 27 27 27 27 27 27\n\
+13: - - - 6 6 6 6 6 6\n\
+14: - - - - 2 2 2 2 2\n\
+15: - - - 6 6 6 6 6 6\n",
+    );
+}
+
+/// Cancelling a task that waits for the children of its scope stops them all. The native program took the end of a
+/// child for a failure of its parent.
+#[test]
+fn cancelling_a_task_that_joins_its_children_is_not_a_failure() {
+    assert_every_emitter_agrees(
+        "cancel_while_joining_children",
+        SCOPE_CANCELLED_WHILE_JOINING,
+        "0 true\n1 true\n2 true\nend\n",
+    );
+}
+
+const SCOPE_CANCELLED_WHILE_JOINING: &str = r#"fn part(c: Channel<String>, name: String) -> String {
+    held = "${name}!"
+    got = c.receive().unwrap_or("none")
+    "${held}${got}"
+}
+
+fn main() -> Void {
+    for round in 0 until 3 {
+        never = channel<String>()
+        ready = channel<Int>()
+        parent = spawn {
+            own = ["o${round}"]
+            all = spawn_scope {
+                a = spawn { part(never, "a${1}") }
+                b = spawn { part(never, "b${2}") }
+                ready.send(1)
+                "${a.join()}${b.join()}"
+            }
+            print("never printed ${all} ${own.length()}")
+        }
+        ready.receive()
+        print("${round} ${parent.cancel()}")
+    }
+    print("end")
+}
+"#;
+
+/// With system threads that program did not end: the parent waited for good, and two threads used the list of scopes.
+#[test]
+fn a_scope_can_be_cancelled_between_threads() {
+    let file = temp_source(
+        "scope_cancelled_between_threads",
+        SCOPE_CANCELLED_WHILE_JOINING,
+    );
+    let exe = temp_artifact("scope_cancelled_between_threads.exe");
+    let compile = run(&["--compile", "--native-threads", "--out", &exe, &file]);
+    if skip_if_no_c_compiler(&compile) {
+        return;
+    }
+    assert!(compile.status.success(), "{}", stderr(&compile));
+    for _ in 0..5 {
+        let native = Command::new(&exe).output().expect("run native program");
+        assert!(native.status.success(), "{}", stderr(&native));
+        assert_eq!(
+            stdout(&native).replace("\r\n", "\n"),
+            "0 true\n1 true\n2 true\nend\n"
+        );
+    }
+    let _ = fs::remove_file(&exe);
+}
+
 /// A channel holds what its items carry, also inside an option, an enum or a result.
 #[test]
 fn channels_hold_what_they_carry() {

@@ -61,6 +61,13 @@ siguiente recorre toda la lista: el coste crece con el cuadrado del número de t
   hilos, así que un hilo por tarea no sirve. El estado que hoy describe «la ejecución actual» pasa a ser de cada tarea.
 - **WebAssembly**: no hay pilas que cambiar. Se mantiene el comportamiento actual, con su error claro.
 - **Al salir de `main`**: las tareas pausadas se cancelan, para que liberen lo que tienen.
+- **Memoria al cancelar**: una tarea nativa cancelada sale de todas sus funciones de un salto, sin pasar por las
+  liberaciones del final de cada una. Por eso cada función anota, antes de una llamada en la que la tarea puede parar,
+  qué variables tienen una referencia, y la cancelación las libera antes de saltar. Lo decide el compilador
+  (`cancel_cleanup.rs`) sobre el C ya generado: en el emisor IR, a partir de sus `retain` y `release`; en los otros dos,
+  una variable tiene una referencia si el código que siempre se ejecuta después la libera. Ante la duda no la anota:
+  olvidar una pierde memoria, y anotar una de más la liberaría dos veces. Solo lo pagan las funciones que pueden parar
+  en programas con `spawn`, y en un millón de preguntas entre dos tareas no se nota.
 
 ## 5. Dudas abiertas
 

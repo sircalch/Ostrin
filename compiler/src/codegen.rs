@@ -859,31 +859,52 @@ static void ostrin_thread_start_detached(void (*entry)(void*), void* arg) {\n\
 #endif\n\
 typedef struct OstrinTaskGroup { atomic_bool cancel_requested; } OstrinTaskGroup;\n\
 typedef struct OstrinTaskScopeFrame { OstrinTaskGroup group; struct OstrinTaskScopeFrame* previous; } OstrinTaskScopeFrame;\n\
-typedef struct OstrinTaskOwnedHandle { void* task; struct OstrinTaskOwnedHandle* next; } OstrinTaskOwnedHandle;\n\
+/* What the functions of a task hold while they make a call in which it can stop, from the innermost out. */\n\
+typedef struct { void (*drop)(void*); void* at; } OstrinHeldSlot;\n\
+typedef struct OstrinHeld { struct OstrinHeld* previous; const OstrinHeldSlot* slots; int count; } OstrinHeld;\n\
 typedef struct OstrinTaskExecution OstrinTaskExecution;\n\
 typedef struct { void* run; void* env; void (*drop_env)(void*); int status; atomic_bool cancel_requested; OstrinTaskGroup* group; _Atomic(OstrinTaskExecution*) execution;\n\
 #if !defined(OSTRIN_NATIVE_THREADS)\n\
     void* fiber; void* joining;\n\
 #endif\n\
 } OstrinTaskHeader;\n\
-struct OstrinTaskExecution { OstrinTaskHeader* task; jmp_buf* jump; OstrinTaskExecution* previous; OstrinTaskScopeFrame* scopes; OstrinTaskScopeFrame* previous_scopes; OstrinTaskOwnedHandle* owned_handles; };\n\
+struct OstrinTaskExecution { OstrinTaskHeader* task; jmp_buf* jump; OstrinTaskExecution* previous; OstrinTaskScopeFrame* scopes; OstrinTaskScopeFrame* previous_scopes; struct OstrinHeld* previous_held; };\n\
 #if defined(OSTRIN_NATIVE_THREADS)\n\
 static _Thread_local OstrinTaskExecution* ostrin_current_execution = NULL;\n\
 static _Thread_local OstrinTaskScopeFrame* ostrin_scope_stack = NULL;\n\
+static _Thread_local OstrinHeld* ostrin_held = NULL;\n\
 #else\n\
 static OstrinTaskExecution* ostrin_current_execution = NULL;\n\
 static OstrinTaskScopeFrame* ostrin_scope_stack = NULL;\n\
+static OstrinHeld* ostrin_held = NULL;\n\
 #endif\n\
-static void ostrin_task_enter(OstrinTaskExecution* execution, void* task, jmp_buf* jump) { execution->task = (OstrinTaskHeader*)task; execution->jump = jump; execution->previous = ostrin_current_execution; execution->scopes = NULL; execution->previous_scopes = ostrin_scope_stack; execution->owned_handles = NULL; atomic_store(&execution->task->execution, execution); ostrin_scope_stack = NULL; ostrin_current_execution = execution; }\n\
-static void ostrin_task_leave(OstrinTaskExecution* execution) { if (atomic_load(&execution->task->execution) == execution) atomic_store(&execution->task->execution, NULL); if (ostrin_current_execution == execution) { ostrin_scope_stack = execution->previous_scopes; ostrin_current_execution = execution->previous; } }\n\
+/* The scopes of a running task: another thread goes over them to cancel it. */\n\
+static OstrinMutex ostrin_scopes_mutex;\n\
+static void ostrin_task_enter(OstrinTaskExecution* execution, void* task, jmp_buf* jump) { execution->task = (OstrinTaskHeader*)task; execution->jump = jump; execution->previous = ostrin_current_execution; execution->scopes = NULL; execution->previous_scopes = ostrin_scope_stack; execution->previous_held = ostrin_held; ostrin_held = NULL; atomic_store(&execution->task->execution, execution); ostrin_scope_stack = NULL; ostrin_current_execution = execution; }\n\
+static void ostrin_task_leave(OstrinTaskExecution* execution) { ostrin_mutex_lock(&ostrin_scopes_mutex); if (atomic_load(&execution->task->execution) == execution) atomic_store(&execution->task->execution, NULL); ostrin_mutex_unlock(&ostrin_scopes_mutex); if (ostrin_current_execution == execution) { ostrin_scope_stack = execution->previous_scopes; ostrin_held = execution->previous_held; ostrin_current_execution = execution->previous; } }\n\
 static bool ostrin_cancellation_requested(void) {\n\
     if (!ostrin_current_execution) return false;\n\
     bool cancelled = atomic_load(&ostrin_current_execution->task->cancel_requested);\n\
     if (!cancelled && ostrin_current_execution->task->group) cancelled = atomic_load(&ostrin_current_execution->task->group->cancel_requested);\n\
     return cancelled;\n\
 }\n\
+static inline void ostrin_held_leave(OstrinHeld* frame) { ostrin_held = frame->previous; }\n\
+/* Ends a cancelled task: releases what its functions hold and leaves them all. */\n\
+static void ostrin_cancel_active_scopes(OstrinTaskHeader* task);\n\
+static void ostrin_stop_task(void) {\n\
+#if defined(OSTRIN_NATIVE_THREADS)\n\
+    /* Releasing the last handle of a task waits for its thread. */\n\
+    ostrin_cancel_active_scopes(ostrin_current_execution->task);\n\
+#endif\n\
+    OstrinHeld* frame = ostrin_held;\n\
+    ostrin_held = NULL;\n\
+    for (; frame; frame = frame->previous) {\n\
+        for (int i = 0; i < frame->count; i++) frame->slots[i].drop(frame->slots[i].at);\n\
+    }\n\
+    longjmp(*ostrin_current_execution->jump, 1);\n\
+}\n\
 static void ostrin_task_checkpoint(void) {\n\
-    if (ostrin_current_execution && ostrin_current_execution->jump && ostrin_cancellation_requested()) longjmp(*ostrin_current_execution->jump, 1);\n\
+    if (ostrin_current_execution && ostrin_current_execution->jump && ostrin_cancellation_requested()) ostrin_stop_task();\n\
 }\n\
 #if defined(_WIN32)\n\
 #include <direct.h>\n\
@@ -966,7 +987,7 @@ static OstrinMutex ostrin_tasks_mutex;\n\
 static bool ostrin_heap_mutex_ready = false;\n\
 static void ostrin_retain(void* ptr);\n\
 static void ostrin_release(void* ptr);\n\
-static void ostrin_runtime_init(void) { ostrin_mutex_init(&ostrin_heap_mutex); ostrin_mutex_init(&ostrin_tasks_mutex); ostrin_heap_mutex_ready = true; }\n\
+static void ostrin_runtime_init(void) { ostrin_mutex_init(&ostrin_heap_mutex); ostrin_mutex_init(&ostrin_tasks_mutex); ostrin_mutex_init(&ostrin_scopes_mutex); ostrin_heap_mutex_ready = true; }\n\
 static void ostrin_heap_lock(void) { if (!ostrin_heap_mutex_ready) ostrin_runtime_init(); ostrin_mutex_lock(&ostrin_heap_mutex); }\n\
 static void ostrin_heap_unlock(void) { ostrin_mutex_unlock(&ostrin_heap_mutex); }\n\
 typedef bool (*OstrinTaskPoll)(void*);\n\
@@ -1150,22 +1171,32 @@ static OstrinTaskGroup* ostrin_current_group(void) {\n\
     return ostrin_current_execution ? ostrin_current_execution->task->group : NULL;\n\
 }\n\
 \n\
+static void ostrin_set_scopes(OstrinTaskScopeFrame* frame) {\n\
+    ostrin_scope_stack = frame;\n\
+    if (!ostrin_current_execution) return;\n\
+    ostrin_mutex_lock(&ostrin_scopes_mutex);\n\
+    ostrin_current_execution->scopes = frame;\n\
+    ostrin_mutex_unlock(&ostrin_scopes_mutex);\n\
+}\n\
+\n\
 static OstrinTaskGroup* ostrin_scope_begin(void) {\n\
     OstrinTaskScopeFrame* frame = (OstrinTaskScopeFrame*)calloc(1, sizeof *frame);\n\
     if (!frame) OSTRIN_OOM();\n\
     atomic_init(&frame->group.cancel_requested, false);\n\
     frame->previous = ostrin_scope_stack;\n\
-    ostrin_scope_stack = frame;\n\
-    if (ostrin_current_execution) ostrin_current_execution->scopes = ostrin_scope_stack;\n\
+    ostrin_set_scopes(frame);\n\
     return &frame->group;\n\
 }\n\
 \n\
 static void ostrin_scope_end(OstrinTaskGroup* group) {\n\
     OstrinTaskScopeFrame* frame = ostrin_scope_stack;\n\
     if (!frame || &frame->group != group) OSTRIN_FAIL(\"task scope stack corruption\");\n\
+#if defined(OSTRIN_NATIVE_THREADS)\n\
+    /* The cancellation may have come before this scope began. */\n\
+    if (ostrin_cancellation_requested()) ostrin_cancel_group(group);\n\
+#endif\n\
     ostrin_drain_group(group);\n\
-    ostrin_scope_stack = frame->previous;\n\
-    if (ostrin_current_execution) ostrin_current_execution->scopes = ostrin_scope_stack;\n\
+    ostrin_set_scopes(frame->previous);\n\
     free(frame);\n\
     ostrin_task_checkpoint();\n\
 }\n\
@@ -1175,45 +1206,26 @@ static void ostrin_scope_cancel_all(void) {\n\
         OstrinTaskScopeFrame* frame = ostrin_scope_stack;\n\
         ostrin_cancel_group(&frame->group);\n\
         ostrin_drain_group(&frame->group);\n\
-        ostrin_scope_stack = frame->previous;\n\
-        if (ostrin_current_execution) ostrin_current_execution->scopes = ostrin_scope_stack;\n\
+        ostrin_set_scopes(frame->previous);\n\
         free(frame);\n\
     }\n\
 }\n\
 \n\
 static void ostrin_cancel_active_scopes(OstrinTaskHeader* task) {\n\
+#if defined(OSTRIN_NATIVE_THREADS)\n\
+    /* Its own thread can end a scope meanwhile, so this only leaves word: the tasks of the scopes look for it. */\n\
+    ostrin_mutex_lock(&ostrin_scopes_mutex);\n\
+    OstrinTaskExecution* execution = atomic_load(&task->execution);\n\
+    for (OstrinTaskScopeFrame* frame = execution ? execution->scopes : NULL; frame; frame = frame->previous) {\n\
+        atomic_store(&frame->group.cancel_requested, true);\n\
+    }\n\
+    ostrin_mutex_unlock(&ostrin_scopes_mutex);\n\
+#else\n\
     OstrinTaskExecution* execution = task ? atomic_load(&task->execution) : NULL;\n\
     for (OstrinTaskScopeFrame* frame = execution ? execution->scopes : NULL; frame; frame = frame->previous) {\n\
         ostrin_cancel_group(&frame->group);\n\
     }\n\
-}\n\
-\n\
-static void ostrin_track_task_handle(void* task) {\n\
-    if (!ostrin_current_execution) return;\n\
-    OstrinTaskOwnedHandle* handle = (OstrinTaskOwnedHandle*)malloc(sizeof *handle);\n\
-    if (!handle) OSTRIN_OOM();\n\
-    handle->task = task;\n\
-    handle->next = ostrin_current_execution->owned_handles;\n\
-    ostrin_current_execution->owned_handles = handle;\n\
-}\n\
-\
-static void ostrin_mark_task_handle_released(void* task) {\n\
-    if (!ostrin_current_execution) return;\n\
-    for (OstrinTaskOwnedHandle** link = &ostrin_current_execution->owned_handles; *link; link = &(*link)->next) {\n\
-        OstrinTaskOwnedHandle* handle = *link;\n\
-        if (handle->task == task) { *link = handle->next; free(handle); return; }\n\
-    }\n\
-}\n\
-\n\
-static void ostrin_clear_task_handles(OstrinTaskExecution* execution, bool release_handles) {\n\
-    OstrinTaskOwnedHandle* handles = execution->owned_handles;\n\
-    execution->owned_handles = NULL;\n\
-    while (handles) {\n\
-        OstrinTaskOwnedHandle* next = handles->next;\n\
-        if (release_handles) ostrin_release(handles->task);\n\
-        free(handles);\n\
-        handles = next;\n\
-    }\n\
+#endif\n\
 }\n\
 \n\
 /* A small block sits right after its own entry, in chunks of memory that hold nothing else, so finding the entry of\n\
@@ -1522,8 +1534,6 @@ static void ostrin_release(void* ptr) {\n\
 }\n\
 \n\
 static void ostrin_release_owned(void* ptr) {\n\
-    if (!ptr) return;\n\
-    ostrin_mark_task_handle_released(ptr);\n\
     ostrin_release(ptr);\n\
 }\n\
 static OstrinWeak* ostrin_weak_new(void* target) {\n\
@@ -3473,6 +3483,9 @@ impl<'a> Codegen<'a> {
                 out.push_str(&format!("    {retain};\n"));
             }
         }
+        if let Some(release) = release_owned_managed_value(name, ty) {
+            out.push_str(&crate::cancel_cleanup::owned_note(name, &release));
+        }
         // A closure body's locals belong to its block frame: `gen_block_expr` emits their release at the end of the body.
         if self.scopes.len() == 2 && self.owned_context_depth == 0 {
             if !self
@@ -3922,9 +3935,9 @@ impl<'a> Codegen<'a> {
             format!("ostrin_calloc_with_drop(1, sizeof *{temp}, (void (*)(void*)){name}_drop)")
         };
         let start = if self.native_threads {
-            format!("ostrin_register_task({temp}, {name}_poll, {name}_cancel_adapter); ostrin_track_task_handle({temp}); {name}_start({temp});")
+            format!("ostrin_register_task({temp}, {name}_poll, {name}_cancel_adapter); {name}_start({temp});")
         } else {
-            format!("ostrin_register_task({temp}, {name}_poll, {name}_cancel_adapter); ostrin_track_task_handle({temp});")
+            format!("ostrin_register_task({temp}, {name}_poll, {name}_cancel_adapter);")
         };
         Ok((
             format!(
@@ -10634,6 +10647,7 @@ fn generate_impl(
     leak_check: bool,
     native_threads: bool,
 ) -> Result<(String, NativeTypeReport), String> {
+    crate::cancel_cleanup::prepare(items);
     let checked = typed;
     let typed = Some(checked);
     let checker_types = typed.map(|t| &t.expr_types);
@@ -11998,7 +12012,7 @@ fn generate_impl(
                         list_type_decls.push_str(&format!("typedef {} (*{name}_Run)(void*);\nstruct {name} {{\n    {name}_Run run;\n    void* env;\n    void (*drop_env)(void*);\n    int status;\n    atomic_bool cancel_requested;\n    OstrinTaskGroup* group;\n    _Atomic(OstrinTaskExecution*) execution;\n    bool thread_started;\n    bool thread_joined;\n    bool join_in_progress;\n    {value} value;\n    OstrinMutex mutex;\n    OstrinCond ready;\n    OstrinThread thread;\n}};\n\n", ret));
                         funcs.push((format!("static void {name}_wait({name}* task)"), format!("    ostrin_mutex_lock(&task->mutex);\n    while ((task->status != 2 && task->status != 3) || task->join_in_progress) ostrin_cond_wait(&task->ready, &task->mutex);\n    if (!task->thread_joined && task->thread_started) {{ task->join_in_progress = true; ostrin_mutex_unlock(&task->mutex); ostrin_thread_join(&task->thread); ostrin_mutex_lock(&task->mutex); task->thread_joined = true; task->join_in_progress = false; ostrin_cond_broadcast(&task->ready); }}\n    ostrin_mutex_unlock(&task->mutex);\n")));
                         funcs.push((format!("static void {name}_drop(void* raw)"), format!("    {name}* task = ({name}*)raw;\n    if (!task) return;\n    if (task->thread_started && !task->thread_joined) {name}_wait(task);\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n{result_release}    ostrin_mutex_destroy(&task->mutex);\n    ostrin_cond_destroy(&task->ready);\n")));
-                        funcs.push((format!("static void {name}_thread_entry(void* raw)"), format!("    {name}* task = ({name}*)raw;\n    jmp_buf cancel_jump;\n    OstrinTaskExecution execution;\n    volatile bool finished = false;\n    ostrin_task_enter(&execution, task, &cancel_jump);\n    if (setjmp(cancel_jump) == 0) {{\n{run}\n        finished = true;\n    }}\n    bool task_cancelled = atomic_load(&task->cancel_requested) || (task->group && atomic_load(&task->group->cancel_requested));\n    if (task_cancelled) ostrin_scope_cancel_all();\n    ostrin_clear_task_handles(&execution, !finished);\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n    ostrin_task_leave(&execution);\n    ostrin_mutex_lock(&task->mutex);\n    task->status = atomic_load(&task->cancel_requested) ? 3 : 2;\n    ostrin_cond_broadcast(&task->ready);\n    ostrin_mutex_unlock(&task->mutex);\n{result_unused}", run = if **t == CType::Void { "        task->run(task->env); task->value = 0;".to_string() } else { "        task->value = task->run(task->env);".to_string() })));
+                        funcs.push((format!("static void {name}_thread_entry(void* raw)"), format!("    {name}* task = ({name}*)raw;\n    jmp_buf cancel_jump;\n    OstrinTaskExecution execution;\n    volatile bool finished = false;\n    ostrin_task_enter(&execution, task, &cancel_jump);\n    if (setjmp(cancel_jump) == 0) {{\n{run}\n        finished = true;\n    }}\n    bool task_cancelled = atomic_load(&task->cancel_requested) || (task->group && atomic_load(&task->group->cancel_requested));\n    if (task_cancelled) ostrin_scope_cancel_all();\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n    ostrin_task_leave(&execution);\n    ostrin_mutex_lock(&task->mutex);\n    task->status = atomic_load(&task->cancel_requested) || !finished ? 3 : 2;\n    ostrin_cond_broadcast(&task->ready);\n    ostrin_mutex_unlock(&task->mutex);\n{result_unused}", run = if **t == CType::Void { "        task->run(task->env); task->value = 0;".to_string() } else { "        task->value = task->run(task->env);".to_string() })));
                         funcs.push((format!("static void {name}_start({name}* task)"), format!("    ostrin_mutex_init(&task->mutex);\n    ostrin_cond_init(&task->ready);\n    task->status = 1;\n    task->thread_started = true;\n    ostrin_thread_start(&task->thread, {name}_thread_entry, task);\n")));
                         funcs.push((format!("static bool {name}_poll(void* raw)"), format!("    {name}* task = ({name}*)raw;\n    if (task->status == 2 || task->status == 3) return false;\n    {name}_wait(task);\n    bool cancelled = task->status == 3;\n    ostrin_unregister_task(task);\n    return !cancelled;\n")));
                         funcs.push((format!("static bool {name}_cancel({name}* task)"), format!("    ostrin_mutex_lock(&task->mutex);\n    bool cancelled = false;\n    if (task->status == 0) {{ task->status = 3; cancelled = true; ostrin_cond_broadcast(&task->ready); }}\n    else if (task->status == 1) {{ atomic_store(&task->cancel_requested, true); cancelled = true; }}\n    ostrin_mutex_unlock(&task->mutex);\n    if (cancelled) ostrin_cancel_active_scopes((OstrinTaskHeader*)task);\n    return cancelled;\n")));
@@ -12006,12 +12020,12 @@ fn generate_impl(
                             format!("static void {name}_cancel_adapter(void* raw)"),
                             format!("    (void){name}_cancel(({name}*)raw);\n"),
                         ));
-                        funcs.push((format!("static {ret} {name}_join({name}* task)"), format!("    {name}_wait(task);\n    bool cancelled = task->status == 3;\n    ostrin_unregister_task(task);\n    if (cancelled) OSTRIN_FAIL(\"task was cancelled\");\n{result}\n")));
+                        funcs.push((format!("static {ret} {name}_join({name}* task)"), format!("    ostrin_mutex_lock(&task->mutex);\n    while (task->status != 2 && task->status != 3) {{\n        ostrin_cond_wait_timeout(&task->ready, &task->mutex);\n        ostrin_mutex_unlock(&task->mutex);\n        ostrin_task_checkpoint();\n        ostrin_mutex_lock(&task->mutex);\n    }}\n    ostrin_mutex_unlock(&task->mutex);\n    {name}_wait(task);\n    bool cancelled = task->status == 3;\n    ostrin_unregister_task(task);\n    if (cancelled) {{ ostrin_task_checkpoint(); OSTRIN_FAIL(\"task was cancelled\"); }}\n{result}\n")));
                     } else {
                         list_type_decls.push_str(&format!("typedef {} (*{name}_Run)(void*);\nstruct {name} {{\n    {name}_Run run;\n    void* env;\n    void (*drop_env)(void*);\n    int status;\n    atomic_bool cancel_requested;\n    OstrinTaskGroup* group;\n    _Atomic(OstrinTaskExecution*) execution;\n    void* fiber;\n    void* joining;\n    {value} value;\n}};\n\n", ret));
                         funcs.push((format!("static void {name}_drop(void* raw)"), format!("    {name}* task = ({name}*)raw;\n    if (!task) return;\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n{result_release}")));
                         funcs.push((format!("static bool {name}_poll(void* raw)"), format!(
-                         "    {name}* task = ({name}*)raw;\n    if (task->status != 0) return false;\n    task->status = 1;\n    jmp_buf cancel_jump;\n    OstrinTaskExecution execution;\n    volatile bool finished = false;\n    ostrin_task_enter(&execution, task, &cancel_jump);\n    if (setjmp(cancel_jump) == 0) {{\n{run}\n        finished = true;\n    }}\n    bool task_cancelled = atomic_load(&task->cancel_requested) || (task->group && atomic_load(&task->group->cancel_requested));\n    if (task_cancelled) ostrin_scope_cancel_all();\n    ostrin_clear_task_handles(&execution, !finished);\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n    ostrin_task_leave(&execution);\n    task->status = atomic_load(&task->cancel_requested) ? 3 : 2;\n{result_unused}    return true;\n",
+                         "    {name}* task = ({name}*)raw;\n    if (task->status != 0) return false;\n    task->status = 1;\n    jmp_buf cancel_jump;\n    OstrinTaskExecution execution;\n    volatile bool finished = false;\n    ostrin_task_enter(&execution, task, &cancel_jump);\n    if (setjmp(cancel_jump) == 0) {{\n{run}\n        finished = true;\n    }}\n    bool task_cancelled = atomic_load(&task->cancel_requested) || (task->group && atomic_load(&task->group->cancel_requested));\n    if (task_cancelled) ostrin_scope_cancel_all();\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n    ostrin_task_leave(&execution);\n    task->status = atomic_load(&task->cancel_requested) ? 3 : 2;\n{result_unused}    return true;\n",
                         run = if **t == CType::Void {
                             "    task->run(task->env); task->value = 0;".to_string()
                         } else {
@@ -12897,6 +12911,7 @@ fn generate_impl(
         out.push_str(block);
     }
     bodies.extend(codegen.closure_bodies.drain(..));
+    out.push_str(&crate::cancel_cleanup::apply(&mut bodies));
     for (signature, body) in bodies {
         out.push_str(&format!("{signature} {{\n{body}}}\n\n"));
     }

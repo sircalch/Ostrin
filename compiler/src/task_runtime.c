@@ -108,6 +108,7 @@ static bool ostrin_tasks_ending = false;
 static void ostrin_fiber_switch(OstrinFiber* from, OstrinFiber* to) {
     OstrinTaskExecution* execution = ostrin_current_execution;
     OstrinTaskScopeFrame* scopes = ostrin_scope_stack;
+    OstrinHeld* held = ostrin_held;
     ostrin_current_fiber = to;
 #if defined(OSTRIN_ASAN_FIBERS)
     void* fake_stack = NULL;
@@ -126,6 +127,7 @@ static void ostrin_fiber_switch(OstrinFiber* from, OstrinFiber* to) {
 #endif
     ostrin_current_execution = execution;
     ostrin_scope_stack = scopes;
+    ostrin_held = held;
 }
 
 static void ostrin_fiber_main(void) {
@@ -142,6 +144,7 @@ static void ostrin_fiber_main(void) {
     for (;;) {
         ostrin_current_execution = NULL;
         ostrin_scope_stack = NULL;
+        ostrin_held = NULL;
         (void)self->poll(self->task);
         self->finished = true;
         ostrin_fiber_switch(self, self->resumer);
@@ -296,7 +299,7 @@ static void ostrin_wait_step(bool (*ready)(void*), void* argument, bool cancella
         self->cancellable = cancellable;
         self->ready = ready;
         ostrin_fiber_switch(self, self->resumer);
-        if (cancellable && ostrin_tasks_ending) longjmp(*ostrin_current_execution->jump, 1);
+        if (cancellable && ostrin_tasks_ending) ostrin_stop_task();
         return;
     }
 #else
@@ -358,6 +361,8 @@ static void ostrin_join_wait(void* raw, OstrinTaskPoll poll) {
     ostrin_task_start(task, poll);
     if (task->status == 1) OSTRIN_FAIL("cyclic task join would deadlock");
 #endif
+    /* Whoever cancelled this task may have cancelled the other one too, and that is no failure of this one. */
+    if (task->status == 3) ostrin_task_checkpoint();
 }
 
 #if defined(OSTRIN_FIBERS)
