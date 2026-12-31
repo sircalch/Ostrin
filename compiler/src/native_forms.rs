@@ -375,7 +375,12 @@ impl Rewrite for Pass<'_> {
                         }
                         continue;
                     }
-                    None
+                    // `break say()`: there is no value to keep, only something to do.
+                    for stmt in [Stmt::Expr(self.expr(value)), Stmt::Break(None)] {
+                        stmts.push(LocatedStmt { stmt, span: s.span });
+                    }
+                    self.change();
+                    continue;
                 }
                 _ => None,
             };
@@ -388,7 +393,16 @@ impl Rewrite for Pass<'_> {
                 continue;
             };
             stmts.extend(before);
-            let Some(value) = after else { continue };
+            let Some(value) = after else {
+                // `return loop { ... }` without a value still leaves the function.
+                if matches!(s.stmt, Stmt::Return(_)) {
+                    stmts.push(LocatedStmt {
+                        stmt: Stmt::Return(None),
+                        span: s.span,
+                    });
+                }
+                continue;
+            };
             let stmt = match &s.stmt {
                 Stmt::Binding { mut_, name, ty, .. } => Stmt::Binding {
                     mut_: *mut_,

@@ -29800,3 +29800,30 @@ true
 "#,
     );
 }
+
+/// A `loop` without a value may stand after `return` or `break`, which still leave the function or the loop.
+#[test]
+fn a_loop_without_a_value_keeps_the_statement_around_it() {
+    assert_every_emitter_agrees(
+        "a_loop_without_a_value_keeps_the_statement_around_it",
+        r#"fn say(text: String) -> Void { print(text) }
+fn leave(n: Int) -> Void {
+    if n > 1 {
+        return loop {
+            print("in")
+            break
+        }
+    }
+    print("after")
+}
+fn main() -> Void {
+    leave(1)
+    leave(2)
+    loop { break say("said") }
+    loop { break loop { break } }
+    print("end")
+}
+"#,
+        "after\nin\nsaid\nend\n",
+    );
+}
