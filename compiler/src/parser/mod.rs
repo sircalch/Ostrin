@@ -41,6 +41,14 @@ impl Parser {
         result
     }
 
+    /// Between brackets or braces a record literal cannot be taken for the block of an `if`.
+    fn enclosed<T>(&mut self, parse: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let saved = std::mem::replace(&mut self.no_struct_literal, false);
+        let result = parse(self);
+        self.no_struct_literal = saved;
+        result
+    }
+
     /// Recuperación de errores a nivel de declaración: si un ítem de nivel
     /// superior falla al parsear, se registra el error y se sincroniza en la
     /// siguiente palabra clave que inicia una declaración, en vez de detener
@@ -690,6 +698,10 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> PResult<Block> {
+        self.enclosed(Self::parse_block_body)
+    }
+
+    fn parse_block_body(&mut self) -> PResult<Block> {
         self.expect(&TokenKind::LBrace)?;
         let saved_depth = self.paren_depth;
         self.paren_depth = 0;
@@ -1118,7 +1130,7 @@ impl Parser {
                 expr = Expr::Call(Box::new(expr), args);
             } else if self.check(&TokenKind::LBracket) && !self.newline_breaks_statement() {
                 self.advance();
-                let index = self.parse_expr()?;
+                let index = self.enclosed(Self::parse_expr)?;
                 self.expect(&TokenKind::RBracket)?;
                 expr = Expr::Index(Box::new(expr), Box::new(index));
             } else {
@@ -1151,9 +1163,9 @@ impl Parser {
                 {
                     let name = self.expect_ident()?;
                     self.advance();
-                    args.push(Arg::Named(name, self.parse_expr()?));
+                    args.push(Arg::Named(name, self.enclosed(Self::parse_expr)?));
                 } else {
-                    args.push(Arg::Positional(self.parse_expr()?));
+                    args.push(Arg::Positional(self.enclosed(Self::parse_expr)?));
                 }
                 if !self.eat(&TokenKind::Comma) {
                     break;
@@ -1284,11 +1296,11 @@ impl Parser {
             }
             TokenKind::LParen => {
                 self.advance();
-                let inner = self.parse_expr()?;
+                let inner = self.enclosed(Self::parse_expr)?;
                 self.expect(&TokenKind::RParen)?;
                 Ok(inner)
             }
-            TokenKind::LBracket => self.parse_bracket_literal(),
+            TokenKind::LBracket => self.enclosed(Self::parse_bracket_literal),
             TokenKind::LBrace => {
                 self.advance();
                 if self.eat(&TokenKind::RBrace) {

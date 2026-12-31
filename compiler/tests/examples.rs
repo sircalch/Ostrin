@@ -9706,7 +9706,6 @@ fn native_ir_emitter_handles_records_and_option_record_ownership() {
     for marker in [
         "typedef struct { bool has; Point* value; } Option_Point;",
         "ostrin_calloc_with_drop(1, sizeof(Point)",
-        "ostrin_calloc_with_drop(1, sizeof(Box)",
         "ostrin_retain((void*)__ir_v",
         "ostrin_release((void*)__ir_v",
     ] {
@@ -30453,4 +30452,331 @@ fn main() -> Void { }
         assert_eq!(report["function_effects"][function], effects, "{function}");
     }
     let _ = fs::remove_file(file);
+}
+
+/// Records that never leave a function become the values of their fields: they must behave as before.
+#[test]
+fn records_that_swap_in_a_loop_keep_their_values() {
+    assert_every_emitter_agrees(
+        "records_that_swap_in_a_loop_keep_their_values",
+        r#"record P {
+    a: Int
+    b: Int
+}
+fn swap(p: P) -> P { P { a: p.b, b: p.a } }
+fn main() -> Void {
+    mut p = P { a: 1, b: 2 }
+    mut q = P { a: 3, b: 4 }
+    for i in 0 until 5 {
+        t = p
+        p = swap(q)
+        q = t
+        if i == 3 { print(p) }
+    }
+    print(p)
+    print(q.a - q.b)
+}
+"#,
+        "P { a: 1, b: 2 }\nP { a: 4, b: 3 }\n-1\n",
+    );
+}
+
+/// A record whose fields change is a set of variables, until it is given to a function that keeps its call.
+#[test]
+fn a_local_record_can_change_its_fields() {
+    assert_every_emitter_agrees(
+        "a_local_record_can_change_its_fields",
+        r#"record M {
+    mut n: Int
+    mut s: Float
+}
+fn bump(m: M) -> Void {
+    mut k = m
+    k.n = k.n + 1
+}
+fn main() -> Void {
+    mut a = M { n: 0, s: 0.5 }
+    for i in 0 until 4 {
+        mut t = M { n: i, s: 1.0 }
+        t.n = t.n * 2
+        mut u = t
+        u.n = u.n + 1
+        a.n = a.n + t.n
+        a.s = a.s * 2.0
+        bump(t)
+        bump(a)
+        a.n = a.n + t.n
+    }
+    print(a)
+}
+"#,
+        "M { n: 40, s: 8 }\n",
+    );
+}
+
+/// The fields that are texts and lists are still released.
+#[test]
+fn local_records_keep_their_texts_and_lists() {
+    assert_every_emitter_agrees(
+        "local_records_keep_their_texts_and_lists",
+        r#"record Named {
+    name: String
+    tags: List<String>
+    size: Int
+}
+fn grow(n: Named, by: Int) -> Named {
+    Named { name: n.name + "!", tags: n.tags, size: n.size + by }
+}
+fn main() -> Void {
+    mut n = Named { name: "a", tags: ["x"], size: 0 }
+    for i in 0 until 6 {
+        if i % 2 == 0 { n = grow(n, i) } else { n = Named { name: "b" + n.name, tags: n.tags, size: n.size } }
+        mut tags = n.tags
+        tags.push("t" + n.size.to_string())
+    }
+    print(n)
+    print(n.name.length() + n.tags.length())
+}
+"#,
+        "Named { name: bbba!!!, tags: [x, t0, t0, t2, t2, t6, t6], size: 6 }\n14\n",
+    );
+}
+
+/// A record that is stored or printed only sometimes is made there.
+#[test]
+fn a_record_is_made_where_it_is_needed_whole() {
+    assert_every_emitter_agrees(
+        "a_record_is_made_where_it_is_needed_whole",
+        r#"record V: Eq {
+    x: Float
+    y: Float
+}
+record Box {
+    low: V
+    high: V
+}
+fn widen(b: Box, v: V) -> Box {
+    if v.x < b.low.x { return Box { low: v, high: b.high } }
+    if v.x > b.high.x { return Box { low: b.low, high: v } }
+    b
+}
+fn main() -> Void {
+    mut b = Box { low: V { x: 0.0, y: 0.0 }, high: V { x: 0.0, y: 0.0 } }
+    mut all = List<Box>()
+    for i in 0 until 10 {
+        b = widen(b, V { x: ((i * 7) % 5 - 2) as Float, y: i as Float })
+        if i % 4 == 0 { all.push(b) }
+    }
+    print(b)
+    print(all)
+    print(b.low == b.high)
+    print(b.low == V { x: -2.0, y: 1.0 })
+}
+"#,
+        "Box { low: V { x: -2, y: 0 }, high: V { x: 2, y: 2 } }\n[Box { low: V { x: -2, y: 0 }, high: V { x: 0, y: 0 } }, Box { low: V { x: -2, y: 0 }, high: V { x: 2, y: 2 } }, Box { low: V { x: -2, y: 0 }, high: V { x: 2, y: 2 } }]\nfalse\nfalse\n",
+    );
+}
+
+/// Generic records and functions go the same way.
+#[test]
+fn generic_records_need_no_memory_either() {
+    assert_every_emitter_agrees(
+        "generic_records_need_no_memory_either",
+        r#"record Pair<T> {
+    first: T
+    second: T
+}
+fn flip<T>(p: Pair<T>) -> Pair<T> { Pair { first: p.second, second: p.first } }
+fn main() -> Void {
+    mut p = Pair { first: "a", second: "b" }
+    mut n = Pair { first: 1, second: 2 }
+    for i in 0 until 3 {
+        p = flip(p)
+        n = flip(Pair { first: n.first + i, second: n.second })
+    }
+    print(p)
+    print(n.first * 10 + n.second)
+}
+"#,
+        "Pair { first: b, second: a }\n33\n",
+    );
+}
+
+/// Reading a record of a list takes no reference, unless something can remove it meanwhile.
+#[test]
+fn reading_a_list_keeps_the_record_that_is_removed() {
+    assert_every_emitter_agrees(
+        "reading_a_list_keeps_the_record_that_is_removed",
+        r#"record E {
+    mut hp: Int
+    name: String
+}
+fn main() -> Void {
+    mut es = [E { hp: 3, name: "a" }, E { hp: 1, name: "b" }]
+    for turn_no in 0 until 3 {
+        mut i = 0
+        while i < es.length() {
+            mut e = es[i]
+            e.hp = e.hp - 1
+            if e.hp <= 0 {
+                es.remove_at(i)
+                print(e.name)
+            } else { i = i + 1 }
+        }
+    }
+    print(es.length())
+}
+"#,
+        "b\na\n0\n",
+    );
+}
+
+/// Vectors that a loop makes and forgets ask for no memory.
+#[test]
+fn a_loop_with_small_vectors_allocates_nothing() {
+    let file = temp_source(
+        "vectors_without_memory",
+        r#"record V {
+    x: Float
+    y: Float
+}
+impl Add for V {
+    fn add(self, other: Self) -> Self { V { x: self.x + other.x, y: self.y + other.y } }
+}
+impl V {
+    fn scale(self, k: Float) -> V { V { x: self.x * k, y: self.y * k } }
+}
+fn main() -> Void {
+    mut p = V { x: 0.0, y: 1.0 }
+    for i in 0 until 1000 {
+        p = p + p.scale(0.5) + V { x: 1.0, y: 0.0 }
+        if p.x > 100.0 { p = V { x: 0.0, y: 1.0 } }
+    }
+    print(p.y > 0.0)
+}
+"#,
+    );
+    let emitted = run(&["--emit-c", &file]);
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    let source = stdout(&emitted);
+    let main = source
+        .split("void ostrin_main(void) {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .expect("the C of main");
+    assert!(!main.contains("ostrin_calloc"), "{main}");
+    assert!(!main.contains("ostrin_release"), "{main}");
+    let _ = fs::remove_file(file);
+}
+
+/// Inside parentheses or brackets, a record literal is not the block of the `if`.
+#[test]
+fn a_condition_can_have_a_record_literal_between_brackets() {
+    assert_every_emitter_agrees(
+        "a_condition_can_have_a_record_literal_between_brackets",
+        r#"record P: Eq {
+    a: Int
+}
+fn next(p: P) -> P { P { a: p.a + 1 } }
+fn main() -> Void {
+    p = P { a: 2 }
+    if next(P { a: 1 }) == p { print("call") }
+    if p == (P { a: 2 }) { print("group") }
+    if [P { a: 2 }].contains(p) { print("list") }
+    mut n = 0
+    while next(P { a: n }).a < 3 { n = n + 1 }
+    print(n)
+    if [1, 2].map(fn(k) {
+        q = P { a: k }
+        q.a
+    }).length() == 2 { print("block") }
+}
+"#,
+        "call\ngroup\nlist\n2\nblock\n",
+    );
+}
+
+/// The emitters that stand in for the IR kept what the function given to `map` or `filter` had made.
+#[test]
+fn the_locals_of_a_list_function_are_released() {
+    assert_every_emitter_agrees(
+        "the_locals_of_a_list_function_are_released",
+        r#"record P: Eq {
+    a: Int
+    s: String
+}
+fn main() -> Void {
+    base = "z"
+    r = [1, 2, 3].map(fn(k) {
+        q = P { a: k, s: base + k.to_string() }
+        q
+    })
+    print(r)
+    print([1, 2].map(fn(k) {
+        t = base + k.to_string()
+        t.length()
+    }))
+    print(["a", "bb"].filter(fn(w) {
+        t = w + base
+        t.length() > 2
+    }))
+    print(["a", "bb"].map(fn(w) {
+        t = w
+        t
+    }))
+    print(["a", "bb"].fold("", fn(acc, w) {
+        t = acc + w
+        u = t + "."
+        if w == "a" { t } else { u }
+    }))
+    print(["a", "bb"].any(fn(w) {
+        t = w + "!"
+        for c in 0 until 3 {
+            v = t + c.to_string()
+            if v.length() > 5 { break }
+        }
+        t == "bb!"
+    }))
+    print([[1], [2, 3]].map(fn(l) {
+        m = l.map(fn(x) {
+            y = [x, x]
+            y
+        })
+        m
+    }))
+    print(r.find(fn(p) {
+        q = p
+        q.a == 2
+    }))
+}
+"#,
+        "[P { a: 1, s: z1 }, P { a: 2, s: z2 }, P { a: 3, s: z3 }]\n[2, 2]\n[bb]\n[a, bb]\nabb.\ntrue\n[[[1, 1]], [[2, 2], [3, 3]]]\nSome(P { a: 2, s: z2 })\n",
+    );
+}
+
+/// Records that a later round takes apart do not share variables with those of an earlier one.
+#[test]
+fn records_from_nested_functions_keep_their_own_fields() {
+    assert_every_emitter_agrees(
+        "records_from_nested_functions_keep_their_own_fields",
+        r#"record M {
+    mut n: Int
+}
+fn make(n: Int) -> M { M { n: n } }
+fn wrap(n: Int) -> M { make(n) }
+fn deep(n: Int) -> M { wrap(n + 1) }
+fn main() -> Void {
+    mut a = M { n: 1 }
+    a.n = 10
+    mut b = wrap(2)
+    b.n = 20
+    mut c = deep(3)
+    c.n = c.n + 30
+    print(a.n)
+    print(b.n)
+    print(c.n)
+}
+"#,
+        "10\n20\n34\n",
+    );
 }

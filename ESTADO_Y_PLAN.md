@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (2): los programas nativos ya no reservan memoria para los registros que no salen de una función. Frente a Rust, un trazador de rayos pasa de 9.7 veces su tiempo a igualarlo y un problema de n cuerpos, de 3.3 a 1.7. Cuentas: 369 ejemplos, 613 pruebas de integración.*
+
 *Actualización 2026-12-31: las listas tienen 17 métodos nuevos (`sorted`, `contains`, `slice`, `sum`, `pop`…), iguales en el intérprete y en los tres generadores nativos, y un enum con `Ord` se puede ordenar. Cuentas: 369 ejemplos, 603 pruebas de integración.*
 
 *Actualización 2026-12-30 (6): los tres generadores nativos coinciden con el intérprete en unas 400 formas del lenguaje probadas una a una: `loop` con valor, `m[clave]`, conjuntos, `dyn` dentro de listas y mapas, lambdas en funciones genéricas propias. El verificador rechaza lo que antes fallaba al ejecutar. Cuentas: 369 ejemplos, 586 pruebas de integración.*
@@ -714,7 +716,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 603 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 613 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

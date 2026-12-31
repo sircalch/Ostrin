@@ -25,6 +25,7 @@ mod parser;
 mod protocol;
 mod provenance;
 mod rewrite;
+mod scalar_records;
 mod suggest;
 mod symbols;
 mod typeck;

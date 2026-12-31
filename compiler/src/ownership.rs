@@ -513,9 +513,184 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
             }
         }
         apply_edge_ops(function, edge_ops, &mut summary);
+        remove_idle_references(function);
     }
 
     (lowered, summary)
+}
+
+/// Drops the reference to an element of a list or to a field when nothing between taking it and giving it back can
+/// free the value: reading a record of a list then costs nothing more than the read.
+fn remove_idle_references(function: &mut crate::ir::IrFunction) {
+    let types: HashMap<ValueId, Ty> = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(defined_value)
+        .collect();
+    let mut handed: HashSet<ValueId> = HashSet::new();
+    let mut retains: HashMap<ValueId, usize> = HashMap::new();
+    let mut taken: Vec<(usize, usize, ValueId)> = Vec::new();
+    for (at, block) in function.blocks.iter().enumerate() {
+        for (index, instruction) in block.instructions.iter().enumerate() {
+            match instruction {
+                IrInstr::Phi { incoming, .. } => handed.extend(incoming.iter().map(|(_, v)| *v)),
+                IrInstr::Retain { value } => {
+                    *retains.entry(*value).or_default() += 1;
+                    let made = index
+                        .checked_sub(1)
+                        .map(|before| &block.instructions[before]);
+                    if matches!(made, Some(IrInstr::Index { dst, .. } | IrInstr::Field { dst, .. }) if dst == value)
+                    {
+                        taken.push((at, index, *value));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    taken.retain(|(_, _, value)| retains[value] == 1 && !handed.contains(value));
+    // A pair that goes can be what stood in the way of another one.
+    loop {
+        let before = taken.len();
+        taken.retain(|(block, index, value)| {
+            let Some(mut released) = idle_until(function, &types, (*block, *index), *value) else {
+                return true;
+            };
+            released.push((*block, *index));
+            for (block, index) in released {
+                function.blocks[block].instructions[index] = IrInstr::StoreLocal {
+                    name: String::new(),
+                    value: *value,
+                };
+            }
+            false
+        });
+        if taken.len() == before {
+            break;
+        }
+    }
+    for block in &mut function.blocks {
+        block
+            .instructions
+            .retain(|i| !matches!(i, IrInstr::StoreLocal { name, .. } if name.is_empty()));
+    }
+}
+
+thread_local! {
+    /// The functions of the program that is compiled; nothing is known about calls while there are none.
+    static PROGRAM_FUNCTIONS: std::cell::RefCell<Option<HashSet<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn note_program_functions(names: HashSet<String>) {
+    PROGRAM_FUNCTIONS.with(|known| *known.borrow_mut() = Some(names));
+}
+
+/// Whether the call runs a function of numbers of the language, and not one of the program with the same name.
+fn is_native_function(name: &str) -> bool {
+    matches!(
+        name,
+        "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "exp"
+            | "ln"
+            | "log10"
+            | "sqrt"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "erf"
+            | "pow"
+            | "pi"
+    ) && PROGRAM_FUNCTIONS.with(|known| {
+        known
+            .borrow()
+            .as_ref()
+            .is_some_and(|names| !names.contains(name))
+    })
+}
+
+/// Where the reference taken at `start` is given back, if nothing on the way there can free a value.
+fn idle_until(
+    function: &crate::ir::IrFunction,
+    types: &HashMap<ValueId, Ty>,
+    start: (usize, usize),
+    value: ValueId,
+) -> Option<Vec<(usize, usize)>> {
+    let scalar = |value: &ValueId| {
+        matches!(
+            types.get(value),
+            Some(Ty::Int | Ty::Float | Ty::Float32 | Ty::Bool | Ty::Char | Ty::Sized(_))
+        )
+    };
+    let mut released = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pending = vec![(start.0, start.1 + 1)];
+    'paths: while let Some((at, from)) = pending.pop() {
+        let block = function.blocks.get(at)?;
+        for (index, instruction) in block.instructions.iter().enumerate().skip(from) {
+            let harmless = match instruction {
+                IrInstr::Release { value: other } if *other == value => {
+                    released.push((at, index));
+                    continue 'paths;
+                }
+                IrInstr::Const { .. }
+                | IrInstr::Field { .. }
+                | IrInstr::Phi { .. }
+                | IrInstr::Move { .. }
+                | IrInstr::StoreLocal { .. }
+                | IrInstr::LocalGet { .. }
+                | IrInstr::LocalSet { .. }
+                | IrInstr::Retain { .. } => true,
+                IrInstr::Unary { operand, .. } => scalar(operand),
+                IrInstr::Binary { left, right, .. } => scalar(left) && scalar(right),
+                IrInstr::FieldStore { value, .. } => scalar(value),
+                IrInstr::Index { object, index, .. } => {
+                    matches!(types.get(object), Some(Ty::List(_))) && scalar(index)
+                }
+                IrInstr::Aggregate { kind, .. } => kind.starts_with("record<"),
+                IrInstr::MethodCall {
+                    method, receiver, ..
+                } => {
+                    matches!(method.as_str(), "length" | "is_empty")
+                        && matches!(types.get(receiver), Some(Ty::List(_)))
+                }
+                IrInstr::Call { callee, args, .. } => {
+                    is_native_function(callee) && args.iter().all(scalar)
+                }
+                _ => false,
+            };
+            if !harmless {
+                return None;
+            }
+        }
+        let next = match block.terminator.as_ref()? {
+            IrTerminator::Goto(target) => vec![*target],
+            IrTerminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![*then_block, *else_block],
+            _ => return None,
+        };
+        for target in next {
+            // Back where the value was taken, it would be another one.
+            if target == start.0 {
+                return None;
+            }
+            if seen.insert(target) {
+                pending.push((target, 0));
+            }
+        }
+    }
+    Some(released)
 }
 
 /// Finds values that are sent through a channel and then used again in the
@@ -1395,6 +1570,7 @@ pub(crate) fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
         | IrInstr::ChannelNew { dst, ty, .. }
         | IrInstr::ChannelReceive { dst, ty, .. }
         | IrInstr::TaskJoin { dst, ty, .. }
+        | IrInstr::LocalGet { dst, ty, .. }
         | IrInstr::Phi { dst, ty, .. } => Some((*dst, ty.clone())),
         IrInstr::PatternTest { dst, .. }
         | IrInstr::TryCheck { dst, .. }
@@ -1415,6 +1591,7 @@ pub(crate) fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
             dst: Some(dst), ty, ..
         } => Some((*dst, ty.clone())),
         IrInstr::StoreLocal { .. }
+        | IrInstr::LocalSet { .. }
         | IrInstr::FieldStore { .. }
         | IrInstr::Call { dst: None, .. }
         | IrInstr::ClosureCall { dst: None, .. }
@@ -1431,7 +1608,7 @@ pub(crate) fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
 fn used_values(instruction: &IrInstr) -> Vec<ValueId> {
     match instruction {
         IrInstr::Move { source, .. } | IrInstr::DynBox { source, .. } => vec![*source],
-        IrInstr::StoreLocal { value, .. } => vec![*value],
+        IrInstr::StoreLocal { value, .. } | IrInstr::LocalSet { value, .. } => vec![*value],
         IrInstr::Unary { operand, .. } => vec![*operand],
         IrInstr::Binary { left, right, .. } => vec![*left, *right],
         IrInstr::Call { args, .. } => args.clone(),
@@ -1466,7 +1643,10 @@ fn used_values(instruction: &IrInstr) -> Vec<ValueId> {
         IrInstr::Phi { incoming, .. } => incoming.iter().map(|(_, value)| *value).collect(),
         IrInstr::Opaque { inputs, .. } => inputs.clone(),
         IrInstr::Retain { value } | IrInstr::Release { value } => vec![*value],
-        IrInstr::Param { .. } | IrInstr::Const { .. } | IrInstr::Global { .. } => Vec::new(),
+        IrInstr::Param { .. }
+        | IrInstr::Const { .. }
+        | IrInstr::Global { .. }
+        | IrInstr::LocalGet { .. } => Vec::new(),
     }
 }
 
