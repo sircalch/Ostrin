@@ -4104,7 +4104,7 @@ impl Checker {
             self.push(
                 "E1041",
                 format!(
-                    "Values of type '{name}' cannot be compared with '{}': add 'derives {derive}' to '{name}' or implement '{derive}' for it.",
+                    "Values of type '{name}' cannot be compared with '{}': declare it as '{name}: {derive}' or implement '{derive}' for it.",
                     operator_symbol(op)
                 ),
             );
@@ -4756,16 +4756,28 @@ impl Checker {
             {
                 return return_type;
             }
-            for (expected, value) in wanted_by_builtin(&receiver_ty, method)
+            for (index, (expected, value)) in wanted_by_builtin(&receiver_ty, method)
                 .iter()
                 .zip(&arg_exprs)
+                .enumerate()
             {
+                if self.adapt_literals(value, expected, &arg_types[index]) {
+                    arg_types[index] = expected.clone();
+                }
                 self.note_dyn(value, expected);
                 self.note_expected(value, expected);
             }
-            if let Some(return_type) =
-                check_collection_method(&receiver_ty, method, &arg_types, &mut self.errors)
-            {
+            let known = self.errors.len();
+            let checked =
+                check_collection_method(&receiver_ty, method, &arg_types, &mut self.errors);
+            for error in &mut self.errors[known..] {
+                error.span = self.current_span;
+                error.source_file = self.current_source_file.clone();
+            }
+            if let Some(return_type) = checked {
+                if let Ty::List(element) = &receiver_ty {
+                    self.check_list_elements(method, element, &arg_types, callee);
+                }
                 return return_type;
             }
             if self.is_concrete_user_type(&receiver_ty) {
@@ -4834,6 +4846,104 @@ impl Checker {
             }
             _ => Ty::Unknown,
         }
+    }
+
+    /// Checks that the elements of a list can do what `method` needs of them.
+    fn check_list_elements(&mut self, method: &str, element: &Ty, args: &[Ty], callee: &Expr) {
+        let (trait_name, needed) = match (method, args) {
+            ("contains" | "index_of", _) => ("Eq", element),
+            ("sorted" | "max" | "min", _) => ("Ord", element),
+            ("sorted_by", [Ty::Fn(_, key)]) => ("Ord", key.as_ref()),
+            ("sum", _) => {
+                let kind = match element {
+                    Ty::Int | Ty::Unknown => return,
+                    Ty::Float => SumKind::Float,
+                    Ty::Float32 => SumKind::Float32,
+                    Ty::Sized(kind) => SumKind::Sized(*kind),
+                    Ty::Quantity(_) => SumKind::Quantity,
+                    _ => {
+                        return self.push(
+                            "E1041",
+                            format!(
+                                "'sum' needs numbers or quantities, and the elements are '{}'. Use 'fold' for them.",
+                                element.describe()
+                            ),
+                        )
+                    }
+                };
+                if let Expr::Located(_, range) = callee {
+                    let key = ExprKey {
+                        file: self.current_source_file.clone(),
+                        start: range.start,
+                        end: range.end,
+                    };
+                    self.literal_kinds.insert(key, LitKind::EmptySum(kind));
+                }
+                return;
+            }
+            _ => return,
+        };
+        let Some(lacking) = self.lacks_comparison(needed, trait_name) else {
+            return;
+        };
+        let what = if trait_name == "Eq" {
+            "compared"
+        } else {
+            "put in order"
+        };
+        let advice = match &lacking {
+            Ty::Named(name) | Ty::Applied(name, _) if self.is_concrete_user_type(&lacking) => {
+                format!(": declare it as '{name}: {trait_name}' or implement '{trait_name}' for it")
+            }
+            Ty::Generic(name) => format!(": write '{name}: {trait_name}'"),
+            _ if trait_name == "Ord" && method != "sorted_by" => {
+                ". 'sorted_by' takes a function that gives what to compare".to_string()
+            }
+            _ => String::new(),
+        };
+        self.push(
+            "E1041",
+            format!(
+                "'{method}' needs values that can be {what}, and those of type '{}' cannot{advice}.",
+                lacking.describe()
+            ),
+        );
+    }
+
+    /// The part of `ty` whose values `==` (`Eq`) or `>` (`Ord`) cannot compare.
+    fn lacks_comparison(&self, ty: &Ty, trait_name: &str) -> Option<Ty> {
+        let equality = trait_name == "Eq";
+        let able = match ty {
+            Ty::Dyn(_) | Ty::Fn(..) | Ty::Void => false,
+            Ty::Generic(_) => self.type_satisfies_trait(ty, trait_name),
+            Ty::List(part) | Ty::Set(part) if equality => {
+                return self.lacks_comparison(part, trait_name)
+            }
+            Ty::Map(key, value) if equality => {
+                return self
+                    .lacks_comparison(key, trait_name)
+                    .or_else(|| self.lacks_comparison(value, trait_name))
+            }
+            Ty::Applied(name, parts) if equality && (name == "Option" || name == "Result") => {
+                return parts
+                    .iter()
+                    .find_map(|part| self.lacks_comparison(part, trait_name))
+            }
+            Ty::List(_) | Ty::Set(_) | Ty::Map(..) => false,
+            Ty::Named(name) | Ty::Applied(name, _) if self.is_concrete_user_type(ty) => {
+                // An enum with `derives Ord` has a `compare`: see `enum_order.rs`.
+                let derives = self
+                    .record_derives
+                    .get(name)
+                    .or_else(|| self.enum_derives.get(name).filter(|_| equality));
+                let method = if equality { "equals" } else { "compare" };
+                derives.is_some_and(|traits| traits.iter().any(|given| given == trait_name))
+                    || self.operator_method_return(ty, method).is_some()
+            }
+            Ty::Named(_) | Ty::Applied(..) => equality,
+            _ => true,
+        };
+        (!able).then(|| ty.clone())
     }
 
     /// Checks the arguments of a call through a `dyn` value or a function value, which has no declaration to look at.
@@ -6611,7 +6721,10 @@ pub(crate) fn expr_always_returns(expr: &Expr) -> bool {
 
 fn collection_method_requires_mut(receiver_ty: &Ty, method: &str) -> bool {
     match receiver_ty {
-        Ty::List(_) => matches!(method, "push" | "remove_at" | "set"),
+        Ty::List(_) => matches!(
+            method,
+            "push" | "remove_at" | "set" | "insert" | "pop" | "clear"
+        ),
         Ty::Map(_, _) => matches!(method, "set" | "remove"),
         Ty::Set(_) => matches!(method, "add" | "remove"),
         _ => false,
@@ -6764,9 +6877,11 @@ fn check_collection_method(
 /// The types of the values that a method of a collection, a channel, an `Option` or a `Result` stores or gives back.
 fn wanted_by_builtin(receiver_ty: &Ty, method: &str) -> Vec<Ty> {
     match (receiver_ty, method) {
-        (Ty::List(_) | Ty::Map(..) | Ty::Set(_), "push" | "set" | "add") => {
-            collection_method_expected_args(receiver_ty, method, None).unwrap_or_default()
-        }
+        (
+            Ty::List(_) | Ty::Map(..) | Ty::Set(_),
+            "push" | "set" | "add" | "insert" | "contains" | "index_of" | "concat" | "get"
+            | "contains_key" | "remove",
+        ) => collection_method_expected_args(receiver_ty, method, None).unwrap_or_default(),
         (Ty::Applied(name, args), "send") if name == "Channel" => args.clone(),
         (Ty::Applied(name, args), "unwrap_or") if matches!(name.as_str(), "Option" | "Result") => {
             args.iter().take(1).cloned().collect()
@@ -6783,7 +6898,20 @@ fn collection_method_expected_args(
     match (receiver_ty, method) {
         (Ty::List(_), "length" | "count") => Some(Vec::new()),
         (Ty::List(element), "push") => Some(vec![(**element).clone()]),
-        (Ty::List(_), "remove_at") => Some(vec![Ty::Int]),
+        (Ty::List(_), "remove_at" | "get") => Some(vec![Ty::Int]),
+        (
+            Ty::List(_),
+            "is_empty" | "first" | "last" | "reversed" | "sorted" | "sum" | "max" | "min" | "pop"
+            | "clear",
+        ) => Some(Vec::new()),
+        (Ty::List(element), "contains" | "index_of") => Some(vec![(**element).clone()]),
+        (Ty::List(_), "slice") => Some(vec![Ty::Int, Ty::Int]),
+        (Ty::List(_), "concat") => Some(vec![receiver_ty.clone()]),
+        (Ty::List(element), "insert") => Some(vec![Ty::Int, (**element).clone()]),
+        (Ty::List(element), "sorted_by") => Some(vec![Ty::Fn(
+            vec![(**element).clone()],
+            Box::new(Ty::Unknown),
+        )]),
         (Ty::List(element), "set") => Some(vec![Ty::Int, (**element).clone()]),
         (Ty::List(element), "join") if matches!(**element, Ty::String | Ty::Char) => {
             Some(vec![Ty::String])
@@ -7325,9 +7453,16 @@ fn collection_method_return_type(receiver_ty: &Ty, method: &str, arg_types: &[Ty
             Some(Ty::Fn(_, return_type)) => Ty::List(return_type.clone()),
             _ => Ty::List(Box::new(Ty::Unknown)),
         },
-        (Ty::List(elem), "filter") => Ty::List(elem.clone()),
-        (Ty::List(elem), "remove_at") => (**elem).clone(),
-        (Ty::List(_), "push" | "set") => Ty::Void,
+        (Ty::List(_), "filter" | "slice" | "concat" | "reversed" | "sorted" | "sorted_by") => {
+            receiver_ty.clone()
+        }
+        (Ty::List(elem), "remove_at" | "sum") => (**elem).clone(),
+        (Ty::List(_), "push" | "set" | "insert" | "clear") => Ty::Void,
+        (Ty::List(elem), "first" | "last" | "get" | "max" | "min" | "pop") => {
+            Ty::Applied("Option".to_string(), vec![(**elem).clone()])
+        }
+        (Ty::List(_), "index_of") => Ty::Applied("Option".to_string(), vec![Ty::Int]),
+        (Ty::List(_), "is_empty" | "contains") => Ty::Bool,
         (Ty::List(_), "join") => Ty::String,
         (Ty::List(_), "fold") => arg_types.first().cloned().unwrap_or(Ty::Unknown),
         (Ty::List(elem), "find") => Ty::Applied("Option".to_string(), vec![(**elem).clone()]),
@@ -8247,6 +8382,23 @@ const LIST_METHOD_NAMES: &[&str] = &[
     "find",
     "any",
     "all",
+    "is_empty",
+    "first",
+    "last",
+    "get",
+    "contains",
+    "index_of",
+    "slice",
+    "concat",
+    "reversed",
+    "sorted",
+    "sorted_by",
+    "sum",
+    "max",
+    "min",
+    "insert",
+    "pop",
+    "clear",
 ];
 const MAP_METHOD_NAMES: &[&str] = &[
     "count",

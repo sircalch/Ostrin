@@ -109,31 +109,7 @@ pub fn min_of<T: Ord>(items: List<T>) -> Option<T> {
     Some(best)
 }
 
-// Stable insertion sort: O(n^2) but allocation-light and fine for typical script-sized lists.
+// Stable: equal elements keep their order.
 pub fn sorted<T: Ord>(items: List<T>) -> List<T> {
-    mut out: List<T> = []
-    for item in items {
-        mut position = out.length()
-        while position > 0 and out[position - 1] > item {
-            position = position - 1
-        }
-        mut tail: List<T> = []
-        mut i = position
-        while i < out.length() {
-            tail.push(out[i])
-            i = i + 1
-        }
-        mut head: List<T> = []
-        mut j = 0
-        while j < position {
-            head.push(out[j])
-            j = j + 1
-        }
-        head.push(item)
-        for rest in tail {
-            head.push(rest)
-        }
-        out = head
-    }
-    out
+    items.sorted()
 }

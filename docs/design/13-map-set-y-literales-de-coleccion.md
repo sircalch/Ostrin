@@ -42,7 +42,32 @@ La API de `List<T>` queda así:
 List<T>:
     .push(value: T) -> Void
     .remove_at(index: Int) -> T
+    .insert(index: Int, value: T) -> Void
+    .pop() -> Option<T>
+    .clear() -> Void
 ```
+
+Los métodos que cambian la lista llevan un verbo y exigen `mut`. Los que devuelven otra llevan participio (`sorted`,
+`reversed`) y dejan la original como estaba:
+
+```text
+List<T>:
+    .is_empty() -> Bool
+    .get(index: Int) -> Option<T>        // None fuera de rango; xs[i] detiene el programa
+    .first() / .last() -> Option<T>
+    .contains(value: T) -> Bool          // T: Eq
+    .index_of(value: T) -> Option<Int>   // T: Eq
+    .slice(start: Int, end: Int) -> List<T>
+    .concat(other: List<T>) -> List<T>
+    .reversed() -> List<T>
+    .sorted() -> List<T>                 // T: Ord; estable
+    .sorted_by(key: fn(T) -> K) -> List<T>   // K: Ord; la clave se calcula una vez por elemento
+    .max() / .min() -> Option<T>         // T: Ord
+    .sum() -> T                          // números y cantidades
+```
+
+La suma de una lista vacía es el cero de su tipo. Si es de cantidades el programa se detiene, porque la lista no dice
+en qué unidad daría el cero.
 
 `remove_at` produce un error de ejecución si el índice es negativo o está fuera
 de rango; la operación no modifica la lista cuando falla.
