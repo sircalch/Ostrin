@@ -1,6 +1,6 @@
 # Ostrin — estado del proyecto y plan de avance
 
-*Actualización 2026-12-30 (4): una tarea nativa cancelada a mitad de una espera libera todo lo que tenía, y cancelar un `spawn_scope` ya no falla ni se cuelga con hilos del sistema. Cuentas: 369 ejemplos, 570 pruebas de integración.*
+*Actualización 2026-12-30 (4): una tarea nativa cancelada a mitad de una espera libera todo lo que tenía, y cancelar un `spawn_scope` ya no falla ni se cuelga con hilos del sistema. Cuentas: 369 ejemplos, 572 pruebas de integración.*
 
 *Actualización 2026-12-30 (3): las tareas se pausan mientras esperan, en el intérprete y en los programas nativos (nota 35). Cuentas: 369 ejemplos, 567 pruebas de integración.*
 
@@ -708,7 +708,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 570 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 572 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

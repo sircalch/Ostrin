@@ -29053,29 +29053,133 @@ fn main() -> Void {
 }
 "#;
 
-/// With system threads that program did not end: the parent waited for good, and two threads used the list of scopes.
+/// With system threads the first program did not end: the parent waited for good, and two threads used the list of
+/// scopes. In the second one, the parent and its child are both at the end of a scope when the cancellation comes.
 #[test]
 fn a_scope_can_be_cancelled_between_threads() {
-    let file = temp_source(
-        "scope_cancelled_between_threads",
-        SCOPE_CANCELLED_WHILE_JOINING,
-    );
-    let exe = temp_artifact("scope_cancelled_between_threads.exe");
-    let compile = run(&["--compile", "--native-threads", "--out", &exe, &file]);
-    if skip_if_no_c_compiler(&compile) {
-        return;
+    for (name, source) in [
+        (
+            "scope_cancelled_between_threads",
+            SCOPE_CANCELLED_WHILE_JOINING,
+        ),
+        (
+            "nested_scopes_cancelled_between_threads",
+            NESTED_SCOPES_CANCELLED,
+        ),
+    ] {
+        let file = temp_source(name, source);
+        let exe = temp_artifact(&format!("{name}.exe"));
+        let compile = run(&["--compile", "--native-threads", "--out", &exe, &file]);
+        if skip_if_no_c_compiler(&compile) {
+            return;
+        }
+        assert!(compile.status.success(), "{}", stderr(&compile));
+        for _ in 0..5 {
+            let native = Command::new(&exe).output().expect("run native program");
+            assert!(native.status.success(), "{name}: {}", stderr(&native));
+            assert_eq!(
+                stdout(&native).replace("\r\n", "\n"),
+                "0 true\n1 true\n2 true\nend\n",
+                "{name}"
+            );
+        }
+        let _ = fs::remove_file(&exe);
     }
-    assert!(compile.status.success(), "{}", stderr(&compile));
-    for _ in 0..5 {
-        let native = Command::new(&exe).output().expect("run native program");
-        assert!(native.status.success(), "{}", stderr(&native));
-        assert_eq!(
-            stdout(&native).replace("\r\n", "\n"),
-            "0 true\n1 true\n2 true\nend\n"
-        );
-    }
-    let _ = fs::remove_file(&exe);
 }
+
+/// Cancelling a task reaches the tasks of the scopes inside its scopes.
+#[test]
+fn cancelling_a_task_reaches_nested_scopes() {
+    assert_every_emitter_agrees(
+        "cancel_nested_scopes",
+        NESTED_SCOPES_CANCELLED,
+        "0 true\n1 true\n2 true\nend\n",
+    );
+}
+
+/// A task that is cancelled at the end of a scope stops there and releases the value of the scope. The interpreter
+/// went on with that value until the next statement.
+#[test]
+fn a_cancelled_scope_does_not_hand_out_its_value() {
+    assert_every_emitter_agrees(
+        "cancelled_scope_with_a_value",
+        r#"fn wait(c: Channel<Int>, ready: Channel<Int>) -> Int {
+    ready.send(1)
+    c.receive().unwrap_or(0)
+}
+
+fn text(c: Channel<Int>, ready: Channel<Int>, n: Int) -> String {
+    spawn_scope {
+        spawn { wait(c, ready) }
+        "text ${n}"
+    }
+}
+
+fn list(c: Channel<Int>, ready: Channel<Int>, n: Int) -> List<String> {
+    found = spawn_scope {
+        spawn { wait(c, ready) }
+        ["a${n}", "b${n}"]
+    }
+    print("never")
+    found
+}
+
+fn shared(c: Channel<Int>, ready: Channel<Int>, own: String) -> String {
+    spawn_scope {
+        spawn { wait(c, ready) }
+        own
+    }
+}
+
+fn main() -> Void {
+    for which in 0 until 4 {
+        never = channel<Int>()
+        ready = channel<Int>()
+        parent = spawn {
+            own = "own${which}"
+            if which == 0 { print(text(never, ready, which)) }
+            if which == 1 { print(list(never, ready, which).length()) }
+            if which == 2 { print(shared(never, ready, own)) }
+            if which == 3 { print(own + shared(never, ready, own) + text(never, ready, 9)) }
+            print("never ${own}")
+        }
+        ready.receive()
+        yield()
+        print("${which} ${parent.cancel()}")
+    }
+    print("end")
+}
+"#,
+        "0 true\n1 true\n2 true\n3 true\nend\n",
+    );
+}
+
+const NESTED_SCOPES_CANCELLED: &str = r#"fn main() -> Void {
+    for round in 0 until 3 {
+        never = channel<Int>()
+        ready = channel<Int>()
+        parent = spawn {
+            spawn_scope {
+                spawn {
+                    spawn_scope {
+                        spawn {
+                            held = "h${round}"
+                            ready.send(1)
+                            got = never.receive().unwrap_or(0)
+                            print("never printed ${held} ${got}")
+                        }
+                    }
+                }
+            }
+            print("never printed")
+        }
+        ready.receive()
+        for i in 0 until 200 { yield() }
+        print("${round} ${parent.cancel()}")
+    }
+    print("end")
+}
+"#;
 
 /// A channel holds what its items carry, also inside an option, an enum or a result.
 #[test]

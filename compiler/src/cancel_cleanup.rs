@@ -1031,15 +1031,117 @@ impl<'a> Structured<'a> {
                 Fate::Kept => return None,
             }
         }
-        // A new object that its block, or the function, hands out.
-        let last = block.statements.last()?;
-        let text = self.text(last).trim();
-        let returned = text.strip_prefix("return ");
-        (declared.is_new()
-            && last.kind == Kind::Simple
-            && (returned.is_some() || block.expression)
-            && returned.unwrap_or(text).trim_end_matches(';').trim() == name)
+        // Its block hands it out: follow it to the variables that get it, from block to block.
+        let mut handed = name;
+        for depth in (0..=level).rev() {
+            let block = path[depth].0;
+            let last = block.statements.last()?;
+            let text = self.text(last).trim();
+            let returned = text.strip_prefix("return ");
+            if last.kind != Kind::Simple
+                || (returned.is_none() && !block.expression)
+                || !self.same_value(block, returned.unwrap_or(text), handed)
+            {
+                if depth == level {
+                    return None;
+                }
+                break;
+            }
+            let receiver = (returned.is_none() && depth > 0)
+                .then(|| path[depth - 1])
+                .and_then(|(outer, index)| {
+                    let statement = &outer.statements[index];
+                    let declared = self.declaration(self.text(statement))?;
+                    self.whole_value(statement, &declared)?;
+                    Some((outer, index, declared.name))
+                });
+            let Some((outer, index, receiver)) = receiver else {
+                break;
+            };
+            match self.fate_in(outer, index + 1, receiver) {
+                Fate::Nothing => handed = receiver,
+                Fate::Released(release) => return Some(replace_word(&release, receiver, name)),
+                Fate::Kept => break,
+            }
+        }
+        // Nothing tells who releases it, but a new reference has no other owner yet.
+        self.has_new_reference(&path[level].0.statements[from], declared)
             .then(|| format!("ostrin_release((void*)({name}));"))
+    }
+
+    /// The statement expression that is all of the value of a declaration.
+    fn whole_value<'b>(
+        &self,
+        statement: &'b Statement,
+        declared: &Declaration<'_>,
+    ) -> Option<&'b CBlock> {
+        let value = declared.value?.trim();
+        let [block] = statement.blocks.as_slice() else {
+            return None;
+        };
+        let own = self.own_text(statement);
+        let around: String = own[own.find('=')? + 1..]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        (block.expression && value.starts_with("({") && around == "({});").then_some(block)
+    }
+
+    /// Whether a variable starts with a reference that was made for it, also in a statement expression.
+    fn has_new_reference(&self, statement: &Statement, declared: &Declaration<'_>) -> bool {
+        if declared.is_new() {
+            return true;
+        }
+        if !declared.ctype.ends_with('*') {
+            return false;
+        }
+        let Some(block) = self.whole_value(statement, declared) else {
+            return false;
+        };
+        self.gives_new_reference(block)
+    }
+
+    fn gives_new_reference(&self, block: &CBlock) -> bool {
+        let Some((last, before)) = block.statements.split_last() else {
+            return false;
+        };
+        if let [inner] = last.blocks.as_slice() {
+            let around: String = self
+                .own_text(last)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            return inner.expression && around == "({});" && self.gives_new_reference(inner);
+        }
+        let name = self.text(last).trim().trim_end_matches(';').trim();
+        let made = before.iter().rev().any(|statement| {
+            self.declaration(self.text(statement)).is_some_and(|inner| {
+                inner.name == name && self.has_new_reference(statement, &inner)
+            })
+        }) || before.iter().any(|statement| {
+            statement.kind == Kind::Simple
+                && statement.blocks.is_empty()
+                && self.retains(self.text(statement), name)
+        });
+        made && !before
+            .iter()
+            .any(|statement| self.last_change(statement, name) == Some(false))
+    }
+
+    /// Whether what a block hands out is the variable, maybe under other names.
+    fn same_value(&self, block: &CBlock, text: &str, name: &str) -> bool {
+        let mut text = text.trim_end_matches(';').trim();
+        for statement in block.statements.iter().rev() {
+            if text == name {
+                return true;
+            }
+            if let Some(declared) = self.declaration(self.text(statement)) {
+                if declared.name == text {
+                    text = declared.value.map_or("", str::trim);
+                }
+            }
+        }
+        text == name
     }
 
     /// Whether the variable has a reference after a statement that can change that: `Some(false)` when it released it.
@@ -1308,7 +1410,9 @@ impl Declaration<'_> {
         }
         let end = value.find(|c: char| !is_word(c)).unwrap_or(value.len());
         value[end..].starts_with('(')
-            && (value[..end].ends_with("_new_from_array") || value[..end].ends_with("_new"))
+            && (value[..end].ends_with("_new_from_array")
+                || value[..end].ends_with("_new")
+                || matches!(&value[..end], "ostrin_str_concat" | "ostrin_int_to_string"))
     }
 }
 
