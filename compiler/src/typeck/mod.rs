@@ -169,7 +169,8 @@ pub struct Checker {
     found_use: bool,
 }
 
-/// What the check of a function writes down, to go back to it.
+/// What the checks write down.
+#[derive(Default)]
 struct Findings {
     editor_bindings: Vec<EditorBinding>,
     editor_expressions: Vec<EditorExpression>,
@@ -601,36 +602,46 @@ impl Checker {
         self.check_function_with_body(f, extra_bounds, &f.body);
     }
 
-    fn findings(&self) -> Findings {
-        Findings {
-            editor_bindings: self.editor_bindings.clone(),
-            editor_expressions: self.editor_expressions.clone(),
-            expr_types: self.expr_types.clone(),
-            call_substs: self.call_substs.clone(),
-            literal_kinds: self.literal_kinds.clone(),
-            node_types: self.node_types.clone(),
-            call_substs_by_node: self.call_substs_by_node.clone(),
-            expected_types_by_node: self.expected_types_by_node.clone(),
-            dyn_sites: self.dyn_sites.clone(),
-            reported_nodes: self.reported_nodes.clone(),
-            mixed_literals: self.mixed_literals.clone(),
-            collection_bound_diagnostics: self.collection_bound_diagnostics.clone(),
-        }
+    fn swap_findings(&mut self, other: &mut Findings) {
+        use std::mem::swap;
+        swap(&mut self.editor_bindings, &mut other.editor_bindings);
+        swap(&mut self.editor_expressions, &mut other.editor_expressions);
+        swap(&mut self.expr_types, &mut other.expr_types);
+        swap(&mut self.call_substs, &mut other.call_substs);
+        swap(&mut self.literal_kinds, &mut other.literal_kinds);
+        swap(&mut self.node_types, &mut other.node_types);
+        swap(
+            &mut self.call_substs_by_node,
+            &mut other.call_substs_by_node,
+        );
+        swap(
+            &mut self.expected_types_by_node,
+            &mut other.expected_types_by_node,
+        );
+        swap(&mut self.dyn_sites, &mut other.dyn_sites);
+        swap(&mut self.reported_nodes, &mut other.reported_nodes);
+        swap(&mut self.mixed_literals, &mut other.mixed_literals);
+        swap(
+            &mut self.collection_bound_diagnostics,
+            &mut other.collection_bound_diagnostics,
+        );
     }
 
-    fn go_back_to(&mut self, findings: Findings) {
-        self.editor_bindings = findings.editor_bindings;
-        self.editor_expressions = findings.editor_expressions;
-        self.expr_types = findings.expr_types;
-        self.call_substs = findings.call_substs;
-        self.literal_kinds = findings.literal_kinds;
-        self.node_types = findings.node_types;
-        self.call_substs_by_node = findings.call_substs_by_node;
-        self.expected_types_by_node = findings.expected_types_by_node;
-        self.dyn_sites = findings.dyn_sites;
-        self.reported_nodes = findings.reported_nodes;
-        self.mixed_literals = findings.mixed_literals;
-        self.collection_bound_diagnostics = findings.collection_bound_diagnostics;
+    fn add_findings(&mut self, new: Findings) {
+        self.editor_bindings.extend(new.editor_bindings);
+        self.editor_expressions.extend(new.editor_expressions);
+        self.expr_types.extend(new.expr_types);
+        self.call_substs.extend(new.call_substs);
+        self.literal_kinds.extend(new.literal_kinds);
+        self.node_types.extend(new.node_types);
+        self.call_substs_by_node.extend(new.call_substs_by_node);
+        self.expected_types_by_node
+            .extend(new.expected_types_by_node);
+        self.dyn_sites.extend(new.dyn_sites);
+        self.reported_nodes.extend(new.reported_nodes);
+        self.mixed_literals.extend(new.mixed_literals);
+        self.collection_bound_diagnostics
+            .extend(new.collection_bound_diagnostics);
     }
 
     /// Checks a function, and again with what the uses of its function literals say of their parameters: in
@@ -653,17 +664,20 @@ impl Checker {
             if !std::mem::take(&mut self.found_use) || self.errors.len() > errors {
                 break;
             }
-            let before = self.findings();
-            let mixed = self.mixed_literals.len();
+            // The new check writes in empty tables: copying those of the whole program would cost more with each function.
+            let mixed = self.mixed_literals.len() - mixed_before;
+            let mut found = Findings::default();
+            self.swap_findings(&mut found);
+            self.check_function_once(f, extra_bounds, body);
+            self.swap_findings(&mut found);
+            if self.errors.len() > errors || found.mixed_literals.len() != mixed {
+                self.errors.truncate(errors);
+                break;
+            }
             self.editor_bindings.truncate(bindings);
             self.editor_expressions.truncate(expressions);
             self.mixed_literals.truncate(mixed_before);
-            self.check_function_once(f, extra_bounds, body);
-            if self.errors.len() > errors || self.mixed_literals.len() != mixed {
-                self.errors.truncate(errors);
-                self.go_back_to(before);
-                break;
-            }
+            self.add_findings(found);
         }
         self.found_use = false;
         self.literal_functions.clear();
