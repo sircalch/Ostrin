@@ -673,6 +673,9 @@ impl Emitter<'_> {
                 out.push_str(&format!("    {retain};\n"));
             }
         }
+        if let Some(release) = self.release_managed_value(name, ty) {
+            out.push_str(&crate::cancel_cleanup::owned_note(name, &release));
+        }
         if self.scopes.len() == 1 {
             if !self.owned_local(name) {
                 self.owned_locals.push((name.to_string(), ty.clone()));

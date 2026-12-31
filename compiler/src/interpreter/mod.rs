@@ -3044,7 +3044,10 @@ impl Interpreter {
                 let body_result = self.eval_block(block, env);
                 self.scope_groups.pop();
                 let result = match body_result {
-                    Ok(value) => self.drain_task_group(&group).map(|()| value),
+                    Ok(value) => self
+                        .drain_task_group(&group)
+                        .and_then(|()| self.check_task_cancellation())
+                        .map(|()| value),
                     Err(error) => {
                         // A cancelled or failed scope actively cancels its
                         // children before propagating the control flow error.

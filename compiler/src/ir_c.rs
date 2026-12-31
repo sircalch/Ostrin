@@ -5004,7 +5004,7 @@ fn emit_instruction(
                 helper.drop_env.as_deref().unwrap_or("NULL")
             ));
             out.push_str(&format!(
-                "    ostrin_register_task({task}, {task_name}_poll, {task_name}_cancel_adapter); ostrin_track_task_handle({task});\n"
+                "    ostrin_register_task({task}, {task_name}_poll, {task_name}_cancel_adapter);\n"
             ));
             out.push_str(&format!(
                 "#if defined(OSTRIN_NATIVE_THREADS)\n    {task_name}_start({task});\n#endif\n"
@@ -5566,6 +5566,81 @@ fn emit_instruction(
     Ok(())
 }
 
+/// The code of one instruction. In a program with tasks it also says what the function holds meanwhile, for
+/// `cancel_cleanup` to keep when a task can stop there.
+fn emit_block_instruction(
+    function: &IrFunction,
+    held: &HeldValues,
+    at: (usize, usize),
+    values: &Values,
+    known_functions: &FunctionNames,
+    methods: &MethodNames,
+    records: &RecordFields,
+    variants: &VariantFields,
+    dyn_methods: &DynTraitMethods,
+    dyn_implementations: &DynImplementations,
+    spawn_helpers: &SpawnHelpers,
+    closure_helpers: &ClosureHelpers,
+    helper: &mut HelperGenerator<'_>,
+    out: &mut String,
+) -> Bail<()> {
+    let instruction = &function.blocks[at.0].instructions[at.1];
+    let mut emit = |instruction: &IrInstr, out: &mut String| {
+        emit_instruction(
+            instruction,
+            values,
+            &function.name,
+            known_functions,
+            methods,
+            records,
+            variants,
+            dyn_methods,
+            dyn_implementations,
+            spawn_helpers,
+            closure_helpers,
+            helper,
+            out,
+        )
+    };
+    if !crate::cancel_cleanup::active() {
+        return emit(instruction, out);
+    }
+    let mut code = String::new();
+    emit(instruction, &mut code)?;
+    if !code.contains('(') {
+        out.push_str(&code);
+        return Ok(());
+    }
+    let mut notes = Vec::new();
+    for value in held.get(&at).into_iter().flatten() {
+        let ty = value_ty(values, *value)?;
+        let mut release = String::new();
+        if !crate::ownership::requires_management(&ty)
+            || emit(&IrInstr::Release { value: *value }, &mut release).is_err()
+            || release.trim().is_empty()
+        {
+            continue;
+        }
+        notes.push((
+            c_type(&ty, records)?,
+            value_code(values, *value)?,
+            release.replace("    ostrin_task_checkpoint();\n", ""),
+        ));
+    }
+    out.push_str(&crate::cancel_cleanup::mark_instruction(&code, &notes));
+    Ok(())
+}
+
+type HeldValues = HashMap<(usize, usize), Vec<ValueId>>;
+
+fn held_values(function: &IrFunction) -> HeldValues {
+    if crate::cancel_cleanup::active() {
+        crate::cancel_cleanup::owned_at_instructions(function)
+    } else {
+        HeldValues::new()
+    }
+}
+
 fn block_label(block: usize) -> String {
     format!("__ostrin_ir_bb{block}")
 }
@@ -5895,6 +5970,7 @@ fn build_spawn_helpers(
     }
 
     specs.sort_by_key(|(region, _)| std::cmp::Reverse(*region));
+    let held = held_values(function);
     let mut declarations = Vec::new();
     let mut helpers = Vec::with_capacity(specs.len());
     for (region, result_ty) in specs {
@@ -6091,11 +6167,12 @@ fn build_spawn_helpers(
             body.push_str(&format!("{}:\n", block_label(block.id)));
             let emitted =
                 emit_parallel_phis(&block.instructions, &helper_values, records, &mut body)?;
-            for instruction in &block.instructions[emitted..] {
-                emit_instruction(
-                    instruction,
+            for index in emitted..block.instructions.len() {
+                emit_block_instruction(
+                    function,
+                    &held,
+                    (block.id, index),
                     &helper_values,
-                    &function.name,
                     known_functions,
                     methods,
                     records,
@@ -6433,6 +6510,7 @@ pub fn generate_with_dyn_metadata(
         ));
     }
     out.push_str(&format!("    goto {};\n", block_label(function.entry)));
+    let held = held_values(function);
 
     for block in &function.blocks {
         if region_blocks.contains(&block.id) {
@@ -6440,11 +6518,12 @@ pub fn generate_with_dyn_metadata(
         }
         out.push_str(&format!("{}:\n", block_label(block.id)));
         let emitted = emit_parallel_phis(&block.instructions, &values, records, &mut out).ok()?;
-        for instruction in &block.instructions[emitted..] {
-            if emit_instruction(
-                instruction,
+        for index in emitted..block.instructions.len() {
+            if emit_block_instruction(
+                function,
+                &held,
+                (block.id, index),
                 &values,
-                &function.name,
                 known_functions,
                 methods,
                 records,
