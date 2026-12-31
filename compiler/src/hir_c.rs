@@ -253,9 +253,8 @@ impl Emitter<'_> {
             Ty::String => "String".to_string(),
             Ty::Void => "Void".to_string(),
             Ty::Named(n) => n.clone(),
-            Ty::Dyn(n) => format!("{n}_Dyn"),
-            // The legacy CType registry mangles DynTrait by its trait name,
-            // so use that same spelling for the shared list helper symbols.
+            // The CType registry mangles a `dyn Trait` by its trait name: the helpers that are shared use that spelling.
+            Ty::Dyn(n) => n.clone(),
             Ty::List(elem) if matches!(elem.as_ref(), Ty::Dyn(_)) => {
                 let Ty::Dyn(name) = elem.as_ref() else {
                     unreachable!()
@@ -513,6 +512,8 @@ impl Emitter<'_> {
             HirKind::Local(_) => true,
             // A field or element read from a temporary container is an owned value: the read retains it and releases the
             // container (see the Field and Index emitters), so consumers must treat it as fresh.
+            // A slice or a mask of an array is a new array.
+            HirKind::Index(obj, _) if is_array(&obj.ty) && is_array(&expr.ty) => false,
             HirKind::Field(obj, _) | HirKind::Index(obj, _) => Self::borrowed_expr(obj),
             // `?` lends the payload of a wrapper that someone else holds.
             HirKind::Try(inner, _) => Self::borrowed_expr(inner),
@@ -996,7 +997,7 @@ impl Emitter<'_> {
                 out.push_str("    }\n");
             }
             HirStmt::For { var, iter, body } => {
-                if let HirKind::Range(start, kind, end, None) = &iter.kind {
+                if let HirKind::Range(start, kind, end, step) = &iter.kind {
                     if start.ty != Ty::Int || end.ty != Ty::Int {
                         return Err(());
                     }
@@ -1004,8 +1005,18 @@ impl Emitter<'_> {
                     let cmp = if *kind == RangeKind::To { "<=" } else { "<" };
                     // The bounds are evaluated once, before the loop variable exists.
                     let (first, last) = (self.next_temp(), self.next_temp());
+                    let mut head = format!("int64_t {first} = {s}; int64_t {last} = {e};");
+                    let (test, next) = match step {
+                        Some(step) if step.ty == Ty::Int => {
+                            let (by, step) = (self.next_temp(), self.expr(step)?);
+                            head.push_str(&format!(" int64_t {by} = {step};"));
+                            crate::codegen::stepped_range(var, cmp, &last, &by)
+                        }
+                        Some(_) => return Err(()),
+                        None => (format!("{var} {cmp} {last}"), format!("{var}++")),
+                    };
                     out.push_str(&format!(
-                        "    {{ int64_t {first} = {s}; int64_t {last} = {e}; for (int64_t {var} = {first}; {var} {cmp} {last}; {var}++) {{\n"
+                        "    {{ {head} for (int64_t {var} = {first}; {test}; {next}) {{\n"
                     ));
                     let frame = self.begin_loop();
                     self.scopes.push(HashSet::from([var.clone()]));
@@ -2553,7 +2564,10 @@ impl Emitter<'_> {
         let temporary = match &recv.kind {
             HirKind::Call { .. } | HirKind::List(_) | HirKind::Set(_) | HirKind::Map(_) => true,
             HirKind::MethodCall { method, .. } => {
-                matches!(method.as_str(), "map" | "filter" | "keys" | "values")
+                matches!(
+                    method.as_str(),
+                    "map" | "filter" | "keys" | "values" | "to_list"
+                )
             }
             _ => false,
         };
@@ -2693,6 +2707,13 @@ impl Emitter<'_> {
         let index_temp = self.next_temp();
         let mut head =
             format!("({{ {recv_c} {list_temp} = {recv_code}; OstrinClosure {closure_temp} = ");
+        // A function that is made for this call is released after it, with the variables that it keeps.
+        let done = match args.last() {
+            Some(closure) if !Self::borrowed_expr(&closure.value) => {
+                format!("ostrin_release((void*)({closure_temp}).env); ")
+            }
+            _ => String::new(),
+        };
 
         match method {
             "map" => {
@@ -2723,7 +2744,7 @@ impl Emitter<'_> {
                     "{closure_code}; {out_name}* {out_temp} = {out_name}_new_from_array(NULL, 0); for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ {out_c} __hir_item = (({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}]); "
                 ));
                 head.push_str(&format!(
-                    "{out_name}_push({out_temp}, __hir_item);{release_item} }} {out_temp}; }})"
+                    "{out_name}_push({out_temp}, __hir_item);{release_item} }} {done}{out_temp}; }})"
                 ));
                 return Ok(head);
             }
@@ -2739,7 +2760,7 @@ impl Emitter<'_> {
                 let out_temp = self.next_temp();
                 let fn_type = self.closure_fn_type(params, ret)?;
                 head.push_str(&format!(
-                    "{closure_code}; {list_name}* {out_temp} = {list_name}_new_from_array(NULL, 0); for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ if ((({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}])) {list_name}_push({out_temp}, {list_temp}->items[{index_temp}]); }} {out_temp}; }})"
+                    "{closure_code}; {list_name}* {out_temp} = {list_name}_new_from_array(NULL, 0); for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ if ((({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}])) {list_name}_push({out_temp}, {list_temp}->items[{index_temp}]); }} {done}{out_temp}; }})"
                 ));
                 Ok(head)
             }
@@ -2763,7 +2784,7 @@ impl Emitter<'_> {
                 let acc_c = self.c_type(&e.ty)?;
                 let fn_type = self.closure_fn_type(params, ret)?;
                 head.push_str(&format!(
-                    "{closure_code}; {acc_c} __hir_acc = {accumulator}; for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ __hir_acc = (({fn_type}){closure_temp}.fn)({closure_temp}.env, __hir_acc, {list_temp}->items[{index_temp}]); }} __hir_acc; }})"
+                    "{closure_code}; {acc_c} __hir_acc = {accumulator}; for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ __hir_acc = (({fn_type}){closure_temp}.fn)({closure_temp}.env, __hir_acc, {list_temp}->items[{index_temp}]); }} {done}__hir_acc; }})"
                 ));
                 Ok(head)
             }
@@ -2784,7 +2805,7 @@ impl Emitter<'_> {
                 };
                 let fn_type = self.closure_fn_type(params, ret)?;
                 head.push_str(&format!(
-                    "{closure_code}; bool __hir_result = {initial}; for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ bool __hir_pred = (({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}]); if ({wanted}) {{ __hir_result = __hir_pred; break; }} }} __hir_result; }})"
+                    "{closure_code}; bool __hir_result = {initial}; for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ bool __hir_pred = (({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}]); if ({wanted}) {{ __hir_result = __hir_pred; break; }} }} {done}__hir_result; }})"
                 ));
                 Ok(head)
             }
@@ -2803,8 +2824,13 @@ impl Emitter<'_> {
                 let option_c = self.c_type(&e.ty)?;
                 let closure_code = self.expr(&closure.value)?;
                 let fn_type = self.closure_fn_type(params, ret)?;
+                // The result keeps the element, also when the list is gone.
+                let retain = self
+                    .retain_managed_value("__hir_found.value", elem)
+                    .map(|code| format!(" {code};"))
+                    .unwrap_or_default();
                 head.push_str(&format!(
-                    "{closure_code}; {option_c} __hir_found; memset(&__hir_found, 0, sizeof __hir_found); for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ if ((({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}])) {{ __hir_found.has = true; __hir_found.value = {list_temp}->items[{index_temp}]; break; }} }} __hir_found; }})"
+                    "{closure_code}; {option_c} __hir_found; memset(&__hir_found, 0, sizeof __hir_found); for (int64_t {index_temp} = 0; {index_temp} < {list_temp}->length; {index_temp}++) {{ if ((({fn_type}){closure_temp}.fn)({closure_temp}.env, {list_temp}->items[{index_temp}])) {{ __hir_found.has = true; __hir_found.value = {list_temp}->items[{index_temp}];{retain} break; }} }} {done}__hir_found; }})"
                 ));
                 Ok(head)
             }
@@ -2968,6 +2994,9 @@ impl Emitter<'_> {
             }
             "count" if args.is_empty() && e.ty == Ty::Int => {
                 Ok(format!("{name}_count({recv_code})"))
+            }
+            "to_list" if args.is_empty() && e.ty == Ty::List(elem.clone()) => {
+                Ok(format!("{name}_to_list({recv_code})"))
             }
             _ => Err(()),
         }
@@ -3265,6 +3294,10 @@ fn is_result(ty: &Ty) -> bool {
 
 fn is_list(ty: &Ty) -> bool {
     matches!(ty, Ty::List(_))
+}
+
+fn is_array(ty: &Ty) -> bool {
+    matches!(ty, Ty::Applied(name, _) if name == "Array")
 }
 
 fn is_map(ty: &Ty) -> bool {

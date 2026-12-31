@@ -19,7 +19,7 @@ fn main() -> Void {
     forwarded: List<dyn Shape> = pass_all(shapes)
     for shape in forwarded { print(shape.area()) }
     circles: List<Circle> = [Circle { radius: 1.0 }]
-    boxed_circles: List<dyn Shape> = circles
+    boxed_circles: List<dyn Shape> = [circles[0]]
     for shape in boxed_circles { print(shape.area()) }
     borrowed: Circle = Circle { radius: 4.0 }
     aliases: List<dyn Shape> = [borrowed]

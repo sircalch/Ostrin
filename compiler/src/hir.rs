@@ -29,7 +29,7 @@ pub struct HirProgram {
     /// types use `Ty::Named` for generic parameters and are instantiated when
     /// the IR sees a concrete `Record<Args>` type.
     pub record_fields: HashMap<String, Vec<(String, Ty)>>,
-    pub record_generics: HashMap<String, Vec<String>>,
+    pub type_generics: HashMap<String, Vec<String>>,
     /// Fields of each source enum variant in declaration order.  The IR keeps
     /// positional enum bindings indexed by constructor and field position so
     /// the C emitter can map them to its `f0`, `f1`, ... union members while
@@ -808,7 +808,7 @@ pub fn lower<'a>(items: &'a [Item], typed: &'a TypedProgram) -> HirProgram {
     };
     let mut arities = std::collections::HashMap::new();
     let mut record_fields = HashMap::new();
-    let mut record_generics = HashMap::new();
+    let mut type_generics = HashMap::new();
     let mut enum_variants = HashMap::new();
     for item in items {
         match item {
@@ -829,6 +829,10 @@ pub fn lower<'a>(items: &'a [Item], typed: &'a TypedProgram) -> HirProgram {
                 }
             }
             Item::Enum(e) => {
+                if !e.generics.is_empty() {
+                    let names = e.generics.iter().map(|g| g.name.clone()).collect();
+                    type_generics.insert(e.name.clone(), names);
+                }
                 for v in &e.variants {
                     signatures.variants.insert(
                         v.name.as_str(),
@@ -855,7 +859,7 @@ pub fn lower<'a>(items: &'a [Item], typed: &'a TypedProgram) -> HirProgram {
                         .map(|field| (field.name.clone(), crate::typeck::resolve_type(&field.ty)))
                         .collect(),
                 );
-                record_generics.insert(
+                type_generics.insert(
                     record.name.clone(),
                     record
                         .generics
@@ -1075,7 +1079,7 @@ pub fn lower<'a>(items: &'a [Item], typed: &'a TypedProgram) -> HirProgram {
         arities,
         iterator_items,
         record_fields,
-        record_generics,
+        type_generics,
         enum_variants,
     }
 }
@@ -2488,7 +2492,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
 
@@ -2511,7 +2515,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
 
@@ -2528,7 +2532,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
         let report = verify(&closed_program, &HashSet::new());
@@ -2554,7 +2558,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
 
@@ -2590,7 +2594,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
 

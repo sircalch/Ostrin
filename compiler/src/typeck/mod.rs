@@ -74,6 +74,16 @@ pub struct TypedProgram {
     /// semantic input to HIR lowering (for example, concrete-to-dyn boxing),
     /// not a backend guess based on C spellings.
     pub expected_types_by_node: HashMap<usize, Ty>,
+    /// The expressions of a concrete type that stand where a `dyn Trait` is expected, with that type, by address.
+    pub dyn_sites: HashMap<usize, Ty>,
+}
+
+/// A loop, for the checker.
+enum LoopKind {
+    /// `for` or `while`: it has no value.
+    Plain,
+    /// `loop`, with the type of what its `break`s give, once there is one.
+    Endless(Option<Ty>),
 }
 
 #[derive(Clone)]
@@ -126,6 +136,15 @@ pub struct Checker {
     node_types: HashMap<usize, Ty>,
     call_substs_by_node: HashMap<usize, CallSubst>,
     expected_types_by_node: HashMap<usize, Ty>,
+    dyn_sites: HashMap<usize, Ty>,
+    /// Expressions with an error that a second visit must not repeat.
+    reported_nodes: HashSet<usize>,
+    /// Literals whose values have different types, with the error to report if nothing makes them `dyn` values.
+    mixed_literals: Vec<(usize, TypeError)>,
+    /// The loops around the statement being checked, innermost last.
+    loops: Vec<LoopKind>,
+    /// The `dyn Trait` that the `if` about to be checked has to give.
+    wanted_dyn: Option<Ty>,
     call_node_stack: Vec<usize>,
     /// Copies of declarations checked in place of the original (impl methods
     /// with `Self` substituted, trait default bodies). `node_types` is keyed by
@@ -240,6 +259,11 @@ impl Checker {
             node_types: HashMap::new(),
             call_substs_by_node: HashMap::new(),
             expected_types_by_node: HashMap::new(),
+            dyn_sites: HashMap::new(),
+            reported_nodes: HashSet::new(),
+            mixed_literals: Vec::new(),
+            loops: Vec::new(),
+            wanted_dyn: None,
             call_node_stack: Vec::new(),
             checked_copies: Vec::new(),
             call_key_stack: Vec::new(),
@@ -264,7 +288,7 @@ impl Checker {
         self,
         items: &[Item],
     ) -> (Vec<TypeError>, Vec<EditorBinding>, Vec<EditorExpression>) {
-        let (errors, bindings, expressions, _, _, _, _, _, _) = self.check_all(items);
+        let (errors, bindings, expressions, _, _, _, _, _, _, _) = self.check_all(items);
         (errors, bindings, expressions)
     }
 
@@ -280,6 +304,7 @@ impl Checker {
             node_types,
             call_substs_by_node,
             expected_types_by_node,
+            dyn_sites,
         ) = self.check_all(items);
         TypedProgram {
             errors,
@@ -289,6 +314,7 @@ impl Checker {
             node_types,
             call_substs_by_node,
             expected_types_by_node,
+            dyn_sites,
         }
     }
 
@@ -304,6 +330,7 @@ impl Checker {
         HashMap<ExprKey, LitKind>,
         HashMap<usize, Ty>,
         HashMap<usize, CallSubst>,
+        HashMap<usize, Ty>,
         HashMap<usize, Ty>,
     ) {
         for item in items {
@@ -474,6 +501,16 @@ impl Checker {
             }
         }
         drop(copies);
+        for (_, error) in std::mem::take(&mut self.mixed_literals) {
+            let known = |other: &TypeError| {
+                other.message == error.message
+                    && other.span == error.span
+                    && other.source_file == error.source_file
+            };
+            if !self.errors.iter().any(known) {
+                self.errors.push(error);
+            }
+        }
         (
             self.errors,
             self.editor_bindings,
@@ -484,6 +521,7 @@ impl Checker {
             self.node_types,
             self.call_substs_by_node,
             self.expected_types_by_node,
+            self.dyn_sites,
         )
     }
 
@@ -967,6 +1005,143 @@ impl Checker {
         result
     }
 
+    /// Checks the body of a loop and gives the type of what the loop ends with, if a `break` of it does.
+    fn check_loop_body(&mut self, body: &Block, kind: LoopKind, scope: &mut Scope) -> Option<Ty> {
+        self.loops.push(kind);
+        self.check_block(body, scope);
+        match self.loops.pop() {
+            Some(LoopKind::Endless(ty)) => ty,
+            _ => None,
+        }
+    }
+
+    fn check_break(&mut self, ty: Ty, has_value: bool) {
+        let problem = match self.loops.last_mut() {
+            Some(LoopKind::Endless(slot)) => match slot.take() {
+                None => {
+                    *slot = Some(ty);
+                    None
+                }
+                Some(before) if compatible(&before, &ty) || compatible(&ty, &before) => {
+                    *slot = Some(refine_expected_type(&before, &ty));
+                    None
+                }
+                Some(before) => {
+                    let message = format!(
+                        "Every 'break' of a 'loop' gives the same type: this one gives '{}', and one before it '{}'.",
+                        ty.describe(),
+                        before.describe()
+                    );
+                    *slot = Some(before);
+                    Some(message)
+                }
+            },
+            Some(LoopKind::Plain) if has_value => Some(
+                "Only 'loop' has a value: a 'break' of 'for' or 'while' takes none.".to_string(),
+            ),
+            _ => None,
+        };
+        if let Some(message) = problem {
+            self.push("E1041", message);
+        }
+    }
+
+    /// Reports a `for` over a value of a known type that has no elements to go through.
+    fn check_can_iterate(&mut self, ty: &Ty, is_range: bool) {
+        let hint = match ty {
+            Ty::Int | Ty::Sized(_) if is_range => return,
+            _ if is_range && *ty != Ty::Unknown => {
+                self.push(
+                    "E1041",
+                    format!(
+                        "A range in 'for' counts whole numbers; this one is made of '{}'.",
+                        ty.describe()
+                    ),
+                );
+                return;
+            }
+            Ty::String => " Use '.chars()' to go through its characters.",
+            Ty::Map(..) => " Use '.keys()' or '.values()'.",
+            array if array_elem(array).is_some() => " Use '.to_list()'.",
+            Ty::Int => " Write a range, such as '0 until n'.",
+            Ty::Float
+            | Ty::Float32
+            | Ty::Sized(_)
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Void
+            | Ty::Quantity(_)
+            | Ty::TemperaturePoint
+            | Ty::Fn(..) => "",
+            Ty::Applied(name, _) if name == "Option" || name == "Result" => {
+                " Use 'match' to get what it holds."
+            }
+            _ if self.is_concrete_user_type(ty) => " Its type can implement 'Iterator'.",
+            _ => return,
+        };
+        self.push(
+            "E1041",
+            format!(
+                "Cannot go through a value of type '{}' with 'for'.{hint}",
+                ty.describe()
+            ),
+        );
+    }
+
+    /// The type of `object[index]`.
+    fn check_index(&mut self, object: Ty, index: &Ty, is_range: bool) -> Ty {
+        let hint = match &object {
+            Ty::Map(key, value) => {
+                if !compatible(key, index) {
+                    self.push(
+                        "E1041",
+                        format!(
+                            "The keys of this Map are '{}', got '{}'.",
+                            key.describe(),
+                            index.describe()
+                        ),
+                    );
+                }
+                return (**value).clone();
+            }
+            Ty::List(element) if !is_range => {
+                if !matches!(
+                    index,
+                    Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Unknown | Ty::Generic(_)
+                ) {
+                    self.push(
+                        "E1041",
+                        format!("A List is indexed with 'Int', got '{}'.", index.describe()),
+                    );
+                }
+                return (**element).clone();
+            }
+            // `a[lo until hi]` and `a[mask]` give a new array; `a[i]` an element.
+            array if array_elem(array).is_some() => {
+                return if is_range || array_elem(index) == Some(Ty::Bool) {
+                    object
+                } else {
+                    array_elem(array).unwrap()
+                };
+            }
+            Ty::List(_) => " with a range; go through it with 'for' or 'filter'",
+            Ty::String => "; use '.char_at(i)' or '.slice(start, end)'",
+            Ty::Set(_) => "; use '.contains(value)' or '.to_list()'",
+            Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_) | Ty::Bool | Ty::Char | Ty::Void => "",
+            Ty::Quantity(_) | Ty::TemperaturePoint | Ty::Fn(..) => "",
+            _ if self.is_concrete_user_type(&object) => "",
+            _ => return Ty::Unknown,
+        };
+        self.push(
+            "E1041",
+            format!(
+                "Cannot index a value of type '{}'{hint}.",
+                object.describe()
+            ),
+        );
+        Ty::Unknown
+    }
+
     fn check_stmt(&mut self, stmt: &Stmt, scope: &mut Scope) {
         match stmt {
             Stmt::Binding {
@@ -982,7 +1157,9 @@ impl Checker {
                 let declared_early = ty.as_ref().map(|t| self.resolve_type_in_context(t));
                 let value_ty = self.infer_expr_with_expected(
                     value,
-                    declared_early.as_ref().filter(|d| matches!(d, Ty::Fn(..))),
+                    declared_early
+                        .as_ref()
+                        .filter(|d| matches!(d, Ty::Fn(..) | Ty::Dyn(_))),
                     scope,
                 );
                 let final_ty = match ty {
@@ -1082,9 +1259,15 @@ impl Checker {
                 }
             }
             Stmt::Return(Some(e)) => {
-                let actual = self.infer_expr(e, scope);
+                let wanted = self.current_return_type.clone();
+                let actual = self.infer_expr_with_expected(
+                    e,
+                    wanted.as_ref().filter(|ty| matches!(ty, Ty::Dyn(_))),
+                    scope,
+                );
                 if let Some(expected) = self.current_return_type.clone() {
                     self.note_expected(e, &expected);
+                    self.note_dyn(e, &expected);
                 }
                 let adapted = match self.current_return_type.clone() {
                     Some(expected) => self.adapt_literals(e, &expected, &actual),
@@ -1117,10 +1300,13 @@ impl Checker {
                 }
             }
             Stmt::Continue => {}
-            Stmt::Break(Some(e)) => {
-                self.infer_expr(e, scope);
+            Stmt::Break(value) => {
+                let ty = match value {
+                    Some(e) => self.infer_expr(e, scope),
+                    None => Ty::Void,
+                };
+                self.check_break(ty, value.is_some());
             }
-            Stmt::Break(None) => {}
             Stmt::For {
                 pattern,
                 iter,
@@ -1147,9 +1333,14 @@ impl Checker {
                         }),
                     _ => None,
                 };
-                let elem_ty = iterator_element_type(&iter_ty)
-                    .or(user_iterator_item)
-                    .unwrap_or(iter_ty);
+                let is_range = matches!(iter.unlocated(), Expr::Range(..));
+                let elem_ty = match iterator_element_type(&iter_ty).or(user_iterator_item) {
+                    Some(elem) => elem,
+                    None => {
+                        self.check_can_iterate(&iter_ty, is_range);
+                        iter_ty
+                    }
+                };
                 self.editor_bindings.push(EditorBinding {
                     name: pattern.clone(),
                     type_name: elem_ty.describe(),
@@ -1160,7 +1351,7 @@ impl Checker {
                 });
                 let mut inner = scope.clone();
                 inner.insert(pattern.clone(), (elem_ty, false));
-                self.check_block(body, &mut inner);
+                self.check_loop_body(body, LoopKind::Plain, &mut inner);
             }
             Stmt::While { cond, body } => {
                 let cond_ty = self.infer_expr(cond, scope);
@@ -1174,7 +1365,7 @@ impl Checker {
                     );
                 }
                 let mut inner = scope.clone();
-                self.check_block(body, &mut inner);
+                self.check_loop_body(body, LoopKind::Plain, &mut inner);
             }
             Stmt::FieldAssign { target, value } => {
                 let target_ty = self.infer_expr(target, scope);
@@ -2059,6 +2250,10 @@ impl Checker {
         if ty_contains_unknown(expected) {
             return;
         }
+        self.note_dyn_contents(expr, expected);
+        if let Ty::Dyn(trait_name) = expected {
+            self.check_implements(expr, trait_name);
+        }
         match expr {
             Expr::Located(inner, range) => {
                 let key = ExprKey {
@@ -2081,8 +2276,134 @@ impl Checker {
         }
     }
 
+    /// Records that `expr`, of a concrete type, stands where `expected` is a `dyn Trait`. The parts of an `if`, a `match`
+    /// or a block are recorded one by one.
+    fn note_dyn(&mut self, expr: &Expr, expected: &Ty) {
+        let inner = expr.unlocated();
+        let concrete = self
+            .node_types
+            .get(&(inner as *const Expr as usize))
+            .is_some_and(|ty| matches!(ty, Ty::Named(_) | Ty::Applied(..)));
+        let branches = matches!(inner, Expr::If(..) | Expr::Match(..) | Expr::Block(_));
+        if concrete && !branches && matches!(expected, Ty::Dyn(_)) {
+            self.dyn_sites
+                .insert(inner as *const Expr as usize, expected.clone());
+        }
+    }
+
+    /// Reports a value that stands where a `dyn Trait` is expected and has a type without that trait.
+    fn check_implements(&mut self, expr: &Expr, trait_name: &str) {
+        let inner = expr.unlocated();
+        if matches!(inner, Expr::If(..) | Expr::Match(..) | Expr::Block(_)) {
+            return;
+        }
+        let node = inner as *const Expr as usize;
+        let Some(actual) = self.node_types.get(&node).cloned() else {
+            return;
+        };
+        if matches!(actual, Ty::Dyn(_) | Ty::Unknown)
+            || self.type_satisfies_trait(&actual, trait_name)
+            || !self.reported_nodes.insert(node)
+        {
+            return;
+        }
+        self.push(
+            "E1041",
+            format!(
+                "'{}' cannot be a 'dyn {trait_name}': it has no 'impl {trait_name} for {}'.",
+                actual.describe(),
+                actual.describe()
+            ),
+        );
+    }
+
+    /// The values of a literal must have one type. The error waits until the end of the check: where a `List<dyn Trait>` is
+    /// expected, which is not known yet, `[Circle { … }, Square { … }]` is right.
+    fn check_one_type(&mut self, literal: &Expr, what: &str, element: &Ty, found: &[Ty]) {
+        let Some(other) = found.iter().find(|ty| !compatible(element, ty)) else {
+            return;
+        };
+        let node = literal.unlocated() as *const Expr as usize;
+        self.mixed_literals.retain(|(known, _)| *known != node);
+        self.push(
+            "E1041",
+            format!(
+                "The {what} of a literal must have one type, but these are '{}' and '{}'.",
+                element.describe(),
+                other.describe()
+            ),
+        );
+        let error = self.errors.pop().expect("just pushed");
+        self.mixed_literals.push((node, error));
+    }
+
+    /// A `List<dyn Trait>` holds other values than a `List<Circle>`, and one list cannot be both: something else could put
+    /// a `Square` in it. A literal takes the type that is expected, and its elements become `dyn` one by one; any other
+    /// value has to have that type already.
+    fn note_dyn_contents(&mut self, expr: &Expr, expected: &Ty) {
+        if !holds_dyn(expected) {
+            return;
+        }
+        let inner = expr.unlocated();
+        let mut each = |items: &mut dyn Iterator<Item = &Expr>, element: &Ty| {
+            for item in items {
+                self.note_dyn(item, element);
+                self.note_expected(item, element);
+            }
+        };
+        match (inner, expected) {
+            (Expr::ListLiteral(items), Ty::List(element))
+            | (Expr::SetLiteral(items), Ty::Set(element)) => each(&mut items.iter(), element),
+            (Expr::MapLiteral(entries), Ty::Map(_, value)) => {
+                each(&mut entries.iter().map(|(_, value)| value), value)
+            }
+            // The parts of these say what they are.
+            (
+                Expr::If(..)
+                | Expr::Match(..)
+                | Expr::Block(_)
+                | Expr::RecordLiteral(..)
+                | Expr::GenericRecordLiteral(..),
+                _,
+            ) => return,
+            (Expr::Ident(name), _) if self.variant_owners.contains_key(name) => return,
+            (Expr::Call(callee, _), _) | (Expr::GenericCall(callee, _, _), _)
+                if matches!(callee.unlocated(), Expr::Ident(name)
+                    if self.variant_owners.contains_key(name)
+                        || matches!(name.as_str(), "Some" | "Ok" | "Err")) =>
+            {
+                return
+            }
+            _ => {
+                let actual = self
+                    .node_types
+                    .get(&(inner as *const Expr as usize))
+                    .cloned();
+                if let Some(actual) = actual.filter(|actual| wrong_dyn_contents(expected, actual)) {
+                    if self.reported_nodes.insert(inner as *const Expr as usize) {
+                        self.push(
+                            "E1041",
+                            format!(
+                                "A '{}' is not a '{}': make a new one with the values.",
+                                actual.describe(),
+                                expected.describe()
+                            ),
+                        );
+                    }
+                }
+                return;
+            }
+        }
+        self.mixed_literals
+            .retain(|(node, _)| *node != inner as *const Expr as usize);
+        self.set_node_type_layers(expr, expected);
+        self.node_types
+            .insert(inner as *const Expr as usize, expected.clone());
+    }
+
     fn note_expected_block(&mut self, block: &Block, expected: &Ty) {
         if let Some(tail) = &block.tail {
+            self.note_dyn(tail, expected);
             self.note_expected(tail, expected);
         }
     }
@@ -2153,6 +2474,7 @@ impl Checker {
                     if let Some(field_ty) = index.and_then(|i| field_types.get(i)) {
                         let field_ty =
                             resolve_type_with_type_subst(field_ty, &subst, &HashMap::new());
+                        self.note_dyn(value, &field_ty);
                         if let Ty::Dyn(_) = field_ty {
                             self.expected_types_by_node
                                 .insert(value as *const Expr as usize, field_ty.clone());
@@ -2412,20 +2734,11 @@ impl Checker {
             Expr::Index(obj, idx) => {
                 let index_ty = self.infer_expr(idx, scope);
                 let is_range = matches!(idx.unlocated(), Expr::Range(..));
-                match self.infer_expr(obj, scope) {
-                    Ty::List(t) => *t,
-                    // `a[lo until hi]` and `a[mask]` give a new array; `a[i]` an element.
-                    array
-                        if array_elem(&array).is_some()
-                            && (is_range || array_elem(&index_ty) == Some(Ty::Bool)) =>
-                    {
-                        array
-                    }
-                    array if array_elem(&array).is_some() => array_elem(&array).unwrap(),
-                    _ => Ty::Unknown,
-                }
+                let object = self.infer_expr(obj, scope);
+                self.check_index(object, &index_ty, is_range)
             }
             Expr::If(cond, then_block, else_block) => {
+                let wanted = self.wanted_dyn.take();
                 let cond_ty = self.infer_expr(cond, scope);
                 if !compatible(&Ty::Bool, &cond_ty) {
                     self.push(
@@ -2434,11 +2747,19 @@ impl Checker {
                     );
                 }
                 let mut then_scope = scope.clone();
-                let then_ty = self.check_block(then_block, &mut then_scope);
+                let then_ty =
+                    self.check_block_expecting(then_block, &mut then_scope, wanted.as_ref());
                 match else_block {
                     Some(b) => {
                         let mut else_scope = scope.clone();
-                        let else_ty = self.check_block(b, &mut else_scope);
+                        let else_ty =
+                            self.check_block_expecting(b, &mut else_scope, wanted.as_ref());
+                        // Two types that implement the expected trait.
+                        if let Some(wanted) = wanted {
+                            if compatible(&wanted, &then_ty) && compatible(&wanted, &else_ty) {
+                                return wanted;
+                            }
+                        }
                         if compatible(&then_ty, &else_ty) {
                             if then_ty == Ty::Unknown {
                                 else_ty
@@ -2467,19 +2788,33 @@ impl Checker {
             Expr::Lambda(params, body) => self.infer_lambda(params, body, None, None, scope),
             Expr::ListLiteral(items) => {
                 let mut elem = Ty::Unknown;
+                let mut found = Vec::with_capacity(items.len());
                 for it in items {
                     let t = self.infer_expr(it, scope);
                     // `[None, Some(1)]`: a later element fills what the first ones leave open.
                     elem = refine_expected_type(&elem, &t);
+                    found.push(t);
+                }
+                self.check_one_type(expr, "values", &elem, &found);
+                for it in items {
+                    self.note_dyn(it, &elem);
+                    self.note_expected(it, &elem);
                 }
                 Ty::List(Box::new(elem))
             }
             Expr::SetLiteral(items) => {
                 let mut elem = Ty::Unknown;
+                let mut found = Vec::with_capacity(items.len());
                 for it in items {
                     let t = self.infer_expr(it, scope);
                     // `[None, Some(1)]`: a later element fills what the first ones leave open.
                     elem = refine_expected_type(&elem, &t);
+                    found.push(t);
+                }
+                self.check_one_type(expr, "values", &elem, &found);
+                for it in items {
+                    self.note_dyn(it, &elem);
+                    self.note_expected(it, &elem);
                 }
                 let ty = Ty::Set(Box::new(elem));
                 self.validate_collection_bounds(&ty);
@@ -2516,15 +2851,20 @@ impl Checker {
             Expr::MapLiteral(pairs) => {
                 let mut key = Ty::Unknown;
                 let mut value = Ty::Unknown;
+                let (mut keys, mut values) = (Vec::new(), Vec::new());
                 for (k, v) in pairs {
                     let kt = self.infer_expr(k, scope);
                     let vt = self.infer_expr(v, scope);
-                    if key == Ty::Unknown {
-                        key = kt;
-                    }
-                    if value == Ty::Unknown {
-                        value = vt;
-                    }
+                    key = refine_expected_type(&key, &kt);
+                    value = refine_expected_type(&value, &vt);
+                    keys.push(kt);
+                    values.push(vt);
+                }
+                self.check_one_type(expr, "keys", &key, &keys);
+                self.check_one_type(expr, "values", &value, &values);
+                for (_, v) in pairs {
+                    self.note_dyn(v, &value);
+                    self.note_expected(v, &value);
                 }
                 let ty = Ty::Map(Box::new(key), Box::new(value));
                 self.validate_collection_bounds(&ty);
@@ -2737,8 +3077,9 @@ impl Checker {
             }
             Expr::Loop(block) => {
                 let mut inner = scope.clone();
-                self.check_block(block, &mut inner);
-                Ty::Unknown
+                // Without a `break` nothing comes after the loop: it fits wherever a value is expected.
+                self.check_loop_body(block, LoopKind::Endless(None), &mut inner)
+                    .unwrap_or(Ty::Unknown)
             }
             Expr::RecordLiteral(name, fields) => {
                 self.check_record_literal(name, fields, None, scope)
@@ -2783,7 +3124,9 @@ impl Checker {
                     }
                 }
                 let mut inner = scope.clone();
+                let loops = std::mem::take(&mut self.loops);
                 let result_ty = self.check_block(block, &mut inner);
+                self.loops = loops;
                 if self.carries_weak(&result_ty) {
                     self.push(
                         "E1058",
@@ -3703,6 +4046,7 @@ impl Checker {
                         );
                     }
                 }
+                self.check_comparable(op, &lt, &rt);
                 Ty::Bool
             }
             And | Or => {
@@ -3718,6 +4062,52 @@ impl Checker {
                 }
                 Ty::Bool
             }
+        }
+    }
+
+    /// Reports a comparison of two values of a user type that says nothing about how to compare them.
+    fn check_comparable(&mut self, op: BinOp, left: &Ty, right: &Ty) {
+        let family = |ty: &Ty| match ty {
+            Ty::Int | Ty::Float => Some("a number"),
+            Ty::String => Some("a String"),
+            Ty::Char => Some("a Char"),
+            Ty::Bool => Some("a Bool"),
+            _ => None,
+        };
+        if let (Some(one), Some(other)) = (family(left), family(right)) {
+            if one != other {
+                self.push(
+                    "E1041",
+                    format!("Cannot compare {one} with {other}: they are different types."),
+                );
+            }
+            return;
+        }
+        let (Ty::Named(name), true) = (left, left == right) else {
+            return;
+        };
+        if !self.is_concrete_user_type(left) {
+            return;
+        }
+        let equality = matches!(op, BinOp::Eq | BinOp::NotEq);
+        let (derive, method) = if equality {
+            ("Eq", "equals")
+        } else {
+            ("Ord", "compare")
+        };
+        let derived = self
+            .record_derives
+            .get(name)
+            .or_else(|| self.enum_derives.get(name))
+            .is_some_and(|traits| traits.iter().any(|given| given == derive));
+        if !derived && self.operator_method_return(left, method).is_none() {
+            self.push(
+                "E1041",
+                format!(
+                    "Values of type '{name}' cannot be compared with '{}': add 'derives {derive}' to '{name}' or implement '{derive}' for it.",
+                    operator_symbol(op)
+                ),
+            );
         }
     }
 
@@ -4002,10 +4392,14 @@ impl Checker {
             }
             return ty;
         }
+        if let (Expr::If(_, _, Some(_)), Some(Ty::Dyn(_))) = (expr.unlocated(), expected) {
+            self.wanted_dyn = expected.cloned();
+        }
         let inferred = self.infer_expr(expr, scope);
         let Some(expected) = expected else {
             return inferred;
         };
+        self.note_dyn_contents(expr, expected);
         let refined = refine_expected_type(&inferred, expected);
         if refined != inferred {
             if matches!(expected, Ty::Dyn(_)) {
@@ -4052,13 +4446,73 @@ impl Checker {
             inner.insert(parameter.clone(), (parameter_type, false));
         }
         let previous_return_type = self.current_return_type.take();
+        let loops = std::mem::take(&mut self.loops);
         let ret = self.check_block_expecting(
             body,
             &mut inner,
             expected_ret.filter(|r| !matches!(r, Ty::Unknown)),
         );
         self.current_return_type = previous_return_type;
+        self.loops = loops;
         Ty::Fn(parameter_types, Box::new(ret))
+    }
+
+    /// The type of the function that argument `index` has to be, as far as the arguments with a known type tell it. The
+    /// parts that they do not tell are unknown.
+    fn expected_function(
+        &self,
+        params: &[Param],
+        generics: &[GenericParam],
+        explicit: Option<&[Type]>,
+        (args, known): (&[Arg], &[Ty]),
+        index: usize,
+    ) -> Option<Ty> {
+        let param_of = |index: usize| match &args[index] {
+            Arg::Positional(_) => params.get(index),
+            Arg::Named(name, _) => params.iter().find(|param| param.name == *name),
+        };
+        let Type::Fn(inputs, output) = &param_of(index)?.ty else {
+            return None;
+        };
+        let (dimensions, types): (Vec<_>, Vec<_>) = generics
+            .iter()
+            .partition(|generic| generic.bounds.iter().any(|bound| bound == "Dimension"));
+        let names = |of: &[&GenericParam]| -> HashSet<String> {
+            of.iter().map(|generic| generic.name.clone()).collect()
+        };
+        let (dimensions, types) = (names(&dimensions), names(&types));
+        let (mut found, mut found_dimensions) = (HashMap::new(), HashMap::new());
+        for (generic, ty) in generics.iter().zip(explicit.unwrap_or_default()) {
+            if types.contains(&generic.name) {
+                found.insert(generic.name.clone(), self.resolve_type_in_context(ty));
+            }
+        }
+        for (position, ty) in known.iter().enumerate() {
+            let Some(param) = param_of(position).filter(|_| *ty != Ty::Unknown) else {
+                continue;
+            };
+            // What does not fit is reported when the whole call is checked.
+            let _ = unify_generic_type(&param.ty, ty, &types, &mut found);
+            let _ = bind_nested_dimensions(&param.ty, ty, &dimensions, &mut found_dimensions);
+        }
+        let open: HashSet<String> = generics
+            .iter()
+            .map(|generic| generic.name.clone())
+            .filter(|name| !found.contains_key(name) && !found_dimensions.contains_key(name))
+            .collect();
+        let resolved = |ty: &Type| {
+            if type_mentions(ty, &open) {
+                Ty::Unknown
+            } else if generics.is_empty() {
+                self.resolve_type_in_context(ty)
+            } else {
+                resolve_type_with_type_subst(ty, &found, &found_dimensions)
+            }
+        };
+        Some(Ty::Fn(
+            inputs.iter().map(resolved).collect(),
+            Box::new(resolved(output)),
+        ))
     }
 
     fn check_call(
@@ -4078,43 +4532,69 @@ impl Checker {
             None
         };
 
-        let mut arg_types = Vec::with_capacity(args.len());
-        for (index, arg) in args.iter().enumerate() {
-            let expected = member_receiver.as_ref().and_then(|(receiver_ty, method)| {
-                collection_method_expected_args(receiver_ty, method, arg_types.first())
-                    .or_else(|| option_result_method_expected_args(receiver_ty, method))
-                    .and_then(|expected_args| expected_args.get(index).cloned())
-            });
-            let expr = match arg {
-                Arg::Positional(e) | Arg::Named(_, e) => e,
-            };
-            // A function-typed parameter of a plain (non-generic) user function tells a lambda argument its types.
-            let expected = expected.or_else(|| {
-                let Expr::Ident(name) = callee.unlocated() else {
-                    return None;
-                };
-                if scope.contains_key(name) {
-                    return None;
-                }
-                let sig = self.functions.get(name)?.clone();
-                if !sig.generics.is_empty() {
-                    return None;
-                }
-                let param = match arg {
-                    Arg::Positional(_) => sig.params.get(index)?,
-                    Arg::Named(n, _) => sig.params.iter().find(|p| &p.name == n)?,
-                };
-                Some(self.resolve_type_in_context(&param.ty)).filter(|t| matches!(t, Ty::Fn(..)))
-            });
-            arg_types.push(self.infer_expr_with_expected(expr, expected.as_ref(), scope));
-        }
-
         let arg_exprs: Vec<&Expr> = args
             .iter()
             .map(|arg| match arg {
                 Arg::Positional(e) | Arg::Named(_, e) => e,
             })
             .collect();
+        // Function literals come last: the other arguments say what the type parameters are.
+        let mut arg_types = vec![Ty::Unknown; args.len()];
+        let is_lambda = |e: &Expr| matches!(e.unlocated(), Expr::Lambda(..));
+        let (last, first): (Vec<usize>, Vec<usize>) =
+            (0..args.len()).partition(|index| is_lambda(arg_exprs[*index]));
+        for index in first.into_iter().chain(last) {
+            let expected = member_receiver
+                .as_ref()
+                .and_then(|(receiver_ty, method)| {
+                    collection_method_expected_args(receiver_ty, method, arg_types.first())
+                        .or_else(|| option_result_method_expected_args(receiver_ty, method))
+                        .and_then(|expected_args| expected_args.get(index).cloned())
+                })
+                .or_else(|| {
+                    let known = (args, arg_types.as_slice());
+                    if let Some((receiver_ty, method)) = &member_receiver {
+                        let mut found = self.concrete_method_candidate(receiver_ty, method)?;
+                        for param in &mut found.params {
+                            replace_self_type(&mut param.ty, &found.owner);
+                            substitute_impl_type_parameters(
+                                &mut param.ty,
+                                &found.impl_substitutions,
+                            );
+                        }
+                        let params = found.params.get(1..)?;
+                        return self.expected_function(
+                            params,
+                            &found.generics,
+                            explicit_type_args,
+                            known,
+                            index,
+                        );
+                    }
+                    let Expr::Ident(name) = callee.unlocated() else {
+                        return None;
+                    };
+                    match scope.get(name) {
+                        Some((Ty::Fn(params, _), _)) => params
+                            .get(index)
+                            .cloned()
+                            .filter(|ty| matches!(ty, Ty::Fn(..))),
+                        Some(_) => None,
+                        None => {
+                            let sig = self.functions.get(name)?;
+                            self.expected_function(
+                                &sig.params,
+                                &sig.generics,
+                                explicit_type_args,
+                                known,
+                                index,
+                            )
+                        }
+                    }
+                });
+            arg_types[index] =
+                self.infer_expr_with_expected(arg_exprs[index], expected.as_ref(), scope);
+        }
 
         // A local binding (such as a function-typed parameter) shadows global functions and
         // built-ins of the same name; it is called through its value below.
@@ -4204,6 +4684,13 @@ impl Checker {
                     .and_then(|decl| decl.methods.iter().find(|m| m.name == *method))
                     .cloned();
                 if let Some(signature) = signature {
+                    let wanted: Vec<Ty> = signature
+                        .params
+                        .iter()
+                        .skip(1)
+                        .map(|param| self.resolve_type_in_context(&param.ty))
+                        .collect();
+                    self.check_value_arguments(method, &wanted, &arg_types, &arg_exprs);
                     return self.resolve_type_in_context(&signature.return_type);
                 }
             }
@@ -4269,6 +4756,13 @@ impl Checker {
             {
                 return return_type;
             }
+            for (expected, value) in wanted_by_builtin(&receiver_ty, method)
+                .iter()
+                .zip(&arg_exprs)
+            {
+                self.note_dyn(value, expected);
+                self.note_expected(value, expected);
+            }
             if let Some(return_type) =
                 check_collection_method(&receiver_ty, method, &arg_types, &mut self.errors)
             {
@@ -4333,10 +4827,48 @@ impl Checker {
                             args.len()
                         ),
                     );
+                } else {
+                    self.check_value_arguments("function value", &params, &arg_types, &arg_exprs);
                 }
                 *ret
             }
             _ => Ty::Unknown,
+        }
+    }
+
+    /// Checks the arguments of a call through a `dyn` value or a function value, which has no declaration to look at.
+    fn check_value_arguments(
+        &mut self,
+        callee: &str,
+        wanted: &[Ty],
+        actual: &[Ty],
+        exprs: &[&Expr],
+    ) {
+        if wanted.len() != actual.len() {
+            self.push(
+                "E1042",
+                format!(
+                    "Method '{callee}' expects {} argument(s), got {}.",
+                    wanted.len(),
+                    actual.len()
+                ),
+            );
+            return;
+        }
+        for ((expected, actual), expr) in wanted.iter().zip(actual).zip(exprs) {
+            let adapted = self.adapt_literals(expr, expected, actual);
+            self.note_dyn(expr, expected);
+            self.note_expected(expr, expected);
+            if !adapted && !ty_mentions_generic(expected) && !compatible(expected, actual) {
+                self.push(
+                    "E1041",
+                    format!(
+                        "Argument for '{callee}' expects '{}', got '{}'.",
+                        expected.describe(),
+                        actual.describe()
+                    ),
+                );
+            }
         }
     }
 
@@ -5048,6 +5580,9 @@ impl Checker {
                 Some(expr) => self.adapt_literals(expr, expected, actual),
                 None => false,
             };
+            if let Some(expr) = arg_exprs.get(index) {
+                self.note_expected(expr, expected);
+            }
             if !adapted && !compatible(expected, actual) {
                 self.push(
                     "E1042",
@@ -6226,6 +6761,20 @@ fn check_collection_method(
     ))
 }
 
+/// The types of the values that a method of a collection, a channel, an `Option` or a `Result` stores or gives back.
+fn wanted_by_builtin(receiver_ty: &Ty, method: &str) -> Vec<Ty> {
+    match (receiver_ty, method) {
+        (Ty::List(_) | Ty::Map(..) | Ty::Set(_), "push" | "set" | "add") => {
+            collection_method_expected_args(receiver_ty, method, None).unwrap_or_default()
+        }
+        (Ty::Applied(name, args), "send") if name == "Channel" => args.clone(),
+        (Ty::Applied(name, args), "unwrap_or") if matches!(name.as_str(), "Option" | "Result") => {
+            args.iter().take(1).cloned().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn collection_method_expected_args(
     receiver_ty: &Ty,
     method: &str,
@@ -6268,7 +6817,7 @@ fn collection_method_expected_args(
         (Ty::Map(_, _), "values") => Some(Vec::new()),
         (Ty::Map(key, _), "get" | "remove") => Some(vec![(**key).clone()]),
         (Ty::Map(key, value), "set") => Some(vec![(**key).clone(), (**value).clone()]),
-        (Ty::Set(_), "count") => Some(Vec::new()),
+        (Ty::Set(_), "count" | "to_list") => Some(Vec::new()),
         (Ty::Set(element), "contains" | "add" | "remove") => Some(vec![(**element).clone()]),
         _ => None,
     }
@@ -6793,6 +7342,7 @@ fn collection_method_return_type(receiver_ty: &Ty, method: &str, arg_types: &[Ty
         (Ty::Map(_, _), "set") => Ty::Void,
         (Ty::Set(_), "count") => Ty::Int,
         (Ty::Set(_), "contains") => Ty::Bool,
+        (Ty::Set(element), "to_list") => Ty::List(element.clone()),
         (Ty::Set(_), "add" | "remove") => Ty::Void,
         _ => Ty::Unknown,
     }
@@ -7152,7 +7702,8 @@ fn type_from_dimension(d: &Dimension) -> Type {
     result.unwrap_or_else(|| Type::Named("Dimensionless".to_string(), Vec::new()))
 }
 
-fn type_from_ty(ty: &Ty) -> Type {
+/// The type that a program writes for `ty`.
+pub(crate) fn type_from_ty(ty: &Ty) -> Type {
     match ty {
         Ty::Int => Type::Named("Int".to_string(), Vec::new()),
         Ty::Float => Type::Named("Float".to_string(), Vec::new()),
@@ -7162,7 +7713,10 @@ fn type_from_ty(ty: &Ty) -> Type {
         Ty::Void => Type::Named("Void".to_string(), Vec::new()),
         Ty::Quantity(dimension) => Type::Named(
             "Quantity".to_string(),
-            vec![Type::Named(dim_to_string(dimension), Vec::new())],
+            vec![match is_open_type(ty) {
+                true => type_from_dimension(dimension),
+                false => Type::Named(dim_to_string(dimension), Vec::new()),
+            }],
         ),
         Ty::TemperaturePoint => Type::Named("TemperaturePoint".to_string(), Vec::new()),
         Ty::List(element) => Type::Named("List".to_string(), vec![type_from_ty(element)]),
@@ -7536,7 +8090,47 @@ fn operator_symbol(op: BinOp) -> &'static str {
         BinOp::Sub => "-",
         BinOp::Mul => "*",
         BinOp::Div => "/",
+        BinOp::Eq => "==",
+        BinOp::NotEq => "!=",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::LtEq => "<=",
+        BinOp::GtEq => ">=",
         _ => "?",
+    }
+}
+
+/// Whether a collection or another container of type `ty` holds `dyn` values.
+fn holds_dyn(ty: &Ty) -> bool {
+    let is = |ty: &Ty| matches!(ty, Ty::Dyn(_)) || holds_dyn(ty);
+    match ty {
+        Ty::List(inner) | Ty::Set(inner) => is(inner),
+        Ty::Map(key, value) => is(key) || is(value),
+        Ty::Applied(_, args) => args.iter().any(is),
+        _ => false,
+    }
+}
+
+/// Whether a container of type `actual` holds concrete values where one of type `expected` holds `dyn` ones.
+fn wrong_dyn_contents(expected: &Ty, actual: &Ty) -> bool {
+    let wrong = |expected: &Ty, actual: &Ty| match (expected, actual) {
+        (_, Ty::Unknown | Ty::Generic(_)) => false,
+        (Ty::Dyn(expected), Ty::Dyn(actual)) => expected != actual,
+        (Ty::Dyn(_), _) => true,
+        _ => wrong_dyn_contents(expected, actual),
+    };
+    match (expected, actual) {
+        (Ty::List(expected), Ty::List(actual)) | (Ty::Set(expected), Ty::Set(actual)) => {
+            wrong(expected, actual)
+        }
+        (Ty::Map(expected_key, expected_value), Ty::Map(actual_key, actual_value)) => {
+            wrong(expected_key, actual_key) || wrong(expected_value, actual_value)
+        }
+        (Ty::Applied(_, expected), Ty::Applied(_, actual)) => expected
+            .iter()
+            .zip(actual)
+            .any(|(expected, actual)| wrong(expected, actual)),
+        _ => false,
     }
 }
 
@@ -7547,7 +8141,8 @@ fn compatible(expected: &Ty, actual: &Ty) -> bool {
     match (expected, actual) {
         // A concrete type coerces to `dyn Trait` (whether it implements the
         // trait is checked where the value is boxed, not here).
-        (Ty::Dyn(_), _) | (_, Ty::Dyn(_)) => true,
+        (Ty::Dyn(expected), Ty::Dyn(actual)) => expected == actual,
+        (Ty::Dyn(_), _) => true,
         (Ty::List(expected), Ty::List(actual)) | (Ty::Set(expected), Ty::Set(actual)) => {
             compatible(expected, actual)
         }
@@ -7573,6 +8168,18 @@ fn compatible(expected: &Ty, actual: &Ty) -> bool {
                 && compatible(expected_ret, actual_ret)
         }
         _ => expected == actual,
+    }
+}
+
+/// Whether one of `names` is in `ty`.
+fn type_mentions(ty: &Type, names: &HashSet<String>) -> bool {
+    let is = |ty: &Type| type_mentions(ty, names);
+    match ty {
+        Type::Named(name, args) => names.contains(name) || args.iter().any(is),
+        Type::Mul(a, b) | Type::Div(a, b) => is(a) || is(b),
+        Type::Pow(a, _) => is(a),
+        Type::Fn(params, ret) => params.iter().any(is) || is(ret),
+        Type::Dyn(_) => false,
     }
 }
 
@@ -7650,7 +8257,7 @@ const MAP_METHOD_NAMES: &[&str] = &[
     "contains_key",
     "set",
 ];
-const SET_METHOD_NAMES: &[&str] = &["count", "contains", "add", "remove"];
+const SET_METHOD_NAMES: &[&str] = &["count", "contains", "add", "remove", "to_list"];
 
 /// Built-in names worth suggesting for a misspelled one.
 const BUILT_IN_NAMES: &[&str] = &[
@@ -7699,6 +8306,19 @@ const STRING_METHOD_NAMES: &[&str] = &[
 ];
 
 /// True when a type mentions a generic parameter anywhere inside it.
+/// Whether `ty` is not complete: a part of it is unknown, a type parameter, or a quantity whose dimension is one.
+pub(crate) fn is_open_type(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unknown | Ty::Generic(_) => true,
+        Ty::Quantity(dimension) => !dimension.keys().all(|base| is_known_base_dimension(base)),
+        Ty::List(t) | Ty::Set(t) => is_open_type(t),
+        Ty::Map(k, v) => is_open_type(k) || is_open_type(v),
+        Ty::Applied(_, args) => args.iter().any(is_open_type),
+        Ty::Fn(params, ret) => params.iter().any(is_open_type) || is_open_type(ret),
+        _ => false,
+    }
+}
+
 fn ty_mentions_generic(ty: &Ty) -> bool {
     match ty {
         Ty::Generic(_) => true,

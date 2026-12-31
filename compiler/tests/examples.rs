@@ -11100,16 +11100,16 @@ fn native_hir_handles_generic_records_and_enums() {
         stderr(&report)
     );
     let report_text = stdout(&report);
-    let hir_functions = report_text
+    let ir_functions = report_text
         .lines()
         .find_map(|line| {
-            line.strip_prefix("hir-generated: ")
+            line.strip_prefix("ir-generated: ")
                 .and_then(|n| n.trim().parse::<usize>().ok())
         })
         .unwrap_or(0);
     assert!(
-        hir_functions >= 3,
-        "generic record/enum example generated only {hir_functions} HIR functions"
+        ir_functions >= 3,
+        "generic record/enum example generated only {ir_functions} IR functions"
     );
     let ir_functions = report_text
         .lines()
@@ -17085,7 +17085,7 @@ fn native_ir_record_patterns_match_interpreter_native_and_wasi() {
         ),
         (
             "generic_nested_patterns.ostrin",
-            "native-source: examples/generic_nested_patterns.ostrin ir=2 hir=2 ast=0",
+            "native-source: examples/generic_nested_patterns.ostrin ir=4 hir=0 ast=0",
             "(__ir_v0)->first",
         ),
     ] {
@@ -29392,4 +29392,438 @@ fn only_programs_that_wait_pay_for_pausing() {
             );
         }
     }
+}
+
+/// `loop` repeats until a `break`, whose value is the value of the loop. Native programs used to run its body once.
+#[test]
+fn a_loop_gives_the_value_of_its_break() {
+    assert_every_emitter_agrees(
+        "a_loop_gives_the_value_of_its_break",
+        r#"fn first_big(xs: List<Int>, limit: Int) -> Option<Int> {
+    mut i = 0
+    loop {
+        if i == xs.length() { break None }
+        if xs[i] > limit { break Some(xs[i]) }
+        i += 1
+    }
+}
+fn main() -> Void {
+    mut n = 0
+    loop {
+        n += 1
+        if n == 3 { break }
+    }
+    print(n)
+    print(first_big([1, 5, 9], 4))
+    print(first_big([1], 4))
+    names = loop { break ["a${n}", "b"] }
+    print(names)
+    word = loop {
+        n += 1
+        mut inner = 0
+        while true {
+            inner += 1
+            if inner > 2 { break }
+        }
+        if n > 6 { break "n${n + inner}" }
+    }
+    print(word)
+}
+"#,
+        r#"3
+Some(5)
+None
+[a3, b]
+n10
+"#,
+    );
+}
+
+/// `m[k]` reads a map, and `for` and `to_list` go through a set.
+#[test]
+fn maps_are_read_by_key_and_sets_are_walked() {
+    assert_every_emitter_agrees(
+        "maps_are_read_by_key_and_sets_are_walked",
+        r#"record Point: Eq, Hash {
+    x: Int
+}
+fn table() -> Map<String, List<Int>> { ["a": [1, 2], "b": []] }
+fn main() -> Void {
+    mut m = Map<Point, String>()
+    m[Point { x: 1 }] = "one${1}"
+    print(m[Point { x: 1 }])
+    print(table()["a"][1])
+    mut nested = ["k": ["q": "v${1}"]]
+    nested["k"]["r"] = "w"
+    print(nested["k"]["q"] + nested["k"]["r"])
+    mut seen = Set<String>()
+    for word in ["x${1}", "y", "x1"] { seen.add(word) }
+    for word in seen {
+        seen.add(word + "!")
+        print(word)
+    }
+    print(seen.count())
+    print({3, 1}.to_list().map(fn(n) { n * 2 }))
+}
+"#,
+        r#"one1
+2
+v1w
+x1
+y
+4
+[6, 2]
+"#,
+    );
+}
+
+/// A value becomes `dyn` wherever one is expected, also inside a list, a map, an `Option` or a `Result`.
+#[test]
+fn dyn_values_work_inside_containers() {
+    assert_every_emitter_agrees(
+        "dyn_values_work_inside_containers",
+        r#"trait Shape {
+    fn area(self) -> Float
+    fn larger(self, other: dyn Shape) -> Bool
+}
+record Circle {
+    r: Float
+}
+record Square {
+    side: Float
+}
+impl Shape for Circle {
+    fn area(self) -> Float { self.r * 3.0 }
+    fn larger(self, other: dyn Shape) -> Bool { self.area() > other.area() }
+}
+impl Shape for Square {
+    fn area(self) -> Float { self.side }
+    fn larger(self, other: dyn Shape) -> Bool { self.area() > other.area() }
+}
+fn total(shapes: List<dyn Shape>) -> Float { shapes.fold(0.0, fn(sum, s) { sum + s.area() }) }
+fn some(two: Bool) -> List<dyn Shape> { if two { [Circle { r: 1.0 }, Square { side: 1.0 }] } else { [] } }
+fn pick(circle: Bool) -> dyn Shape { if circle { Circle { r: 2.0 } } else { Square { side: 2.0 } } }
+fn main() -> Void {
+    print(total([Circle { r: 1.0 }, Square { side: 1.0 }]))
+    print(total(some(true)) + total(some(false)))
+    print(pick(true).larger(Square { side: 5.0 }))
+    mut named: Map<String, dyn Shape> = ["a": pick(false), "b": Circle { r: 4.0 }]
+    named["c"] = Square { side: 5.0 }
+    print(named["a"].area() + named["b"].area() + named["c"].area())
+    mut maybe = List<Option<dyn Shape>>()
+    maybe.push(Some(Square { side: 7.0 }))
+    maybe.push(None)
+    print(maybe[0].unwrap().area() + maybe[1].unwrap_or(Circle { r: 1.0 }).area())
+    result: Result<List<dyn Shape>, String> = Ok([Square { side: 9.0 }])
+    print(result.unwrap()[0].area())
+    measure: fn(dyn Shape) -> Float = fn(s) { s.area() }
+    print(measure(Circle { r: 5.0 }))
+}
+"#,
+        r#"4
+4
+true
+19
+10
+9
+15
+"#,
+    );
+}
+
+/// The receiver of a method, an operand or an element that nothing else holds is released after its use.
+#[test]
+fn every_emitter_releases_values_that_only_a_call_uses() {
+    assert_every_emitter_agrees(
+        "every_emitter_releases_values_that_only_a_call_uses",
+        r#"trait Named { fn name(self) -> String }
+record Person: Eq {
+    first: String
+    tags: List<String>
+}
+impl Named for Person { fn name(self) -> String { self.first } }
+impl Add for Person { fn add(self, other: Person) -> Person { Person { first: self.first + other.first, tags: [] } } }
+fn person(n: Int) -> Person { Person { first: "p${n}", tags: ["t${n}"] } }
+fn named(n: Int) -> dyn Named { person(n) }
+fn main() -> Void {
+    print(named(1).name())
+    print(person(2).tags[0])
+    print(person(3).name() + [person(4)][0].first)
+    print((person(5) + person(6)).name())
+    print(person(7) == person(7))
+    print(["k": person(8)]["k"].tags.join(","))
+    print({"a${1}", "b"}.count())
+    a = array([1.0, 2.0, 3.0])
+    print(a[a > 1.5].sum() + (-(a * 2.0)).sum())
+    print(a[0 until 2].length())
+}
+"#,
+        r#"p1
+t2
+p3p4
+p5p6
+true
+t8
+2
+-7
+2
+"#,
+    );
+}
+
+/// A function value changes variables of any type of the function around it, and its `return` leaves only itself.
+#[test]
+fn a_closure_changes_variables_of_any_type() {
+    assert_every_emitter_agrees(
+        "a_closure_changes_variables_of_any_type",
+        r#"fn main() -> Void {
+    mut words = Set<String>()
+    mut length = 1 m
+    mut last: Result<Int, String> = Err("none")
+    mut ages = Map<String, Int>()
+    note: fn(Int) -> String = fn(n) {
+        words = {"n${n}"}
+        length = length * 2.0
+        last = Ok(n)
+        ages["k${n}"] = n
+        if n > 2 { return "big${n}" }
+        "small"
+    }
+    print(note(1))
+    print(note(3))
+    print(words)
+    print(length)
+    print(last)
+    print(ages.count())
+}
+"#,
+        r#"small
+big3
+{n3}
+4 m
+Ok(3)
+2
+"#,
+    );
+}
+
+/// The other arguments of a generic call tell a function literal the types of its parameters.
+#[test]
+fn generic_functions_take_function_literals() {
+    assert_every_emitter_agrees(
+        "generic_functions_take_function_literals",
+        r#"record Box<T> {
+    v: T
+}
+impl<T> Box<T> {
+    fn map<U>(self, f: fn(T) -> U) -> Box<U> { Box { v: f(self.v) } }
+    fn with(self, f: fn(T) -> String, k: T) -> String { f(self.v) + f(k) }
+}
+fn pick<T>(xs: List<T>, keep: fn(T) -> Bool) -> List<T> {
+    mut out = List<T>()
+    for x in xs { if keep(x) { out.push(x) } }
+    out
+}
+fn compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C { fn(x) { g(f(x)) } }
+fn scale<D: Dimension>(xs: List<Quantity<D>>, f: fn(Quantity<D>) -> Quantity<D>) -> Quantity<D> { f(xs[0]) }
+fn best<T, K: Ord>(xs: List<T>, key: fn(T) -> K) -> T {
+    mut top = xs[0]
+    for x in xs { if key(x) > key(top) { top = x } }
+    top
+}
+fn main() -> Void {
+    print(Box { v: 3 }.map(fn(x) { "n${x + 1}" }).v)
+    print(Box { v: "a" }.with(fn(s) { s + "!" }, "b"))
+    print(pick([1, 2, 3, 4], fn(x) { x % 2 == 0 }))
+    print(pick(["a", "bb"], fn(x) { x.length() > 1 }))
+    print(scale([2 m], fn(q) { q * 2.0 }))
+    print(best(["a", "ccc", "bb"], fn(s) { s.length() }))
+    print(best([1.5, 2.5], fn(s) { 0.0 - s }))
+    inc: fn(Int) -> Int = fn(x) { x + 1 }
+    show: fn(Int) -> String = fn(x) { "<${x}>" }
+    h = compose(inc, show)
+    print(h(4))
+}
+"#,
+        r#"n4
+a!b!
+[2, 4]
+[bb]
+4 m
+ccc
+1.5
+<5>
+"#,
+    );
+}
+
+/// An empty list, a loop and a map keep a dimension that is a parameter.
+#[test]
+fn dimension_parameters_reach_loops_and_empty_lists() {
+    assert_every_emitter_agrees(
+        "dimension_parameters_reach_loops_and_empty_lists",
+        r#"fn f<X: Dimension, Y: Dimension>(xs: List<Quantity<X>>, y: Quantity<Y>) -> List<Quantity<X * Y>> {
+    mut out: List<Quantity<X * Y>> = []
+    mut i = 0
+    last = loop {
+        v = xs[i] * y
+        out.push(v)
+        i += 1
+        if i == xs.length() { break v }
+    }
+    m = ["a": last]
+    print(m["a"])
+    out
+}
+fn main() -> Void {
+    print(f([1 m, 2 m], 3 s))
+    print(f([1 m, 2 m], 3 m))
+}
+"#,
+        r#"6 m*s
+[3 m*s, 6 m*s]
+6 m^2
+[3 m^2, 6 m^2]
+"#,
+    );
+}
+
+/// These programs passed the check, and then failed when they ran or gave different results in the native program.
+#[test]
+fn the_check_rejects_programs_that_could_not_run() {
+    let shapes = "trait Shape { fn area(self) -> Float }
+record Circle {
+    r: Float
+}
+record Plain {
+    n: Int
+}
+impl Shape for Circle { fn area(self) -> Float { self.r } }
+fn total(shapes: List<dyn Shape>) -> Float { shapes[0].area() }
+fn radius(circle: Circle) -> Float { circle.r }
+";
+    for (index, (body, message)) in [
+        (
+            "circles = [Circle { r: 1.0 }]\n    print(total(circles))",
+            "A 'List<Circle>' is not a 'List<dyn Shape>'",
+        ),
+        (
+            "print(total([Plain { n: 1 }]))",
+            "'Plain' cannot be a 'dyn Shape'",
+        ),
+        (
+            "shape: dyn Shape = Circle { r: 1.0 }\n    print(radius(shape))",
+            "expects 'Circle', got 'dyn Shape'",
+        ),
+        (
+            "shape: dyn Shape = Circle { r: 1.0 }\n    print(shape.area(1))",
+            "Method 'area' expects 0 argument(s), got 1",
+        ),
+        (
+            "next: fn(Int) -> Int = fn(n) { n + 1 }\n    print(next(\"a\"))",
+            "expects 'Int', got 'String'",
+        ),
+        ("print([1, \"a\"])", "must have one type"),
+        ("print([\"a\": 1, \"b\": 2.5])", "must have one type"),
+        ("print(Plain { n: 1 } == Plain { n: 1 })", "Plain"),
+        ("for c in \"abc\" { print(c) }", "String"),
+        ("for i in 1 to 2 { break 3 }", "break"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("{shapes}fn main() -> Void {{\n    {body}\n}}\n");
+        let file = temp_source(&format!("rejected_{index}.ostrin"), &source);
+        let checked = run(&["--check", &file]);
+        assert!(!checked.status.success(), "accepted: {body}");
+        let report = format!("{}{}", stdout(&checked), stderr(&checked));
+        assert!(report.contains(message), "{body}: {report}");
+        assert_eq!(
+            report.matches("error OSTRIN-").count(),
+            1,
+            "{body}: {report}"
+        );
+    }
+}
+
+/// Reading a key that is not in the map stops the program with the key's text.
+#[test]
+fn a_missing_key_stops_the_program_on_both_backends() {
+    let source = "fn main() -> Void {\n    m = [\"a\": 1]\n    print(m[\"zz\"])\n}\n";
+    let (interpreted, native) = run_both("missing_key", source);
+    for out in [interpreted, native] {
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains("the map has no key 'zz'"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
+/// `find` keeps the element it gives, and a function literal that is made for the call is released after it.
+#[test]
+fn list_functions_keep_the_element_and_release_the_function() {
+    assert_every_emitter_agrees(
+        "list_functions_keep_the_element_and_release_the_function",
+        r#"trait Shape { fn area(self) -> Float }
+record Circle {
+    r: Float
+}
+impl Shape for Circle { fn area(self) -> Float { self.r } }
+fn shapes() -> List<dyn Shape> { [Circle { r: 1.0 }, Circle { r: 3.0 }] }
+fn first(limit: Float) -> dyn Shape { shapes().find(fn(s) { s.area() > limit }).unwrap() }
+fn main() -> Void {
+    limit = 2.0
+    all = shapes()
+    match all.find(fn(s) { s.area() > limit }) {
+        Some(s) => print(s.area()),
+        None => print("none"),
+    }
+    print(first(0.5).area())
+    print(all.filter(fn(s) { s.area() > limit }).length())
+    print(all.any(fn(s) { s.area() > limit }))
+    print(all.map(fn(s) { s.area() + limit }))
+    circles = [Circle { r: 1.0 }, Circle { r: 4.0 }]
+    found = circles.find(fn(c) { c.r > limit }).unwrap()
+    print(found.r + circles[1].r)
+    print(circles.fold(0.0, fn(sum, c) { sum + c.r * limit }))
+}
+"#,
+        r#"3
+1
+1
+true
+[3, 5]
+8
+10
+"#,
+    );
+}
+
+/// A `loop` without a value may stand after `return` or `break`, which still leave the function or the loop.
+#[test]
+fn a_loop_without_a_value_keeps_the_statement_around_it() {
+    assert_every_emitter_agrees(
+        "a_loop_without_a_value_keeps_the_statement_around_it",
+        r#"fn say(text: String) -> Void { print(text) }
+fn leave(n: Int) -> Void {
+    if n > 1 {
+        return loop {
+            print("in")
+            break
+        }
+    }
+    print("after")
+}
+fn main() -> Void {
+    leave(1)
+    leave(2)
+    loop { break say("said") }
+    loop { break loop { break } }
+    print("end")
+}
+"#,
+        "after\nin\nsaid\nend\n",
+    );
 }

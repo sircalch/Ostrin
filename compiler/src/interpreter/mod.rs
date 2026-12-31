@@ -2429,7 +2429,13 @@ impl Interpreter {
                     }
                     return Ok(Value::Void);
                 }
-                let source = self.eval_expr(iter, env)?;
+                let source = match self.eval_expr(iter, env)? {
+                    Value::Set(state) => {
+                        let items = state.borrow().iter().cloned().collect();
+                        Value::List(Rc::new(RefCell::new(items)))
+                    }
+                    other => other,
+                };
                 match source {
                     Value::Channel(state) => loop {
                         self.check_task_cancellation()?;
@@ -2810,6 +2816,14 @@ impl Interpreter {
                         &array::index_mask(a, &index_value)?,
                         unit,
                     ));
+                }
+                if let Value::Map(state) = &ov {
+                    let found = self.map_find(state, &index_value, env)?;
+                    return found
+                        .map(|at| state.borrow().entries[at].1.clone())
+                        .ok_or_else(|| {
+                            RuntimeError::Error(format!("the map has no key '{index_value}'"))
+                        });
                 }
                 let iv = as_i64(&index_value)?;
                 match ov {
@@ -3834,6 +3848,10 @@ impl Interpreter {
                         return Ok(Value::Bool(self.set_find(state, &x, env)?.is_some()));
                     }
                     "count" => return Ok(Value::Int(state.borrow().len() as i64)),
+                    "to_list" => {
+                        let items = state.borrow().iter().cloned().collect();
+                        return Ok(Value::List(Rc::new(RefCell::new(items))));
+                    }
                     "add" => {
                         let x = self.eval_arg(&args[0], env)?;
                         if self.set_find(state, &x, env)?.is_none() {

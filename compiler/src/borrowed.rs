@@ -5,19 +5,28 @@
 //! `b.name + rename(b)`, or in `match h { Full(xs) => { h = Empty  print(xs) } }`. A variable has a reference of its
 //! own, so this pass turns those into `{ held = b.items  show(held, b) }`. The interpreter has no such problem.
 //!
+//! The emitters that take the functions that the IR rejects lose some temporary values: the receiver of a method, or an
+//! element of a Map or Set literal. In those functions each such value gets a name too, and is released with it.
+//!
 //! `order::record_effects` must have seen the program: it knows which functions can replace something.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, MatchArm, Span, Stmt};
-use crate::ast_scan::expr_any;
+use crate::ast::{Block, Expr, FunctionDecl, Item, LocatedStmt, MatchArm, Span, Stmt};
+use crate::ast_scan::{block_any, expr_any};
 use crate::order::{self, ListEffect};
+use crate::rewrite::Rewrite;
 use crate::typeck::TypedProgram;
 use crate::types::Ty;
 
+/// Functions, by file and position.
+pub type Bodies = HashSet<(Option<String>, Span)>;
+
 struct Pass<'a> {
     typed: &'a TypedProgram,
+    /// Whether the temporary values of the current function need a name.
+    in_lossy: Cell<bool>,
     /// The number of the last name given, to make each one unique.
     count: Cell<usize>,
     /// The largest number of a name of this kind that the program itself has.
@@ -30,29 +39,59 @@ struct Pass<'a> {
 
 const PREFIX: &str = "ostrin_held_";
 
+/// How the names of the masks in `a[mask]` start: the AST emitter knows by them that the index gives a new array.
+pub const MASK_PREFIX: &str = "ostrin_held_mask_";
+
 /// The program with names for its borrowed values, or `None` when it needs none.
-pub fn name_borrowed_values(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
-    let (named, taken) = name_from(0, items, typed);
+pub fn name_borrowed_values(
+    items: &[Item],
+    typed: &TypedProgram,
+    lossy: &Bodies,
+) -> Option<Vec<Item>> {
+    let (named, taken) = name_from(0, items, typed, lossy);
     if named.is_none() || taken == 0 {
         return named;
     }
     // The program has names like these: go on after them.
-    name_from(taken, items, typed).0
+    name_from(taken, items, typed, lossy).0
+}
+
+/// Whether a function of `bodies` has a temporary value that would be lost.
+pub fn loses_values(items: &[Item], typed: &TypedProgram, bodies: &Bodies) -> bool {
+    if bodies.is_empty() {
+        return false;
+    }
+    let pass = Pass::new(0, typed);
+    let loses = |f: &FunctionDecl| {
+        bodies.contains(&(f.source_file.clone(), f.span))
+            && block_any(&f.body, &|e| {
+                order::operands(e)
+                    .into_iter()
+                    .enumerate()
+                    .any(|(index, operand)| pass.is_lost(e, index, operand))
+            })
+    };
+    items.iter().any(|item| match item {
+        Item::Function(f) => loses(f),
+        Item::Impl(im) => im.methods.iter().any(loses),
+        _ => false,
+    })
 }
 
 /// Gives names numbered after `first`, and tells the largest number that the names of the program use.
-fn name_from(first: usize, items: &[Item], typed: &TypedProgram) -> (Option<Vec<Item>>, usize) {
-    let pass = Pass {
-        typed,
-        count: Cell::new(first),
-        taken: Cell::new(0),
-        held: RefCell::new(HashMap::new()),
-        assigned_by_lambdas: RefCell::new(HashSet::new()),
-    };
+fn name_from(
+    first: usize,
+    items: &[Item],
+    typed: &TypedProgram,
+    lossy: &Bodies,
+) -> (Option<Vec<Item>>, usize) {
+    let pass = Pass::new(first, typed);
     let function = |f: &FunctionDecl| {
         f.params.iter().for_each(|param| pass.sees(&param.name));
+        pass.in_lossy
+            .set(lossy.contains(&(f.source_file.clone(), f.span)));
         FunctionDecl {
-            body: pass.function(&f.body),
+            body: pass.body(&f.body),
             ..f.clone()
         }
     };
@@ -66,9 +105,10 @@ fn name_from(first: usize, items: &[Item], typed: &TypedProgram) -> (Option<Vec<
             }),
             Item::Trait(t) => {
                 let mut copy = t.clone();
+                pass.in_lossy.set(false);
                 for (new, old) in copy.methods.iter_mut().zip(&t.methods) {
                     old.params.iter().for_each(|param| pass.sees(&param.name));
-                    new.default_body = old.default_body.as_ref().map(|body| pass.function(body));
+                    new.default_body = old.default_body.as_ref().map(|body| pass.body(body));
                 }
                 Item::Trait(copy)
             }
@@ -85,6 +125,27 @@ fn address(e: &Expr) -> usize {
     e.unlocated() as *const Expr as usize
 }
 
+/// Whether `e` makes a value, and does not only read one that something else has.
+fn is_new(e: &Expr) -> bool {
+    match e.unlocated() {
+        Expr::Call(..)
+        | Expr::GenericCall(..)
+        | Expr::Binary(..)
+        | Expr::Unary(..)
+        | Expr::ListLiteral(_)
+        | Expr::SetLiteral(_)
+        | Expr::MapLiteral(_)
+        | Expr::EmptyCollection(..)
+        | Expr::RecordLiteral(..)
+        | Expr::GenericRecordLiteral(..)
+        | Expr::If(..)
+        | Expr::Match(..)
+        | Expr::Block(_) => true,
+        Expr::FieldAccess(inner, _) | Expr::Index(inner, _) => is_new(inner),
+        _ => false,
+    }
+}
+
 /// The variable that owns what `e` borrows: `b` in `b.items[0]`.
 fn owner(e: &Expr) -> Option<&str> {
     match e.unlocated() {
@@ -98,8 +159,52 @@ fn owner(e: &Expr) -> Option<&str> {
     }
 }
 
-impl Pass<'_> {
-    fn function(&self, body: &Block) -> Block {
+impl<'a> Pass<'a> {
+    fn new(first: usize, typed: &'a TypedProgram) -> Self {
+        Pass {
+            typed,
+            in_lossy: Cell::new(false),
+            count: Cell::new(first),
+            taken: Cell::new(0),
+            held: RefCell::new(HashMap::new()),
+            assigned_by_lambdas: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// Whether `operand`, the one with that `index` in `e`, is a new value that only `e` has and does not release.
+    fn is_lost(&self, e: &Expr, index: usize, operand: &Expr) -> bool {
+        let of_literal = matches!(e, Expr::MapLiteral(_) | Expr::SetLiteral(_));
+        let receives = index == 0
+            && matches!(e, Expr::Call(callee, _) | Expr::GenericCall(callee, _, _)
+                if matches!(callee.unlocated(), Expr::FieldAccess(..)));
+        let masks = matches!(e, Expr::Index(..));
+        // A method that is called through a `dyn` value, and any call with a `dyn` argument.
+        let through_dyn = matches!(e, Expr::Call(..) | Expr::GenericCall(..))
+            && matches!(self.ty(operand), Some(Ty::Dyn(_)))
+            || index > 0
+                && matches!(e, Expr::Call(callee, _)
+                    if matches!(callee.unlocated(), Expr::FieldAccess(object, _)
+                        if matches!(self.ty(object), Some(Ty::Dyn(_)))));
+        // The operator of a record, and `-` or `not` of an array.
+        let is_array = matches!(self.ty(operand), Some(Ty::Applied(name, _)) if name == "Array");
+        let operates = matches!(e, Expr::Unary(..))
+            || matches!(e, Expr::Binary(..))
+                && !is_array
+                && matches!(self.ty(operand), Some(Ty::Named(_) | Ty::Applied(..)));
+        if !(of_literal || receives || masks || through_dyn || operates) || !is_new(operand) {
+            return false;
+        }
+        match self.ty(operand) {
+            Some(Ty::String) => of_literal || through_dyn,
+            Some(Ty::Applied(name, _)) if through_dyn => name != "Task",
+            Some(Ty::Applied(name, _)) => !matches!(name.as_str(), "Option" | "Result" | "Task"),
+            Some(Ty::Named(name)) => !masks && name != "Rng",
+            Some(Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Dyn(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn body(&self, body: &Block) -> Block {
         *self.assigned_by_lambdas.borrow_mut() = order::assigned_by_lambdas(body);
         self.block(body)
     }
@@ -141,7 +246,8 @@ impl Pass<'_> {
     /// Notes a name of the program.
     fn sees(&self, name: &str) {
         let number = name
-            .strip_prefix(PREFIX)
+            .strip_prefix(MASK_PREFIX)
+            .or_else(|| name.strip_prefix(PREFIX))
             .and_then(|n| n.parse::<u32>().ok());
         if let Some(number) = number {
             self.taken.set(self.taken.get().max(number as usize));
@@ -164,7 +270,11 @@ impl Pass<'_> {
     fn operands_to_hold<'e>(&self, e: &'e Expr) -> Vec<&'e Expr> {
         let types = |e: &Expr| self.ty(e);
         let operands = order::operands(e);
-        if !operands.iter().any(|operand| self.borrows(operand)) {
+        let lost = operands
+            .iter()
+            .enumerate()
+            .rposition(|(index, operand)| self.in_lossy.get() && self.is_lost(e, index, operand));
+        if lost.is_none() && !operands.iter().any(|operand| self.borrows(operand)) {
             return Vec::new();
         }
         let mut later = order::own_effect(e, &types);
@@ -175,58 +285,23 @@ impl Pass<'_> {
             }
             later = later.max(order::expr_effect(operand, &types));
         }
-        let Some(last) = last else {
+        let Some(last) = last.max(lost) else {
             return Vec::new();
         };
         // What comes before keeps its turn.
         operands[..=last]
             .iter()
             .copied()
-            .filter(|operand| {
-                !order::is_constant(operand)
-                    && expr_any(operand, &|e| matches!(e, Expr::Ident(_)))
+            .enumerate()
+            .filter(|(index, operand)| {
+                (!order::is_constant(operand) || lost.is_some() && self.is_lost(e, *index, operand))
+                    && (lost.is_some() || expr_any(operand, &|e| matches!(e, Expr::Ident(_))))
                     && self
                         .ty(operand)
                         .is_some_and(|ty| !crate::types::ty_contains_unknown(&ty))
             })
+            .map(|(_, operand)| operand)
             .collect()
-    }
-
-    fn expr(&self, e: &Expr) -> Expr {
-        if let Some(name) = self.held.borrow().get(&address(e)) {
-            let name = Expr::Ident(name.clone());
-            return match e {
-                Expr::Located(_, range) => Expr::Located(Box::new(name), *range),
-                _ => name,
-            };
-        }
-        let relocate = |new: Expr| match e {
-            Expr::Located(_, range) => Expr::Located(Box::new(new), *range),
-            _ => new,
-        };
-        let inner = e.unlocated();
-        let holds: Vec<&Expr> = match inner {
-            Expr::Match(scrutinee, arms) if self.match_needs_name(scrutinee, arms) => {
-                vec![scrutinee]
-            }
-            _ => self.operands_to_hold(inner),
-        };
-        if holds.is_empty() {
-            return relocate(self.node(inner));
-        }
-        let mut stmts = Vec::new();
-        let mut names = Vec::new();
-        for operand in holds {
-            let name = self.name();
-            stmts.push(self.bind(&name, self.expr(operand)));
-            names.push((address(operand), name));
-        }
-        self.held.borrow_mut().extend(names);
-        let tail = relocate(self.node(inner));
-        relocate(Expr::Block(Block {
-            stmts,
-            tail: Some(Box::new(tail)),
-        }))
     }
 
     fn match_needs_name(&self, scrutinee: &Expr, arms: &[MatchArm]) -> bool {
@@ -253,42 +328,59 @@ impl Pass<'_> {
         })
     }
 
-    fn boxed(&self, e: &Expr) -> Box<Expr> {
-        Box::new(self.expr(e))
-    }
-
-    fn all(&self, items: &[Expr]) -> Vec<Expr> {
-        items.iter().map(|e| self.expr(e)).collect()
-    }
-
-    fn args(&self, args: &[Arg]) -> Vec<Arg> {
-        args.iter()
-            .map(|arg| match arg {
-                Arg::Positional(e) => Arg::Positional(self.expr(e)),
-                Arg::Named(name, e) => Arg::Named(name.clone(), self.expr(e)),
-            })
-            .collect()
-    }
-
-    fn fields(&self, fields: &[(String, Expr)]) -> Vec<(String, Expr)> {
-        fields
-            .iter()
-            .map(|(name, e)| (name.clone(), self.expr(e)))
-            .collect()
-    }
-
-    fn block(&self, block: &Block) -> Block {
-        Block {
-            stmts: block
-                .stmts
-                .iter()
-                .map(|s| LocatedStmt {
-                    stmt: self.stmt(&s.stmt),
-                    span: s.span,
-                })
-                .collect(),
-            tail: block.tail.as_deref().map(|e| self.boxed(e)),
+    /// `e` with its parts rewritten.
+    fn node(&self, e: &Expr) -> Expr {
+        match e {
+            Expr::Ident(name) => self.sees(name),
+            Expr::Lambda(params, _) => params.iter().for_each(|name| self.sees(name)),
+            _ => {}
         }
+        self.expr_parts(e)
+    }
+}
+
+impl Rewrite for Pass<'_> {
+    fn expr(&self, e: &Expr) -> Expr {
+        if let Some(name) = self.held.borrow().get(&address(e)) {
+            let name = Expr::Ident(name.clone());
+            return match e {
+                Expr::Located(_, range) => Expr::Located(Box::new(name), *range),
+                _ => name,
+            };
+        }
+        let relocate = |new: Expr| match e {
+            Expr::Located(_, range) => Expr::Located(Box::new(new), *range),
+            _ => new,
+        };
+        let inner = e.unlocated();
+        let holds: Vec<&Expr> = match inner {
+            Expr::Match(scrutinee, arms) if self.match_needs_name(scrutinee, arms) => {
+                vec![scrutinee]
+            }
+            _ => self.operands_to_hold(inner),
+        };
+        if holds.is_empty() {
+            return relocate(self.node(inner));
+        }
+        let mut stmts = Vec::new();
+        let mut names = Vec::new();
+        for operand in holds {
+            let is_mask = matches!(inner, Expr::Index(..))
+                && matches!(self.ty(operand), Some(Ty::Applied(name, _)) if name == "Array")
+                && !std::ptr::eq(operand, order::operands(inner)[0]);
+            let name = match is_mask {
+                true => self.name().replacen(PREFIX, MASK_PREFIX, 1),
+                false => self.name(),
+            };
+            stmts.push(self.bind(&name, self.expr(operand)));
+            names.push((address(operand), name));
+        }
+        self.held.borrow_mut().extend(names);
+        let tail = relocate(self.node(inner));
+        relocate(Expr::Block(Block {
+            stmts,
+            tail: Some(Box::new(tail)),
+        }))
     }
 
     fn stmt(&self, s: &Stmt) -> Stmt {
@@ -298,124 +390,6 @@ impl Pass<'_> {
         {
             self.sees(name);
         }
-        match s {
-            Stmt::Binding {
-                mut_,
-                name,
-                ty,
-                value,
-            } => Stmt::Binding {
-                mut_: *mut_,
-                name: name.clone(),
-                ty: ty.clone(),
-                value: self.expr(value),
-            },
-            Stmt::Assign { name, value } => Stmt::Assign {
-                name: name.clone(),
-                value: self.expr(value),
-            },
-            Stmt::Return(value) => Stmt::Return(value.as_ref().map(|e| self.expr(e))),
-            Stmt::Break(value) => Stmt::Break(value.as_ref().map(|e| self.expr(e))),
-            Stmt::Continue => Stmt::Continue,
-            Stmt::For {
-                pattern,
-                iter,
-                body,
-            } => Stmt::For {
-                pattern: pattern.clone(),
-                iter: self.expr(iter),
-                body: self.block(body),
-            },
-            Stmt::While { cond, body } => Stmt::While {
-                cond: self.expr(cond),
-                body: self.block(body),
-            },
-            Stmt::FieldAssign { target, value } => Stmt::FieldAssign {
-                target: self.expr(target),
-                value: self.expr(value),
-            },
-            Stmt::Expr(e) => Stmt::Expr(self.expr(e)),
-        }
-    }
-
-    /// `e` with its parts rewritten.
-    fn node(&self, e: &Expr) -> Expr {
-        match e {
-            Expr::Ident(name) => self.sees(name),
-            Expr::Lambda(params, _) => params.iter().for_each(|name| self.sees(name)),
-            _ => {}
-        }
-        match e {
-            Expr::Located(inner, range) => Expr::Located(self.boxed(inner), *range),
-            Expr::UnitLiteral(inner, unit) => Expr::UnitLiteral(self.boxed(inner), unit.clone()),
-            Expr::Unary(op, inner) => Expr::Unary(*op, self.boxed(inner)),
-            Expr::Binary(op, a, b) => Expr::Binary(*op, self.boxed(a), self.boxed(b)),
-            Expr::Range(a, kind, b, step) => Expr::Range(
-                self.boxed(a),
-                *kind,
-                self.boxed(b),
-                step.as_deref().map(|e| self.boxed(e)),
-            ),
-            Expr::Call(callee, args) => Expr::Call(self.boxed(callee), self.args(args)),
-            Expr::GenericCall(callee, types, args) => {
-                Expr::GenericCall(self.boxed(callee), types.clone(), self.args(args))
-            }
-            Expr::FieldAccess(inner, field) => Expr::FieldAccess(self.boxed(inner), field.clone()),
-            Expr::Index(a, b) => Expr::Index(self.boxed(a), self.boxed(b)),
-            Expr::If(cond, then, otherwise) => Expr::If(
-                self.boxed(cond),
-                self.block(then),
-                otherwise.as_ref().map(|b| self.block(b)),
-            ),
-            Expr::Block(b) => Expr::Block(self.block(b)),
-            Expr::Loop(b) => Expr::Loop(self.block(b)),
-            Expr::Spawn(b) => Expr::Spawn(self.block(b)),
-            Expr::SpawnScope(b) => Expr::SpawnScope(self.block(b)),
-            Expr::Lambda(params, body) => Expr::Lambda(params.clone(), self.block(body)),
-            Expr::ListLiteral(items) => Expr::ListLiteral(self.all(items)),
-            Expr::SetLiteral(items) => Expr::SetLiteral(self.all(items)),
-            Expr::MapLiteral(pairs) => Expr::MapLiteral(
-                pairs
-                    .iter()
-                    .map(|(k, v)| (self.expr(k), self.expr(v)))
-                    .collect(),
-            ),
-            Expr::Try(inner, handler) => {
-                Expr::Try(self.boxed(inner), handler.as_deref().map(|e| self.boxed(e)))
-            }
-            Expr::Within(a, b) => Expr::Within(self.boxed(a), self.boxed(b)),
-            Expr::Approximately(a, b, c) => {
-                Expr::Approximately(self.boxed(a), self.boxed(b), self.boxed(c))
-            }
-            Expr::As(a, b) => Expr::As(self.boxed(a), b.clone()),
-            Expr::RecordLiteral(name, fields) => {
-                Expr::RecordLiteral(name.clone(), self.fields(fields))
-            }
-            Expr::GenericRecordLiteral(name, types, fields) => {
-                Expr::GenericRecordLiteral(name.clone(), types.clone(), self.fields(fields))
-            }
-            Expr::Match(scrutinee, arms) => Expr::Match(
-                self.boxed(scrutinee),
-                arms.iter()
-                    .map(|arm| MatchArm {
-                        pattern: arm.pattern.clone(),
-                        guard: arm.guard.as_ref().map(|e| self.expr(e)),
-                        body: self.block(&arm.body),
-                    })
-                    .collect(),
-            ),
-            Expr::Channel(ty, capacity) => {
-                Expr::Channel(ty.clone(), capacity.as_deref().map(|e| self.boxed(e)))
-            }
-            Expr::IntLiteral(_)
-            | Expr::SizedIntLiteral(..)
-            | Expr::FloatLiteral(_)
-            | Expr::Float32Literal(_)
-            | Expr::StringLiteral(_)
-            | Expr::CharLiteral(_)
-            | Expr::BoolLiteral(_)
-            | Expr::Ident(_)
-            | Expr::EmptyCollection(..) => e.clone(),
-        }
+        self.stmt_parts(s)
     }
 }

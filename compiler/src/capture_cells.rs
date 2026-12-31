@@ -23,7 +23,7 @@ use crate::ast::{
     Arg, Block, Expr, FieldDecl, FunctionDecl, Item, LocatedStmt, MatchArm, Param, Pattern,
     RecordDecl, Span, Stmt, Type,
 };
-use crate::typeck::TypedProgram;
+use crate::typeck::{is_open_type, type_from_ty, TypedProgram};
 use crate::types::Ty;
 use std::collections::HashMap;
 
@@ -417,28 +417,10 @@ fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
     }
 }
 
-fn named(name: &str) -> Type {
-    Type::Named(name.to_string(), Vec::new())
-}
-
 /// The surface type of a checker type, when the cell can name it. `None` means the
 /// pass cannot represent the binding, and the caller reports that instead of guessing.
 fn ty_to_type(ty: &Ty) -> Option<Type> {
-    Some(match ty {
-        Ty::Int => named("Int"),
-        Ty::Float => named("Float"),
-        Ty::Bool => named("Bool"),
-        Ty::Char => named("Char"),
-        Ty::String => named("String"),
-        Ty::Void => named("Void"),
-        Ty::Named(name) => named(name),
-        Ty::List(inner) => Type::Named("List".to_string(), vec![ty_to_type(inner)?]),
-        Ty::Fn(params, ret) => Type::Fn(
-            params.iter().map(ty_to_type).collect::<Option<Vec<_>>>()?,
-            Box::new(ty_to_type(ret)?),
-        ),
-        _ => return None,
-    })
+    (!is_open_type(ty)).then(|| type_from_ty(ty))
 }
 
 fn located(stmt: Stmt) -> LocatedStmt {

@@ -3033,7 +3033,7 @@ fn is_known_effect_free_method(owner: &str, method: &str) -> bool {
             "length" | "count" | "join" | "map" | "filter" | "find" | "any" | "all" | "fold"
         ),
         "@Map" => matches!(method, "count" | "keys" | "contains_key" | "values" | "get"),
-        "@Set" => matches!(method, "count" | "contains"),
+        "@Set" => matches!(method, "count" | "contains" | "to_list"),
         "@String" => matches!(
             method,
             "length"

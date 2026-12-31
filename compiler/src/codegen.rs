@@ -623,6 +623,15 @@ fn map_type_with_subst(
     }
 }
 
+/// The test and the advance of a C `for` over a range with a step, which can go down. A step of zero gives nothing.
+pub(crate) fn stepped_range(var: &str, cmp: &str, last: &str, by: &str) -> (String, String) {
+    let down = cmp.replace('<', ">");
+    (
+        format!("{by} > 0 ? {var} {cmp} {last} : {by} < 0 && {var} {down} {last}"),
+        format!("{var} += {by}"),
+    )
+}
+
 pub(crate) fn c_function_name(name: &str) -> String {
     // The generated file supplies its own `main`, so the user's `main`
     // (which returns Void, not `int`, and takes no argv/argc) is renamed.
@@ -2057,9 +2066,18 @@ pub struct NativeTypeReport {
     /// Stable source-qualified names of functions that still require the AST
     /// emitter, so migration work can target concrete bodies instead of totals.
     pub ast_fallback_functions: Vec<String>,
+    /// The functions, by file and position, whose body did not come from the IR.
+    pub fallback_bodies: crate::borrowed::Bodies,
     /// The same comparison, but for *every* expression node (operands included), by node address.
     pub node_agreed: usize,
     pub node_unchecked: usize,
+}
+
+impl NativeTypeReport {
+    fn note_fallback(&mut self, function: &FunctionDecl) {
+        self.fallback_bodies
+            .insert((function.source_file.clone(), function.span));
+    }
 }
 
 fn native_source_key(source: Option<&str>) -> String {
@@ -2486,9 +2504,26 @@ fn ctype_subst_to_hir(subst: &HashMap<String, CType>) -> HashMap<String, Ty> {
 /// in another owned local or returned from a function. So does the payload
 /// that `try` takes out of a borrowed `Option` or `Result`; the wrapper methods
 /// (`unwrap`, `ok`, ...) are calls and hand out a reference of their own.
+/// Whether `expr` is a slice or a mask of an array, which is a new array.
+fn part_of_array(expr: &Expr) -> bool {
+    let Expr::Index(_, at) = expr.unlocated() else {
+        return false;
+    };
+    match at.unlocated() {
+        Expr::Range(..) => true,
+        Expr::Ident(name) => name.starts_with(crate::borrowed::MASK_PREFIX),
+        Expr::Binary(op, ..) => !matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+        ),
+        _ => false,
+    }
+}
+
 fn borrowed_reference_expr(expr: &Expr) -> bool {
     match expr.unlocated() {
         Expr::Ident(_) => true,
+        _ if part_of_array(expr) => false,
         // A field or element of a temporary is an owned value (the read retains it and releases the container).
         Expr::FieldAccess(obj, _) | Expr::Index(obj, _) | Expr::Try(obj, _) => {
             borrowed_reference_expr(obj)
@@ -2560,7 +2595,7 @@ fn owned_call_argument(expr: &Expr, ty: &CType) -> bool {
         return false;
     }
     // Every array operator allocates a new array.
-    if matches!(ty, CType::Array(_)) && fresh_array_expr(expr) {
+    if matches!(ty, CType::Array(_)) && (fresh_array_expr(expr) || part_of_array(expr)) {
         return true;
     }
     // A field or element read from a fresh container is itself fresh: the read retains it and releases the container.
@@ -3068,6 +3103,14 @@ impl<'a> Codegen<'a> {
                 self.bind_type(&args[0], k, generics, subst, owner)?;
                 self.bind_type(&args[1], v, generics, subst, owner)
             }
+            (Type::Fn(params, ret), CType::Fn(actual_params, actual_ret))
+                if params.len() == actual_params.len() =>
+            {
+                for (param, actual) in params.iter().zip(actual_params) {
+                    self.bind_type(param, actual, generics, subst, owner)?;
+                }
+                self.bind_type(ret, actual_ret, generics, subst, owner)
+            }
             (Type::Named(n, args), CType::Array(t)) if n == "Array" && args.len() == 1 => self.bind_type(&args[0], t, generics, subst, owner),
             (Type::Named(n, args), CType::Set(t)) if n == "Set" && args.len() == 1 => self.bind_type(&args[0], t, generics, subst, owner),
             (Type::Named(n, args), CType::Option(inner)) if n == "Option" && args.len() == 1 => self.bind_type(&args[0], inner, generics, subst, owner),
@@ -3415,6 +3458,7 @@ impl<'a> Codegen<'a> {
         }
         if let CType::Set(t) = ty {
             self.register_list_types(t);
+            self.ensure_list(t);
             if self.coll_done.insert(mangle_ctype(ty)) {
                 self.pending_colls.push_back(ty.clone());
             }
@@ -3748,6 +3792,19 @@ impl<'a> Codegen<'a> {
         for (name, ty) in names.iter().zip(&param_types) {
             self.define(name, ty.clone());
         }
+        // A `return` of the body leaves the function value, not the function around it.
+        let own_return = ret_hint.clone().or_else(|| {
+            let node = self
+                .node_types?
+                .get(&(expr as *const Expr as usize))?
+                .clone();
+            match node {
+                Ty::Fn(_, ret) => self.ty_to_ctype(&ret),
+                _ => None,
+            }
+        });
+        let returns = own_return.is_some();
+        self.current_return.extend(own_return);
         let saved_expected = self.expected.take();
         self.lambda_depth += 1;
         let saved_owned = self.enter_owned_context();
@@ -3757,6 +3814,9 @@ impl<'a> Codegen<'a> {
         }
         let result = self.gen_block_expr(body);
         self.leave_owned_context(saved_owned);
+        if returns {
+            self.current_return.pop();
+        }
         self.expected = None;
         self.lambda_depth -= 1;
         self.expected = saved_expected;
@@ -4487,9 +4547,6 @@ impl<'a> Codegen<'a> {
         out: &mut String,
     ) -> Result<(), String> {
         if let Expr::Range(start, kind, end, step) = iter.unlocated() {
-            if step.is_some() {
-                return Err("stepped ranges aren't supported by the native backend yet".to_string());
-            }
             let (start_code, start_ty) = self.gen_expr(start)?;
             let (end_code, _) = self.gen_expr(end)?;
             if start_ty != CType::Int {
@@ -4501,7 +4558,18 @@ impl<'a> Codegen<'a> {
             };
             // The bounds are evaluated once, before the loop variable exists.
             let (first, last) = (self.next_temp(), self.next_temp());
-            out.push_str(&format!("    {{ int64_t {first} = {start_code}; int64_t {last} = {end_code}; for (int64_t {pattern} = {first}; {pattern} {cmp} {last}; {pattern}++) {{\n"));
+            let mut head = format!("int64_t {first} = {start_code}; int64_t {last} = {end_code};");
+            let (test, next) = match step {
+                Some(step) => {
+                    let (by, (step_code, _)) = (self.next_temp(), self.gen_expr(step)?);
+                    head.push_str(&format!(" int64_t {by} = {step_code};"));
+                    stepped_range(pattern, cmp, &last, &by)
+                }
+                None => (format!("{pattern} {cmp} {last}"), format!("{pattern}++")),
+            };
+            out.push_str(&format!(
+                "    {{ {head} for (int64_t {pattern} = {first}; {test}; {next}) {{\n"
+            ));
             let frame = self.begin_owned_loop();
             self.push_scope();
             self.define(pattern, CType::Int);
@@ -9363,6 +9431,10 @@ impl<'a> Codegen<'a> {
                         Ok((lent.around(call, &ret), ret))
                     }
                     "count" => Ok((format!("{name}_count({obj_code})"), CType::Int)),
+                    "to_list" => Ok((
+                        format!("{name}_to_list({obj_code})"),
+                        CType::List(Box::new(t)),
+                    )),
                     other => Err(format!("Set has no method '{other}' the native backend supports yet")),
                 }
             }
@@ -10482,7 +10554,14 @@ fn normalize_call_args(
 fn fresh_array_expr(expr: &Expr) -> bool {
     matches!(
         expr.unlocated(),
-        Expr::Call(..) | Expr::GenericCall(..) | Expr::Binary(..) | Expr::Unary(..) | Expr::As(..)
+        Expr::Call(..)
+            | Expr::GenericCall(..)
+            | Expr::Binary(..)
+            | Expr::Unary(..)
+            | Expr::As(..)
+            | Expr::If(..)
+            | Expr::Match(..)
+            | Expr::Block(..)
     )
 }
 
@@ -10624,6 +10703,21 @@ pub fn generate_with_native_options(
     leak_check: bool,
     native_threads: bool,
 ) -> Result<(String, NativeTypeReport), String> {
+    let mut readable = None;
+    if let Some(items) = crate::native_forms::rewrite(items, typed) {
+        let again = crate::typeck::Checker::new().check_program_typed(&items);
+        if let (Some(error), true) = (again.errors.first(), typed.errors.is_empty()) {
+            return Err(format!(
+                "internal: the native rewrite is wrong: {}",
+                error.message
+            ));
+        }
+        readable = Some((items, again));
+    }
+    let (items, typed) = match &readable {
+        Some((items, typed)) => (items.as_slice(), typed),
+        None => (items, typed),
+    };
     // The checker has told `Char` and `String` apart; from here on a `Char` is a one-character string. The typed
     // table belongs to the tree it was built from, so a program without characters keeps that tree.
     let lowered = crate::modules::chars_as_strings(items)?;
@@ -10640,10 +10734,33 @@ pub fn generate_with_native_options(
         retyped = checker.check_program_typed(&lowered);
         (lowered.as_slice(), &retyped)
     };
+    let mut generated = generate_named(
+        items,
+        typed,
+        leak_check,
+        native_threads,
+        &Default::default(),
+    )?;
+    // The IR releases every temporary value. The other emitters only do it for some, so the functions that need them are
+    // generated again with a variable for each value that would be lost.
+    let fallback = std::mem::take(&mut generated.1.fallback_bodies);
+    if crate::borrowed::loses_values(items, typed, &fallback) {
+        generated = generate_named(items, typed, leak_check, native_threads, &fallback)?;
+    }
+    Ok(generated)
+}
+
+fn generate_named(
+    items: &[Item],
+    typed: &crate::typeck::TypedProgram,
+    leak_check: bool,
+    native_threads: bool,
+    fallback: &crate::borrowed::Bodies,
+) -> Result<(String, NativeTypeReport), String> {
     let hir = crate::hir::lower(items, typed);
     crate::order::record_effects(Some(&hir));
     let (named, retyped);
-    let (items, typed, hir) = match crate::borrowed::name_borrowed_values(items, typed) {
+    let (items, typed, hir) = match crate::borrowed::name_borrowed_values(items, typed, fallback) {
         Some(rewritten) => {
             let mut checker = crate::typeck::Checker::new();
             checker.chars_as_strings = true;
@@ -11462,6 +11579,7 @@ fn generate_impl(
                         .ir_generated += 1;
                 } else {
                     codegen.type_report.hir_generated += 1;
+                    codegen.type_report.note_fallback(f);
                     native_source_report(&mut codegen.type_report, f.source_file.as_deref())
                         .hir_generated += 1;
                 }
@@ -11469,6 +11587,7 @@ fn generate_impl(
             }
             None => {
                 codegen.type_report.ast_fallback += 1;
+                codegen.type_report.note_fallback(f);
                 codegen.type_report.ast_fallback_functions.push(format!(
                     "{}::{}",
                     native_source_key(f.source_file.as_deref()),
@@ -11604,6 +11723,7 @@ fn generate_impl(
                         .ir_generated += 1;
                 } else {
                     codegen.type_report.hir_generated += 1;
+                    codegen.type_report.note_fallback(decl);
                     native_source_report(&mut codegen.type_report, decl.source_file.as_deref())
                         .hir_generated += 1;
                 }
@@ -11611,6 +11731,7 @@ fn generate_impl(
             }
             None => {
                 codegen.type_report.ast_fallback += 1;
+                codegen.type_report.note_fallback(decl);
                 codegen.type_report.ast_fallback_functions.push(format!(
                     "{}::{}",
                     native_source_key(decl.source_file.as_deref()),
@@ -12211,6 +12332,11 @@ fn generate_impl(
                         format!("static int64_t {name}_count({name}* s)"),
                         "    return s->length;\n".to_string(),
                     ));
+                    let list = mangle_ctype(&CType::List(t.clone()));
+                    funcs.push((
+                        format!("static {list}* {name}_to_list({name}* s)"),
+                        format!("    return {list}_new_from_array(s->items, s->length);\n"),
+                    ));
                 }
                 _ => unreachable!(),
             }
@@ -12352,9 +12478,9 @@ fn generate_impl(
                         .as_ref()
                         .map(|program| program.record_fields.clone())
                         .unwrap_or_default(),
-                    record_generics: hir
+                    type_generics: hir
                         .as_ref()
-                        .map(|program| program.record_generics.clone())
+                        .map(|program| program.type_generics.clone())
                         .unwrap_or_default(),
                     enum_variants: hir
                         .as_ref()
@@ -12424,11 +12550,13 @@ fn generate_impl(
                 body = text;
             } else if let Some(text) = from_hir {
                 codegen.type_report.hir_generated += 1;
+                codegen.type_report.note_fallback(job.decl);
                 native_source_report(&mut codegen.type_report, job.decl.source_file.as_deref())
                     .hir_generated += 1;
                 body = text;
             } else {
                 codegen.type_report.ast_fallback += 1;
+                codegen.type_report.note_fallback(job.decl);
                 codegen.type_report.ast_fallback_functions.push(format!(
                     "{}::{}",
                     native_source_key(job.decl.source_file.as_deref()),

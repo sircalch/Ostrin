@@ -320,6 +320,7 @@ fn core_members() -> Vec<MemberSymbol> {
             &["K", "V"],
         ),
         ("Set", "count", "count() -> Int", "Int", &["T"]),
+        ("Set", "to_list", "to_list() -> List<T>", "List<T>", &["T"]),
         (
             "Set",
             "contains",
