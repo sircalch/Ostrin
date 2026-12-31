@@ -205,19 +205,21 @@ impl Interpreter {
                 self.sum(&items, callee, env)?
             }
             "max" | "min" => {
-                let items = list.borrow().clone();
-                let mut best = 0;
-                for at in 1..items.len() {
+                let mut best = list.borrow().first().cloned();
+                let mut at = 1;
+                // A `compare` of the program may change the list.
+                while let (Some(kept), Some(item)) = (&best, list.borrow().get(at).cloned()) {
                     let better = if method == "max" {
-                        self.is_greater(&items[at], &items[best], env)?
+                        self.is_greater(&item, kept, env)?
                     } else {
-                        self.is_greater(&items[best], &items[at], env)?
+                        self.is_greater(kept, &item, env)?
                     };
                     if better {
-                        best = at;
+                        best = Some(item);
                     }
+                    at += 1;
                 }
-                option(items.into_iter().nth(best))
+                option(best)
             }
             "insert" => {
                 let index = as_i64(&next()?)?;

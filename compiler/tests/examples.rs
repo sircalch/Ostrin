@@ -30384,3 +30384,73 @@ fn list_methods_stop_the_program_alike() {
         }
     }
 }
+
+/// What the function that gives the key does to the list changes neither which elements are sorted nor how.
+#[test]
+fn sorting_by_a_key_that_changes_the_list_sorts_what_it_held() {
+    assert_every_emitter_agrees(
+        "sorting_by_a_key_that_changes_the_list_sorts_what_it_held",
+        r#"fn main() -> Void {
+    mut xs = [2, 1]
+    mut other = xs
+    print(xs.sorted_by(fn(x) {
+        other.set(0, 9)
+        x
+    }))
+    print(xs)
+    print(xs.sorted_by(fn(x) {
+        other.clear()
+        x
+    }))
+    print(xs)
+}
+"#,
+        "[1, 2]\n[9, 1]\n[1, 9]\n[]\n",
+    );
+}
+
+/// Operators and list methods run the `compare` and `equals` of the program, so they have their effects.
+#[test]
+fn comparisons_have_the_effects_of_the_methods_they_run() {
+    let file = temp_source(
+        "effects-of-comparisons.ostrin",
+        r#"record V {
+    n: Int
+}
+impl Ord for V {
+    fn compare(self, other: Self) -> Ordering {
+        print("cmp")
+        Equal
+    }
+}
+impl Eq for V {
+    fn equals(self, other: Self) -> Bool {
+        s = read_file("x")
+        true
+    }
+}
+fn by_operator(x: V, y: V) -> Bool { x > y }
+fn by_sorted(xs: List<V>) -> List<V> { xs.sorted() }
+fn by_key(xs: List<Int>) -> List<Int> { xs.sorted_by(fn(n) { V { n: n } }) }
+fn by_contains(xs: List<Option<V>>, x: V) -> Bool { xs.contains(Some(x)) }
+fn by_bound<T: Ord>(xs: List<T>) -> Option<T> { xs.max() }
+fn plain(xs: List<Int>) -> List<Int> { xs.sorted() }
+fn main() -> Void { }
+"#,
+    );
+    let out = run(&["--effect-report", "--json", &file]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&out)).expect("effect report must be JSON");
+    for (function, effects) in [
+        ("by_operator", serde_json::json!(["io"])),
+        ("by_sorted", serde_json::json!(["io"])),
+        ("by_key", serde_json::json!(["io"])),
+        ("by_bound", serde_json::json!(["io"])),
+        ("by_contains", serde_json::json!(["filesystem"])),
+        ("plain", serde_json::Value::Null),
+    ] {
+        assert_eq!(report["function_effects"][function], effects, "{function}");
+    }
+    let _ = fs::remove_file(file);
+}

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    Arg, Block, Expr, FunctionDecl, ImplDecl, Item, MatchArm, Pattern, Stmt, TraitDecl,
+    Arg, BinOp, Block, Expr, FunctionDecl, ImplDecl, Item, MatchArm, Pattern, Stmt, TraitDecl,
     TraitMethodSig, Type,
 };
 use crate::lexer::{Lexer, Token, TokenKind};
@@ -1329,6 +1329,7 @@ fn walk_expr(expr: &Expr, function: &str, file: Option<&str>, report: &mut Effec
                     });
                 }
             }
+            note_comparisons(callee, args, function, report);
             walk_expr(callee, function, file, report);
             for arg in args {
                 match arg {
@@ -1369,6 +1370,9 @@ fn walk_expr(expr: &Expr, function: &str, file: Option<&str>, report: &mut Effec
         | Expr::Range(left, _, right, _)
         | Expr::Within(left, right)
         | Expr::Approximately(left, right, _) => {
+            if let Expr::Binary(op, ..) = expr {
+                note_operator(*op, left, right, function, report);
+            }
             walk_expr(left, function, file, report);
             walk_expr(right, function, file, report);
             if let Expr::Range(_, _, _, Some(step)) = expr {
@@ -2744,6 +2748,122 @@ fn expression_path(expr: &Expr) -> Option<String> {
             Some(format!("{}.{}", expression_path(receiver)?, field))
         }
         _ => None,
+    }
+}
+
+/// The implementations of `method` that comparing or adding values of type `ty` can run, also those of their parts.
+fn collect_operator_targets(
+    ty: &Ty,
+    method: &str,
+    function: &str,
+    report: &EffectReport,
+    visited: &mut BTreeSet<String>,
+    targets: &mut BTreeSet<String>,
+) {
+    if !visited.insert(ty.describe()) {
+        return;
+    }
+    let mut parts: Vec<&Ty> = Vec::new();
+    match ty {
+        Ty::List(element) | Ty::Set(element) => parts.push(element),
+        Ty::Map(key, value) => parts.extend([key.as_ref(), value.as_ref()]),
+        Ty::Generic(name) => {
+            let bounds = report
+                .generic_bounds_by_function
+                .get(function)
+                .and_then(|parameters| parameters.get(name));
+            for bound in bounds.into_iter().flatten() {
+                let found = report
+                    .trait_method_targets
+                    .get(&(bound.clone(), method.to_string()));
+                targets.extend(found.into_iter().flatten().cloned());
+            }
+        }
+        Ty::Named(name) | Ty::Applied(name, _) => {
+            let own = report
+                .impl_methods_by_type
+                .get(name)
+                .and_then(|methods| methods.get(method));
+            if let Some(target) = own {
+                targets.insert(target.clone());
+                return;
+            }
+            // Without an implementation the values compare field by field.
+            if let Some(definition) = report.drop_type_definitions.get(name) {
+                parts.extend(&definition.fields);
+            }
+            if let Ty::Applied(_, args) = ty {
+                parts.extend(args);
+            }
+        }
+        _ => {}
+    }
+    for part in parts {
+        collect_operator_targets(part, method, function, report, visited, targets);
+    }
+}
+
+fn note_operator_on(ty: &Ty, method: &str, function: &str, report: &mut EffectReport) {
+    let mut targets = BTreeSet::new();
+    collect_operator_targets(
+        ty,
+        method,
+        function,
+        report,
+        &mut BTreeSet::new(),
+        &mut targets,
+    );
+    if !targets.is_empty() {
+        report
+            .resolved_function_calls
+            .entry(function.to_string())
+            .or_default()
+            .extend(targets);
+    }
+}
+
+/// `a > b` runs the `compare` of the program for its own types, and so do the other operators with their methods.
+fn note_operator(op: BinOp, left: &Expr, right: &Expr, function: &str, report: &mut EffectReport) {
+    let method = match op {
+        BinOp::Eq | BinOp::NotEq => "equals",
+        BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => "compare",
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::Div => "div",
+        _ => return,
+    };
+    if let Some(ty) = expression_type(left, report).cloned() {
+        note_operator_on(&ty, method, function, report);
+    }
+    // `2.0 * v` runs the reflected method of `v`.
+    if let Some(ty) = expression_type(right, report).cloned() {
+        note_operator_on(&ty, &format!("r{method}"), function, report);
+    }
+}
+
+/// The methods of a collection that compare its elements or its keys run the `equals` and `compare` of their types.
+fn note_comparisons(callee: &Expr, args: &[Arg], function: &str, report: &mut EffectReport) {
+    let Expr::FieldAccess(receiver, method) = callee.unlocated() else {
+        return;
+    };
+    let compared = match (expression_type(receiver, report), method.as_str()) {
+        (Some(Ty::List(element)), "contains" | "index_of") => Some(("equals", element)),
+        (Some(Ty::List(element)), "sorted" | "max" | "min") => Some(("compare", element)),
+        (Some(Ty::List(_)), "sorted_by") => match args.first() {
+            Some(Arg::Positional(key) | Arg::Named(_, key)) => match expression_type(key, report) {
+                Some(Ty::Fn(_, key)) => Some(("compare", key)),
+                _ => None,
+            },
+            None => None,
+        },
+        (Some(Ty::Map(key, _)), "get" | "set" | "remove" | "contains_key") => Some(("equals", key)),
+        (Some(Ty::Set(element)), "contains" | "add" | "remove") => Some(("equals", element)),
+        _ => None,
+    };
+    if let Some((method, ty)) = compared {
+        let ty = ty.as_ref().clone();
+        note_operator_on(&ty, method, function, report);
     }
 }
 

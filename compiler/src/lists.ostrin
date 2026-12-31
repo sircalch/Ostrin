@@ -91,30 +91,32 @@ fn ostrin_list_max<T>(items: List<T>) -> Option<T> {
     if items.length() == 0 {
         return None
     }
-    mut best = 0
+    mut best = items[0]
     mut i = 1
     while i < items.length() {
-        if items[i] > items[best] {
-            best = i
+        item = items[i]
+        if item > best {
+            best = item
         }
         i = i + 1
     }
-    Some(items[best])
+    Some(best)
 }
 
 fn ostrin_list_min<T>(items: List<T>) -> Option<T> {
     if items.length() == 0 {
         return None
     }
-    mut best = 0
+    mut best = items[0]
     mut i = 1
     while i < items.length() {
-        if items[best] > items[i] {
-            best = i
+        item = items[i]
+        if best > item {
+            best = item
         }
         i = i + 1
     }
-    Some(items[best])
+    Some(best)
 }
 
 // A merge sort: equal elements keep their order.
@@ -174,7 +176,12 @@ fn ostrin_list_sorted<T>(items: List<T>) -> List<T> {
 }
 
 fn ostrin_list_sorted_by<T, K>(items: List<T>, key: fn(T) -> K) -> List<T> {
-    keys = items.map(fn(item) { key(item) })
+    // What `key` does to the list has no effect on the result.
+    mut given = List<T>()
+    for item in items {
+        given.push(item)
+    }
+    keys = given.map(fn(item) { key(item) })
     total = keys.length()
     mut from = List<Int>()
     mut into = List<Int>()
@@ -229,7 +236,7 @@ fn ostrin_list_sorted_by<T, K>(items: List<T>, key: fn(T) -> K) -> List<T> {
     mut out = List<T>()
     i = 0
     while i < total {
-        out.push(items[from[i]])
+        out.push(given[from[i]])
         i = i + 1
     }
     out
