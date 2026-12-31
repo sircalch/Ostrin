@@ -30753,3 +30753,30 @@ fn main() -> Void {
         "[P { a: 1, s: z1 }, P { a: 2, s: z2 }, P { a: 3, s: z3 }]\n[2, 2]\n[bb]\n[a, bb]\nabb.\ntrue\n[[[1, 1]], [[2, 2], [3, 3]]]\nSome(P { a: 2, s: z2 })\n",
     );
 }
+
+/// Records that a later round takes apart do not share variables with those of an earlier one.
+#[test]
+fn records_from_nested_functions_keep_their_own_fields() {
+    assert_every_emitter_agrees(
+        "records_from_nested_functions_keep_their_own_fields",
+        r#"record M {
+    mut n: Int
+}
+fn make(n: Int) -> M { M { n: n } }
+fn wrap(n: Int) -> M { make(n) }
+fn deep(n: Int) -> M { wrap(n + 1) }
+fn main() -> Void {
+    mut a = M { n: 1 }
+    a.n = 10
+    mut b = wrap(2)
+    b.n = 20
+    mut c = deep(3)
+    c.n = c.n + 30
+    print(a.n)
+    print(b.n)
+    print(c.n)
+}
+"#,
+        "10\n20\n34\n",
+    );
+}

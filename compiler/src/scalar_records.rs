@@ -573,7 +573,17 @@ fn replace_records(function: &IrFunction, frozen: &HashSet<String>) -> Option<Ir
         return None;
     }
     let mut out = function.clone();
-    let mut slots = 0;
+    // An earlier round can have given variables to other records.
+    let mut slots = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            IrInstr::LocalGet { slot, .. } | IrInstr::LocalSet { slot, .. } => Some(slot + 1),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
     let mut any = false;
     // A record inside another one is free once the outer one is gone.
     while let Some(next) = replace_round(&out, frozen, &mut slots) {
