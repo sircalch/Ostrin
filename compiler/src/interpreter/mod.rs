@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, Write};
@@ -306,6 +306,7 @@ struct RuntimeImpl {
 pub struct ChannelState {
     queue: VecDeque<Value>,
     closed: bool,
+    waiters: tasks::Waiters,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -317,11 +318,20 @@ enum TaskStatus {
     Cancelled,
 }
 
+#[derive(Default)]
 struct TaskGroup {
     cancel_requested: bool,
+    /// Its tasks that have not ended, by age.
+    members: BTreeSet<u64>,
+    /// Those that may be able to go on.
+    ready: BTreeSet<u64>,
+    /// The task that waits for them at the end of the scope.
+    waiter: Option<u64>,
 }
 
 pub(crate) struct TaskState {
+    /// Its place among all tasks: the older, the lower.
+    ordinal: u64,
     body: Rc<Block>,
     env: Env,
     status: TaskStatus,
@@ -333,6 +343,7 @@ pub(crate) struct TaskState {
     paused: Option<tasks::Paused>,
     /// The task that this one waits for in a `join`.
     joining: Option<Rc<RefCell<TaskState>>>,
+    waiters: tasks::Waiters,
 }
 
 impl fmt::Display for Value {
@@ -829,7 +840,11 @@ pub struct Interpreter {
     /// a Task value is only a handle to one of these states. This keeps the
     /// interpreter deterministic while giving `spawn` real deferred
     /// semantics before the native thread backend is introduced.
-    tasks: Vec<Rc<RefCell<TaskState>>>,
+    /// The tasks that have not ended, by age.
+    tasks: BTreeMap<u64, Rc<RefCell<TaskState>>>,
+    /// Those that may be able to go on.
+    ready_tasks: BTreeSet<u64>,
+    next_task: u64,
     /// Cooperative tasks currently executing. Nested progress from
     /// `yield()` temporarily pushes another task and restores the parent.
     active_tasks: Vec<Rc<RefCell<TaskState>>>,
@@ -1000,7 +1015,9 @@ impl Interpreter {
             in_declared_body: false,
             closures: HashMap::default(),
             terminated: false,
-            tasks: Vec::new(),
+            tasks: BTreeMap::new(),
+            ready_tasks: BTreeSet::new(),
+            next_task: 0,
             active_tasks: Vec::new(),
             scope_groups: Vec::new(),
             fibers: tasks::Fibers::default(),
@@ -1122,30 +1139,44 @@ impl Interpreter {
         })
     }
 
-    fn same_task_group(task: &Rc<RefCell<TaskState>>, group: &Rc<RefCell<TaskGroup>>) -> bool {
-        task.borrow()
-            .group
-            .as_ref()
-            .is_some_and(|candidate| Rc::ptr_eq(candidate, group))
-    }
-
     fn cancel_task_group(&mut self, group: &Rc<RefCell<TaskGroup>>) {
         group.borrow_mut().cancel_requested = true;
-        for task in &self.tasks {
-            if !Self::same_task_group(task, group) {
-                continue;
+        let members: Vec<u64> = group.borrow().members.iter().copied().collect();
+        for ordinal in members {
+            if let Some(task) = self.tasks.get(&ordinal).cloned() {
+                self.cancel_task(&task);
             }
-            let mut state = task.borrow_mut();
-            match state.status {
-                TaskStatus::Pending => {
+        }
+    }
+
+    /// Cancels a task and the tasks of its scopes. False when it had ended.
+    fn cancel_task(&mut self, task: &Rc<RefCell<TaskState>>) -> bool {
+        let status = task.borrow().status;
+        match status {
+            TaskStatus::Pending => {
+                {
+                    let mut state = task.borrow_mut();
                     state.status = TaskStatus::Cancelled;
                     state.result = Some(Err("task was cancelled".to_string()));
                 }
-                TaskStatus::Running => state.cancel_requested = true,
-                TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => {}
+                self.forget_task(task);
+                true
             }
+            TaskStatus::Running => {
+                let groups = {
+                    let mut state = task.borrow_mut();
+                    state.cancel_requested = true;
+                    state.active_scope_groups.clone()
+                };
+                let ordinal = task.borrow().ordinal;
+                self.make_ready(ordinal);
+                for group in groups {
+                    self.cancel_task_group(&group);
+                }
+                true
+            }
+            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => false,
         }
-        self.forget_ended_tasks();
     }
 
     /// Hashes values for collection indexes only when the equality contract
@@ -3019,7 +3050,10 @@ impl Interpreter {
                 ))
             }
             Expr::Spawn(block) => {
+                let ordinal = self.next_task;
+                self.next_task += 1;
                 let task = Rc::new(RefCell::new(TaskState {
+                    ordinal,
                     body: Rc::new(block.clone()),
                     env: env.clone(),
                     status: TaskStatus::Pending,
@@ -3029,14 +3063,13 @@ impl Interpreter {
                     result: None,
                     paused: None,
                     joining: None,
+                    waiters: tasks::Waiters::default(),
                 }));
-                self.tasks.push(task.clone());
+                self.add_task(&task);
                 Ok(Value::Task(task))
             }
             Expr::SpawnScope(block) => {
-                let group = Rc::new(RefCell::new(TaskGroup {
-                    cancel_requested: false,
-                }));
+                let group = Rc::new(RefCell::new(TaskGroup::default()));
                 self.scope_groups.push(group.clone());
                 if let Some(task) = self.active_tasks.last() {
                     task.borrow_mut().active_scope_groups.push(group.clone());
@@ -3066,6 +3099,7 @@ impl Interpreter {
                 Ok(Value::Channel(Rc::new(RefCell::new(ChannelState {
                     queue: VecDeque::new(),
                     closed: false,
+                    waiters: tasks::Waiters::default(),
                 }))))
             }
         }
@@ -3913,30 +3947,7 @@ impl Interpreter {
                 match method.as_str() {
                     "join" => return self.join_task(result.clone()),
                     "cancel" if args.is_empty() => {
-                        let cancelled = {
-                            let mut state = result.borrow_mut();
-                            match state.status {
-                                TaskStatus::Pending => {
-                                    state.status = TaskStatus::Cancelled;
-                                    state.result = Some(Err("task was cancelled".to_string()));
-                                    drop(state);
-                                    self.forget_ended_tasks();
-                                    true
-                                }
-                                TaskStatus::Running => {
-                                    state.cancel_requested = true;
-                                    let active_groups = state.active_scope_groups.clone();
-                                    drop(state);
-                                    for group in active_groups {
-                                        self.cancel_task_group(&group);
-                                    }
-                                    true
-                                }
-                                TaskStatus::Completed
-                                | TaskStatus::Failed
-                                | TaskStatus::Cancelled => false,
-                            }
-                        };
+                        let cancelled = self.cancel_task(result);
                         return Ok(Value::Bool(cancelled));
                     }
                     "cancel" => {
@@ -3976,6 +3987,7 @@ impl Interpreter {
                             }
                         }
                         state.borrow_mut().queue.push_back(v);
+                        self.wake_channel(state);
                         return Ok(Value::Void);
                     }
                     "receive" => loop {
@@ -4008,6 +4020,7 @@ impl Interpreter {
                     },
                     "close" => {
                         state.borrow_mut().closed = true;
+                        self.wake_channel(state);
                         return Ok(Value::Void);
                     }
                     _ => {}

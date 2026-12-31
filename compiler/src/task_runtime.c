@@ -7,6 +7,147 @@
 #define OSTRIN_FIBERS
 #endif
 
+/* The scheduler. Whoever waits runs the oldest task that can go on. Asking every task each time would make a program
+   with many paused tasks slow, so only the candidates are kept, in two heaps: one with all, and one for each scope.
+
+   A candidate may turn out not to be able to go on: it is then dropped, until something wakes it up again. What must
+   hold is the other way round: a task that can go on is a candidate, or an older one of the same scope that waits for
+   the same thing is. That is why one message wakes up one task, and a task that leaves a queue wakes up the next one
+   if there is still something for it. */
+static OstrinHeap ostrin_ready_tasks;
+
+static void ostrin_heap_place(OstrinHeap* heap, OstrinHeapSlot* slot, size_t at) {
+    heap->slots[at] = slot;
+    slot->at = at + 1;
+}
+
+static void ostrin_heap_sift(OstrinHeap* heap, OstrinHeapSlot* slot, size_t at) {
+    size_t ordinal = slot->node->ordinal;
+    while (at > 0 && heap->slots[(at - 1) / 2]->node->ordinal > ordinal) {
+        ostrin_heap_place(heap, heap->slots[(at - 1) / 2], at);
+        at = (at - 1) / 2;
+    }
+    for (;;) {
+        size_t child = at * 2 + 1;
+        if (child >= heap->count) break;
+        if (child + 1 < heap->count && heap->slots[child + 1]->node->ordinal < heap->slots[child]->node->ordinal) child++;
+        if (heap->slots[child]->node->ordinal >= ordinal) break;
+        ostrin_heap_place(heap, heap->slots[child], at);
+        at = child;
+    }
+    ostrin_heap_place(heap, slot, at);
+}
+
+static void ostrin_heap_push(OstrinHeap* heap, OstrinHeapSlot* slot, OstrinTaskNode* node) {
+    if (slot->at) return;
+    if (heap->count == heap->capacity) {
+        heap->capacity = heap->capacity ? heap->capacity * 2 : 8;
+        heap->slots = (OstrinHeapSlot**)realloc(heap->slots, heap->capacity * sizeof *heap->slots);
+        if (!heap->slots) OSTRIN_OOM();
+    }
+    slot->node = node;
+    ostrin_heap_sift(heap, slot, heap->count++);
+}
+
+static void ostrin_heap_remove(OstrinHeap* heap, OstrinHeapSlot* slot) {
+    if (!slot->at) return;
+    size_t at = slot->at - 1;
+    slot->at = 0;
+    OstrinHeapSlot* last = heap->slots[--heap->count];
+    if (last != slot) ostrin_heap_sift(heap, last, at);
+}
+
+static void ostrin_not_ready(OstrinTaskNode* node) {
+    ostrin_heap_remove(&ostrin_ready_tasks, &node->ready);
+    if (node->group) ostrin_heap_remove(&node->group->ready, &node->group_ready);
+}
+
+/* The task may be able to go on. Then so may the one that waits for the end of its scope, to run it. */
+static void ostrin_make_ready(OstrinTaskNode* node) {
+    while (node && node->live) {
+        ostrin_heap_push(&ostrin_ready_tasks, &node->ready, node);
+        if (!node->group || node->group_ready.at) return;
+        ostrin_heap_push(&node->group->ready, &node->group_ready, node);
+        node = node->group->waiter;
+    }
+}
+
+/* The tasks of one scope that wait for one channel or task. */
+typedef struct OstrinWaitQueue {
+    OstrinTaskGroup* group;
+    OstrinHeap heap;
+    struct OstrinWaitQueue* next;
+} OstrinWaitQueue;
+
+static void ostrin_wake_waiters(void* waiters) {
+    for (OstrinWaitQueue* queue = (OstrinWaitQueue*)waiters; queue; queue = queue->next) {
+        ostrin_make_ready(queue->heap.slots[0]->node);
+    }
+}
+
+static void ostrin_task_wake(void* task) { ostrin_make_ready(((OstrinTaskHeader*)task)->node); }
+
+/* What every channel has first, whatever it carries. */
+typedef struct __attribute__((may_alias)) { void* items; int64_t head; int64_t length; int64_t capacity; bool closed; void* waiters; } OstrinChannelHeader;
+
+static inline void ostrin_channel_wake(void* channel) {
+    void* waiters = ((OstrinChannelHeader*)channel)->waiters;
+    if (waiters) ostrin_wake_waiters(waiters);
+}
+
+static void ostrin_register_task(void* raw, OstrinTaskPoll poll, OstrinTaskCancel cancel) {
+    OstrinTaskHeader* task = (OstrinTaskHeader*)raw;
+    OstrinTaskNode* node = (OstrinTaskNode*)calloc(1, sizeof *node);
+    if (!node) OSTRIN_OOM();
+    ostrin_retain(task);
+    node->task = task;
+    node->poll = poll;
+    node->cancel = cancel;
+    node->group = task->group;
+    node->ordinal = ostrin_next_task_ordinal++;
+    node->live = true;
+    node->next = ostrin_tasks;
+    if (ostrin_tasks) ostrin_tasks->previous = node;
+    ostrin_tasks = node;
+    task->node = node;
+    if (node->group) {
+        node->group_next = node->group->first;
+        if (node->group_next) node->group_next->group_previous = node;
+        node->group->first = node;
+        node->group->live++;
+    }
+    ostrin_make_ready(node);
+}
+
+/* A task has ended: whoever waits for it, or for its scope, can go on. */
+static void ostrin_task_ends(OstrinTaskHeader* task) {
+    OstrinTaskNode* node = task->node;
+    if (node && node->live) {
+        ostrin_not_ready(node);
+        node->live = false;
+        if (node->group && --node->group->live == 0) ostrin_make_ready(node->group->waiter);
+    }
+    ostrin_wake_waiters(task->waiters);
+}
+
+static void ostrin_unregister_task(void* raw) {
+    OstrinTaskHeader* task = (OstrinTaskHeader*)raw;
+    OstrinTaskNode* node = task->node;
+    if (!node) return;
+    ostrin_task_ends(task);
+    task->node = NULL;
+    if (node->previous) node->previous->next = node->next;
+    else ostrin_tasks = node->next;
+    if (node->next) node->next->previous = node->previous;
+    if (node->group) {
+        if (node->group_previous) node->group_previous->group_next = node->group_next;
+        else node->group->first = node->group_next;
+        if (node->group_next) node->group_next->group_previous = node->group_previous;
+    }
+    free(node);
+    ostrin_release(task);
+}
+
 #if defined(OSTRIN_FIBERS)
 #if defined(__SANITIZE_ADDRESS__)
 #define OSTRIN_ASAN_FIBERS
@@ -78,6 +219,13 @@ __asm__(
 #define OSTRIN_FIBER_STACK ((size_t)8 << 20)
 #define OSTRIN_FIBER_SPARE 64
 
+/* A place in the queue of what a task waits for. */
+typedef struct {
+    OstrinHeapSlot slot;
+    OstrinWaitQueue* queue;
+    void** waiters;
+} OstrinWait;
+
 typedef struct OstrinFiber {
 #if defined(_WIN64)
     void* handle;
@@ -94,6 +242,7 @@ typedef struct OstrinFiber {
     void* argument;
     bool cancellable;
     bool finished;
+    OstrinWait wait;
     struct OstrinFiber* resumer;
     struct OstrinFiber* next;
 } OstrinFiber;
@@ -231,6 +380,7 @@ static void ostrin_fiber_resume(OstrinFiber* fiber) {
     ostrin_fiber_switch(ostrin_current_fiber, fiber);
     if (fiber->finished) {
         fiber->task->fiber = NULL;
+        ostrin_task_ends(fiber->task);
         ostrin_fiber_give(fiber);
     }
 }
@@ -265,15 +415,21 @@ static bool ostrin_task_can_run(OstrinTaskHeader* task) {
     return false;
 }
 
+/* The oldest candidate that can go on. Those before it are dropped. */
+static OstrinTaskNode* ostrin_first_ready(OstrinHeap* heap) {
+    while (heap->count) {
+        OstrinHeapSlot* slot = heap->slots[0];
+        if (ostrin_task_can_run((OstrinTaskHeader*)slot->node->task)) return slot->node;
+        ostrin_heap_remove(heap, slot);
+    }
+    return NULL;
+}
+
 /* Runs the oldest task that can go on, of one group or (NULL) of all, until it ends or pauses. */
 static bool ostrin_run_next(OstrinTaskGroup* group) {
-    OstrinTaskNode* chosen = NULL;
-    for (OstrinTaskNode* node = ostrin_tasks; node; node = node->next) {
-        if (group && node->group != group) continue;
-        if (chosen && node->ordinal > chosen->ordinal) continue;
-        if (ostrin_task_can_run((OstrinTaskHeader*)node->task)) chosen = node;
-    }
+    OstrinTaskNode* chosen = ostrin_first_ready(group ? &group->ready : &ostrin_ready_tasks);
     if (!chosen) return false;
+    ostrin_not_ready(chosen);
     void* task = chosen->task;
     ostrin_retain(task);
 #if defined(OSTRIN_FIBERS)
@@ -288,30 +444,6 @@ static bool ostrin_run_next(OstrinTaskGroup* group) {
 
 static void ostrin_yield(void) { (void)ostrin_run_next(NULL); }
 
-/* One step of a wait: lets another task go on or, if none can, pauses this one until it is ready or cancelled. The
-   caller repeats it until it has what it waits for. */
-static void ostrin_wait_step(bool (*ready)(void*), void* argument, bool cancellable, const char* message) {
-    if (ostrin_run_next(NULL)) return;
-#if defined(OSTRIN_FIBERS)
-    OstrinFiber* self = ostrin_current_fiber;
-    if (self != &ostrin_main_fiber) {
-        self->argument = argument;
-        self->cancellable = cancellable;
-        self->ready = ready;
-        ostrin_fiber_switch(self, self->resumer);
-        if (cancellable && ostrin_tasks_ending) ostrin_stop_task();
-        return;
-    }
-#else
-    (void)ready;
-    (void)argument;
-    (void)cancellable;
-#endif
-    OSTRIN_FAIL(message);
-}
-
-/* What every channel has first, whatever it carries. */
-typedef struct __attribute__((may_alias)) { void* items; int64_t head; int64_t length; int64_t capacity; bool closed; } OstrinChannelHeader;
 typedef struct __attribute__((may_alias)) { void** items; int64_t length; } OstrinChannelList;
 
 static bool ostrin_channel_ready(void* raw) {
@@ -327,6 +459,110 @@ static bool ostrin_select_ready(void* raw) {
     return false;
 }
 
+#if defined(OSTRIN_FIBERS)
+static bool ostrin_task_ended(void* raw) {
+    int status = ((OstrinTaskHeader*)raw)->status;
+    return status == 2 || status == 3;
+}
+#endif
+
+#if defined(OSTRIN_FIBERS)
+/* Whether whoever waits for the end of a scope has something to do: run one of its tasks, or go on. */
+static bool ostrin_group_ready(void* raw) {
+    OstrinTaskGroup* group = (OstrinTaskGroup*)raw;
+    return group->live == 0 || ostrin_first_ready(&group->ready) != NULL;
+}
+
+static OstrinWaitQueue* ostrin_spare_queues = NULL;
+
+static void ostrin_wait_enter(OstrinWait* wait, void** waiters, OstrinTaskNode* node) {
+    OstrinWaitQueue* queue = (OstrinWaitQueue*)*waiters;
+    while (queue && queue->group != node->group) queue = queue->next;
+    if (!queue) {
+        queue = ostrin_spare_queues;
+        if (queue) ostrin_spare_queues = queue->next;
+        else queue = (OstrinWaitQueue*)calloc(1, sizeof *queue);
+        if (!queue) OSTRIN_OOM();
+        queue->group = node->group;
+        queue->next = (OstrinWaitQueue*)*waiters;
+        *waiters = queue;
+    }
+    wait->slot.at = 0;
+    wait->queue = queue;
+    wait->waiters = waiters;
+    ostrin_heap_push(&queue->heap, &wait->slot, node);
+}
+
+/* `ready`: there is still something in it for the next one. */
+static void ostrin_wait_leave(OstrinWait* wait, bool ready) {
+    OstrinWaitQueue* queue = wait->queue;
+    ostrin_heap_remove(&queue->heap, &wait->slot);
+    if (queue->heap.count) {
+        if (ready) ostrin_make_ready(queue->heap.slots[0]->node);
+        return;
+    }
+    OstrinWaitQueue** link = (OstrinWaitQueue**)wait->waiters;
+    while (*link != queue) link = &(*link)->next;
+    *link = queue->next;
+    queue->next = ostrin_spare_queues;
+    ostrin_spare_queues = queue;
+}
+
+/* Leaves the running task until it can go on. */
+static void ostrin_pause(OstrinFiber* self, bool (*ready)(void*), void* argument, bool cancellable) {
+    OstrinTaskNode* node = self->task->node;
+    OstrinChannelList* list = ready == ostrin_select_ready ? (OstrinChannelList*)argument : NULL;
+    OstrinTaskGroup* group = ready == ostrin_group_ready ? (OstrinTaskGroup*)argument : NULL;
+    OstrinWait* many = NULL;
+    if (group) {
+        group->waiter = node;
+    } else if (list) {
+        many = (OstrinWait*)malloc(sizeof *many * (size_t)(list->length ? list->length : 1));
+        if (!many) OSTRIN_OOM();
+        for (int64_t i = 0; i < list->length; i++) {
+            ostrin_wait_enter(&many[i], &((OstrinChannelHeader*)list->items[i])->waiters, node);
+        }
+    } else if (ready == ostrin_channel_ready) {
+        ostrin_wait_enter(&self->wait, &((OstrinChannelHeader*)argument)->waiters, node);
+    } else {
+        ostrin_wait_enter(&self->wait, &((OstrinTaskHeader*)argument)->waiters, node);
+    }
+    self->argument = argument;
+    self->cancellable = cancellable;
+    self->ready = ready;
+    /* It may have been cancelled before it paused. */
+    if (ostrin_task_can_run(self->task)) ostrin_make_ready(node);
+    ostrin_fiber_switch(self, self->resumer);
+    if (group) {
+        group->waiter = NULL;
+    } else if (list) {
+        for (int64_t i = 0; i < list->length; i++) ostrin_wait_leave(&many[i], ostrin_channel_ready(list->items[i]));
+        free(many);
+    } else {
+        ostrin_wait_leave(&self->wait, ready(argument));
+    }
+}
+#endif
+
+/* One step of a wait: lets another task go on or, if none can, pauses this one until it is ready or cancelled. The
+   caller repeats it until it has what it waits for. */
+static void ostrin_wait_step(bool (*ready)(void*), void* argument, bool cancellable, const char* message) {
+    if (ostrin_run_next(NULL)) return;
+#if defined(OSTRIN_FIBERS)
+    OstrinFiber* self = ostrin_current_fiber;
+    if (self != &ostrin_main_fiber) {
+        ostrin_pause(self, ready, argument, cancellable);
+        if (cancellable && ostrin_tasks_ending) ostrin_stop_task();
+        return;
+    }
+#else
+    (void)ready;
+    (void)argument;
+    (void)cancellable;
+#endif
+    OSTRIN_FAIL(message);
+}
+
 static void ostrin_receive_wait(void* channel) {
     ostrin_wait_step(ostrin_channel_ready, channel, true, "channel receive would block: no runnable task remains");
 }
@@ -334,13 +570,6 @@ static void ostrin_receive_wait(void* channel) {
 static void ostrin_select_step(void* list) {
     ostrin_wait_step(ostrin_select_ready, list, true, "select would block: no runnable task remains");
 }
-
-#if defined(OSTRIN_FIBERS)
-static bool ostrin_task_ended(void* raw) {
-    int status = ((OstrinTaskHeader*)raw)->status;
-    return status == 2 || status == 3;
-}
-#endif
 
 /* Returns when the task has ended. */
 static void ostrin_join_wait(void* raw, OstrinTaskPoll poll) {
@@ -365,18 +594,6 @@ static void ostrin_join_wait(void* raw, OstrinTaskPoll poll) {
     if (task->status == 3) ostrin_task_checkpoint();
 }
 
-#if defined(OSTRIN_FIBERS)
-static bool ostrin_group_ready(void* raw) {
-    bool ended = true;
-    for (OstrinTaskNode* node = ostrin_tasks; node; node = node->next) {
-        if (node->group != (OstrinTaskGroup*)raw || ostrin_task_ended(node->task)) continue;
-        if (ostrin_task_can_run((OstrinTaskHeader*)node->task)) return true;
-        ended = false;
-    }
-    return ended;
-}
-#endif
-
 static void ostrin_drain_group(OstrinTaskGroup* group) {
     for (;;) {
         while (ostrin_run_next(group)) {}
@@ -389,18 +606,9 @@ static void ostrin_drain_group(OstrinTaskGroup* group) {
         break;
     }
     /* What is left has ended. */
-    OstrinTaskNode** link = &ostrin_tasks;
-    while (*link) {
-        OstrinTaskNode* node = *link;
-        if (node->group == group) {
-            *link = node->next;
-            ostrin_release(node->task);
-            free(node);
-            link = &ostrin_tasks;
-        } else {
-            link = &node->next;
-        }
-    }
+    while (group->first) ostrin_unregister_task(group->first->task);
+    free(group->ready.slots);
+    memset(&group->ready, 0, sizeof group->ready);
 }
 
 /* The program is over. Tasks that never ran are forgotten; those that paused release what they hold. */
@@ -416,6 +624,7 @@ static void ostrin_end_tasks(void) {
             node = ostrin_tasks;
         } else if (task->status == 1) {
             atomic_store(&task->cancel_requested, true);
+            ostrin_task_wake(task);
         }
     }
     while (ostrin_run_next(NULL)) {}

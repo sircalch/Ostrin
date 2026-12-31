@@ -50,7 +50,8 @@ el compilador deja sus tareas como estaban.
 Resultado en programas nativos, en Windows: `spawn` y `join` sin canales sigue en 0,1 µs; con canales pasa de 0,11 a
 0,25 µs; una pregunta con su respuesta entre dos tareas cuesta 0,18 µs. En Linux, con el cambio de pila propio,
 cuesta 0,09 µs. Con 8.000 tareas pausadas a la vez, elegir la
-siguiente recorre toda la lista: el coste crece con el cuadrado del número de tareas y queda por mejorar.
+siguiente recorría toda la lista y el coste crecía con el cuadrado del número de tareas; el apartado 4 explica cómo se
+evita ahora.
 
 ## 4. Implementación
 
@@ -60,6 +61,13 @@ siguiente recorre toda la lista: el coste crece con el cuadrado del número de t
 - **Intérprete**: corrutinas con pila, con la biblioteca `corosensei`. Los valores no son compartibles entre
   hilos, así que un hilo por tarea no sirve. El estado que hoy describe «la ejecución actual» pasa a ser de cada tarea.
 - **WebAssembly**: no hay pilas que cambiar. Se mantiene el comportamiento actual, con su error claro.
+- **Elegir la siguiente**: sigue siendo la más antigua que puede continuar, pero ya no se pregunta a todas. Las candidatas
+  están en una cola ordenada por antigüedad, y cada `spawn_scope` tiene otra con las suyas. Una tarea pausada sale de la
+  cola y vuelve cuando algo la despierta: un mensaje, un canal que se cierra, una tarea que termina o una cancelación.
+  Un mensaje despierta solo a la más antigua de las que esperan en ese canal, y esta, al continuar, despierta a la
+  siguiente si queda algo para ella. Crear 8.000 tareas, pausarlas y reanudarlas pasó de 2,4 s a 0,4 s en nativo y de
+  1,4 s a 0,6 s en el intérprete, en un equipo ocupado con otros trabajos; lo que queda es sobre todo crear las pilas.
+  Se comprobó que el orden no cambia con 1.800 programas al azar, comparados con el planificador anterior.
 - **Al salir de `main`**: las tareas pausadas se cancelan, para que liberen lo que tienen.
 - **Memoria al cancelar**: una tarea nativa cancelada sale de todas sus funciones de un salto, sin pasar por las
   liberaciones del final de cada una. Por eso cada función anota, antes de una llamada en la que la tarea puede parar,

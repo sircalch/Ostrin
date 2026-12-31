@@ -29181,6 +29181,111 @@ const NESTED_SCOPES_CANCELLED: &str = r#"fn main() -> Void {
 }
 "#;
 
+/// The scope can only end if the cancellation reaches the task in the innermost scope. The interpreter stopped at the
+/// first level.
+#[test]
+fn a_cancelled_task_ends_the_scopes_inside_its_scopes() {
+    assert_every_emitter_agrees(
+        "cancel_reaches_every_level",
+        r#"fn main() -> Void {
+    never = channel<Int>()
+    ready = channel<Int>()
+    spawn_scope {
+        parent = spawn {
+            spawn_scope {
+                spawn {
+                    spawn_scope {
+                        spawn {
+                            ready.send(1)
+                            print("never printed ${never.receive().unwrap_or(0)}")
+                        }
+                    }
+                }
+            }
+        }
+        ready.receive()
+        yield()
+        print(parent.cancel())
+    }
+    print("end")
+}
+"#,
+        "true\nend\n",
+    );
+}
+
+/// Thousands of tasks that wait for a channel, for each other and for the end of a scope.
+#[test]
+fn thousands_of_tasks_can_wait_at_once() {
+    assert_every_emitter_agrees(
+        "thousands_of_paused_tasks",
+        r#"fn main() -> Void {
+    gate = channel<Int>()
+    out = channel<Int>()
+    total = spawn_scope {
+        for i in 0 until 3000 {
+            spawn {
+                other = spawn { gate.receive().unwrap_or(0) }
+                out.send(other.join() * 2 + i)
+            }
+        }
+        yield()
+        for i in 0 until 3000 { gate.send(i) }
+        mut sum = 0
+        for i in 0 until 3000 { sum += out.receive().unwrap_or(0) }
+        sum
+    }
+    print(total)
+}
+"#,
+        "13495500\n",
+    );
+}
+
+/// A channel reuses the room of what was received: it does not grow with every message.
+#[test]
+fn a_native_channel_does_not_grow_with_every_message() {
+    let file = temp_source(
+        "channel_reuses_its_room",
+        r#"fn main() -> Void {
+    asks = channel<String>()
+    answers = channel<Int>()
+    echo = spawn {
+        for i in 0 until 100000 { answers.send(asks.receive().unwrap_or("").length()) }
+    }
+    mut total = 0
+    for i in 0 until 3 { asks.send("kept") }
+    for i in 0 until 99997 {
+        asks.send("n${i % 10}")
+        total += answers.receive().unwrap_or(0)
+    }
+    print(total)
+}
+"#,
+    );
+    let exe = temp_artifact("channel_reuses_its_room.exe");
+    let compile = run(&["--compile", "--leak-check", "--out", &exe, &file]);
+    if skip_if_no_c_compiler(&compile) {
+        return;
+    }
+    assert!(compile.status.success(), "{}", stderr(&compile));
+    let native = Command::new(&exe)
+        .env("OSTRIN_MEM_DETAIL", "1")
+        .output()
+        .expect("run native program");
+    let _ = fs::remove_file(&exe);
+    assert_eq!(stdout(&native).replace("\r\n", "\n"), "200000\n");
+    let report = stderr(&native);
+    let bytes: u64 = report
+        .split("total_bytes=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|bytes| bytes.parse().ok())
+        .expect("memory detail");
+    // The texts take 3.8 MB in all; a channel that keeps the room of every message adds 4 MB.
+    assert!(bytes < 5_000_000, "{report}");
+}
+
 /// A channel holds what its items carry, also inside an option, an enum or a result.
 #[test]
 fn channels_hold_what_they_carry() {

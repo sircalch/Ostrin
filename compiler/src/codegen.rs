@@ -857,7 +857,15 @@ static void ostrin_thread_start_detached(void (*entry)(void*), void* arg) {\n\
 #endif\n\
 }\n\
 #endif\n\
+#if defined(OSTRIN_NATIVE_THREADS)\n\
 typedef struct OstrinTaskGroup { atomic_bool cancel_requested; } OstrinTaskGroup;\n\
+#else\n\
+/* A place in a heap that gives the oldest task first. `at` is 0 when it is in none. */\n\
+typedef struct { struct OstrinTaskNode* node; size_t at; } OstrinHeapSlot;\n\
+typedef struct { OstrinHeapSlot** slots; size_t count; size_t capacity; } OstrinHeap;\n\
+/* The tasks of a scope: all of them, those that may be able to go on, how many have not ended, and who waits for them. */\n\
+typedef struct OstrinTaskGroup { atomic_bool cancel_requested; struct OstrinTaskNode* first; OstrinHeap ready; size_t live; struct OstrinTaskNode* waiter; } OstrinTaskGroup;\n\
+#endif\n\
 typedef struct OstrinTaskScopeFrame { OstrinTaskGroup group; struct OstrinTaskScopeFrame* previous; } OstrinTaskScopeFrame;\n\
 /* What the functions of a task hold while they make a call in which it can stop, from the innermost out. */\n\
 typedef struct { void (*drop)(void*); void* at; } OstrinHeldSlot;\n\
@@ -865,7 +873,7 @@ typedef struct OstrinHeld { struct OstrinHeld* previous; const OstrinHeldSlot* s
 typedef struct OstrinTaskExecution OstrinTaskExecution;\n\
 typedef struct { void* run; void* env; void (*drop_env)(void*); int status; atomic_bool cancel_requested; OstrinTaskGroup* group; _Atomic(OstrinTaskExecution*) execution;\n\
 #if !defined(OSTRIN_NATIVE_THREADS)\n\
-    void* fiber; void* joining;\n\
+    void* fiber; void* joining; struct OstrinTaskNode* node; void* waiters;\n\
 #endif\n\
 } OstrinTaskHeader;\n\
 struct OstrinTaskExecution { OstrinTaskHeader* task; jmp_buf* jump; OstrinTaskExecution* previous; OstrinTaskScopeFrame* scopes; OstrinTaskScopeFrame* previous_scopes; struct OstrinHeld* previous_held; };\n\
@@ -999,6 +1007,14 @@ typedef struct OstrinTaskNode {\n\
     OstrinTaskGroup* group;\n\
     size_t ordinal;\n\
     struct OstrinTaskNode* next;\n\
+#if !defined(OSTRIN_NATIVE_THREADS)\n\
+    struct OstrinTaskNode* previous;\n\
+    struct OstrinTaskNode* group_next;\n\
+    struct OstrinTaskNode* group_previous;\n\
+    OstrinHeapSlot ready;\n\
+    OstrinHeapSlot group_ready;\n\
+    bool live;\n\
+#endif\n\
 } OstrinTaskNode;\n\
 \n\
 static OstrinTaskNode* ostrin_tasks = NULL;\n\
@@ -1036,6 +1052,7 @@ static void ostrin_forget_finished_tasks(void) {\n\
 }\n\
 #endif\n\
 \n\
+#if defined(OSTRIN_NATIVE_THREADS)\n\
 static void ostrin_register_task(void* task, OstrinTaskPoll poll, OstrinTaskCancel cancel) {\n\
     OstrinTaskNode* node = (OstrinTaskNode*)malloc(sizeof *node);\n\
     if (!node) OSTRIN_OOM();\n\
@@ -1048,13 +1065,9 @@ static void ostrin_register_task(void* task, OstrinTaskPoll poll, OstrinTaskCanc
     node->ordinal = ostrin_next_task_ordinal++;\n\
     node->next = ostrin_tasks;\n\
     ostrin_tasks = node;\n\
-#if defined(OSTRIN_NATIVE_THREADS)\n\
     bool full = ++ostrin_task_count > ostrin_task_limit;\n\
-#endif\n\
     ostrin_mutex_unlock(&ostrin_tasks_mutex);\n\
-#if defined(OSTRIN_NATIVE_THREADS)\n\
     if (full) ostrin_forget_finished_tasks();\n\
-#endif\n\
 }\n\
 \n\
 static void ostrin_unregister_task(void* task) {\n\
@@ -1076,6 +1089,12 @@ static void ostrin_unregister_task(void* task) {\n\
     }\n\
 }\n\
 \n\
+#else\n\
+/* In `task_runtime.c`, with the scheduler. */\n\
+static void ostrin_register_task(void* task, OstrinTaskPoll poll, OstrinTaskCancel cancel);\n\
+static void ostrin_unregister_task(void* task);\n\
+#endif\n\
+\n\
 /* Ends the use of a polled task. One that finished has nothing left to run: the registry forgets it. */\n\
 static void ostrin_retire_task(void* task) {\n\
     int status = ((OstrinTaskHeader*)task)->status;\n\
@@ -1094,7 +1113,11 @@ static void ostrin_cancel_group(OstrinTaskGroup* group) {\n\
     typedef struct OstrinCancelEntry { void* task; OstrinTaskCancel cancel; struct OstrinCancelEntry* next; } OstrinCancelEntry;\n\
     OstrinCancelEntry* entries = NULL;\n\
     ostrin_mutex_lock(&ostrin_tasks_mutex);\n\
+#if defined(OSTRIN_NATIVE_THREADS)\n\
     for (OstrinTaskNode* node = ostrin_tasks; node; node = node->next) {\n\
+#else\n\
+    for (OstrinTaskNode* node = group->first; node; node = node->group_next) {\n\
+#endif\n\
         if (node->group == group && node->cancel) {\n\
             OstrinCancelEntry* entry = (OstrinCancelEntry*)malloc(sizeof *entry);\n\
             if (!entry) { ostrin_mutex_unlock(&ostrin_tasks_mutex); OSTRIN_OOM(); }\n\
@@ -12022,7 +12045,7 @@ fn generate_impl(
                         ));
                         funcs.push((format!("static {ret} {name}_join({name}* task)"), format!("    ostrin_mutex_lock(&task->mutex);\n    while (task->status != 2 && task->status != 3) {{\n        ostrin_cond_wait_timeout(&task->ready, &task->mutex);\n        ostrin_mutex_unlock(&task->mutex);\n        ostrin_task_checkpoint();\n        ostrin_mutex_lock(&task->mutex);\n    }}\n    ostrin_mutex_unlock(&task->mutex);\n    {name}_wait(task);\n    bool cancelled = task->status == 3;\n    ostrin_unregister_task(task);\n    if (cancelled) {{ ostrin_task_checkpoint(); OSTRIN_FAIL(\"task was cancelled\"); }}\n{result}\n")));
                     } else {
-                        list_type_decls.push_str(&format!("typedef {} (*{name}_Run)(void*);\nstruct {name} {{\n    {name}_Run run;\n    void* env;\n    void (*drop_env)(void*);\n    int status;\n    atomic_bool cancel_requested;\n    OstrinTaskGroup* group;\n    _Atomic(OstrinTaskExecution*) execution;\n    void* fiber;\n    void* joining;\n    {value} value;\n}};\n\n", ret));
+                        list_type_decls.push_str(&format!("typedef {} (*{name}_Run)(void*);\nstruct {name} {{\n    {name}_Run run;\n    void* env;\n    void (*drop_env)(void*);\n    int status;\n    atomic_bool cancel_requested;\n    OstrinTaskGroup* group;\n    _Atomic(OstrinTaskExecution*) execution;\n    void* fiber;\n    void* joining;\n    struct OstrinTaskNode* node;\n    void* waiters;\n    {value} value;\n}};\n\n", ret));
                         funcs.push((format!("static void {name}_drop(void* raw)"), format!("    {name}* task = ({name}*)raw;\n    if (!task) return;\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n{result_release}")));
                         funcs.push((format!("static bool {name}_poll(void* raw)"), format!(
                          "    {name}* task = ({name}*)raw;\n    if (task->status != 0) return false;\n    task->status = 1;\n    jmp_buf cancel_jump;\n    OstrinTaskExecution execution;\n    volatile bool finished = false;\n    ostrin_task_enter(&execution, task, &cancel_jump);\n    if (setjmp(cancel_jump) == 0) {{\n{run}\n        finished = true;\n    }}\n    bool task_cancelled = atomic_load(&task->cancel_requested) || (task->group && atomic_load(&task->group->cancel_requested));\n    if (task_cancelled) ostrin_scope_cancel_all();\n    if (task->drop_env && task->env) {{ task->drop_env(task->env); task->env = NULL; }}\n    ostrin_task_leave(&execution);\n    task->status = atomic_load(&task->cancel_requested) ? 3 : 2;\n{result_unused}    return true;\n",
@@ -12032,7 +12055,7 @@ fn generate_impl(
                             "    task->value = task->run(task->env);".to_string()
                         },
                      )));
-                        funcs.push((format!("static bool {name}_cancel({name}* task)"), "    bool cancelled = false;\n    if (task->status == 0) { task->status = 3; cancelled = true; ostrin_unregister_task(task); }\n    else if (task->status == 1) { atomic_store(&task->cancel_requested, true); cancelled = true; }\n    if (cancelled) ostrin_cancel_active_scopes((OstrinTaskHeader*)task);\n    return cancelled;\n".to_string()));
+                        funcs.push((format!("static bool {name}_cancel({name}* task)"), "    bool cancelled = false;\n    if (task->status == 0) { task->status = 3; cancelled = true; ostrin_unregister_task(task); }\n    else if (task->status == 1) { atomic_store(&task->cancel_requested, true); cancelled = true; ostrin_task_wake(task); }\n    if (cancelled) ostrin_cancel_active_scopes((OstrinTaskHeader*)task);\n    return cancelled;\n".to_string()));
                         funcs.push((
                             format!("static void {name}_cancel_adapter(void* raw)"),
                             format!("    (void){name}_cancel(({name}*)raw);\n"),
@@ -12075,7 +12098,7 @@ fn generate_impl(
                     let sync_fields = if codegen.native_threads {
                         "    OstrinMutex mutex;\n    OstrinCond ready;\n"
                     } else {
-                        ""
+                        "    void* waiters;\n"
                     };
                     list_type_decls.push_str(&format!("struct {name} {{\n    {tc}* items;\n    int64_t head;\n    int64_t length;\n    int64_t capacity;\n    bool closed;\n{sync_fields}}};\n\n"));
                     let drop_sig = format!("static void {name}_drop(void* raw)");
@@ -12101,18 +12124,18 @@ fn generate_impl(
                         funcs.push((format!("static int {name}_try_receive({name}* c, {tc}* out)"), format!("    if (c->head < c->length) {{ *out = c->items[c->head++]; {unmark_try_received}return 1; }}\n    if (c->closed) return -1;\n    return 0;\n")));
                     }
                     if codegen.native_threads {
-                        funcs.push((format!("static void {name}_send({name}* c, {tc} item)"), format!("    ostrin_mutex_lock(&c->mutex);\n    if (c->closed) {{ ostrin_mutex_unlock(&c->mutex); OSTRIN_FAIL(\"send on closed channel\"); }}\n    if (c->length >= c->capacity) {{\n        c->capacity = c->capacity == 0 ? 4 : c->capacity * 2;\n        c->items = ({tc}*)ostrin_realloc(c->items, sizeof({tc}) * (size_t)c->capacity);\n    }}\n    c->items[c->length] = item;\n{retain}{mark_moved}    c->length = c->length + 1;\n    ostrin_cond_signal(&c->ready);\n    ostrin_mutex_unlock(&c->mutex);\n", retain = retain_item)));
+                        funcs.push((format!("static void {name}_send({name}* c, {tc} item)"), format!("    ostrin_mutex_lock(&c->mutex);\n    if (c->closed) {{ ostrin_mutex_unlock(&c->mutex); OSTRIN_FAIL(\"send on closed channel\"); }}\n    if (c->length >= c->capacity && c->head > 0 && c->head >= c->length / 2) {{\n        /* What was received makes room. */\n        c->length -= c->head;\n        memmove(c->items, c->items + c->head, sizeof({tc}) * (size_t)c->length);\n        c->head = 0;\n    }}\n    if (c->length >= c->capacity) {{\n        c->capacity = c->capacity == 0 ? 4 : c->capacity * 2;\n        c->items = ({tc}*)ostrin_realloc(c->items, sizeof({tc}) * (size_t)c->capacity);\n    }}\n    c->items[c->length] = item;\n{retain}{mark_moved}    c->length = c->length + 1;\n    ostrin_cond_signal(&c->ready);\n    ostrin_mutex_unlock(&c->mutex);\n", retain = retain_item)));
                         funcs.push((format!("static {opt} {name}_receive({name}* c)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    ostrin_task_checkpoint();\n    ostrin_mutex_lock(&c->mutex);\n    while (c->head >= c->length && !c->closed) {{\n        ostrin_cond_wait_timeout(&c->ready, &c->mutex);\n        ostrin_mutex_unlock(&c->mutex);\n        ostrin_task_checkpoint();\n        ostrin_mutex_lock(&c->mutex);\n    }}\n    if (c->head < c->length) {{ r.has = true; r.value = c->items[c->head++]; }}\n    ostrin_mutex_unlock(&c->mutex);\n{unmark_received}    return r;\n")));
                         funcs.push((format!("static void {name}_close({name}* c)"), format!("    ostrin_mutex_lock(&c->mutex);\n    c->closed = true;\n    ostrin_cond_broadcast(&c->ready);\n    ostrin_mutex_unlock(&c->mutex);\n")));
                     } else {
                         funcs.push((format!("static void {name}_send({name}* c, {tc} item)"), format!(
-                             "    if (c->length >= c->capacity) {{\n        c->capacity = c->capacity == 0 ? 4 : c->capacity * 2;\n        c->items = ({tc}*)ostrin_realloc(c->items, sizeof({tc}) * (size_t)c->capacity);\n    }}\n    c->items[c->length] = item;\n{retain}{mark_moved}    c->length = c->length + 1;\n",
+                             "    if (c->length >= c->capacity && c->head > 0 && c->head >= c->length / 2) {{\n        /* What was received makes room. */\n        c->length -= c->head;\n        memmove(c->items, c->items + c->head, sizeof({tc}) * (size_t)c->length);\n        c->head = 0;\n    }}\n    if (c->length >= c->capacity) {{\n        c->capacity = c->capacity == 0 ? 4 : c->capacity * 2;\n        c->items = ({tc}*)ostrin_realloc(c->items, sizeof({tc}) * (size_t)c->capacity);\n    }}\n    c->items[c->length] = item;\n{retain}{mark_moved}    c->length = c->length + 1;\n    ostrin_channel_wake(c);\n",
                              retain = retain_item
                          )));
                         funcs.push((format!("static {opt} {name}_receive({name}* c)"), format!("    {opt} r;\n    memset(&r, 0, sizeof r);\n    ostrin_task_checkpoint();\n    while (c->head >= c->length && !c->closed) {{\n        ostrin_receive_wait(c);\n        ostrin_task_checkpoint();\n    }}\n    if (c->head < c->length) {{ r.has = true; r.value = c->items[c->head++]; }}\n{unmark_received}    return r;\n")));
                         funcs.push((
                             format!("static void {name}_close({name}* c)"),
-                            "    c->closed = true;\n".to_string(),
+                            "    c->closed = true;\n    ostrin_channel_wake(c);\n".to_string(),
                         ));
                     }
                 }
