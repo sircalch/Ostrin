@@ -138,6 +138,11 @@ fn main() -> Void {
     print(words.map(fn(w) { w.length() }))
     print(words.filter(fn(w) { w.length() > 3 }).join(", "))
     print([1, 2, 3].fold(0, fn(a, b) { a + b }))
+    print(words.sorted())
+    print(words.sorted_by(fn(w) { w.length() }).first())
+    print(words.contains("fig"))
+    print([3, 1, 2].sum() + [3, 1, 2].max().unwrap())
+    print(words.pop().unwrap_or("none"))
 
     mut stock = Map<String, Int>()
     stock.set("nails", 40)
@@ -161,14 +166,23 @@ pear
 [4, 3, 5]
 pear, apple
 6
+[apple, fig, pear]
+Some(fig)
+true
+9
+apple
 40
 false
 38
 1
 ```
 
-Lists: `length`, `count`, `push`, `set(index, value)`, `remove_at`, `map`, `filter`, `fold`, `find`, `any`, `all`,
-`join`. Maps: `m[key]` (stops the program if the key is missing), `m[key] = value`, `set`, `get` (an `Option`),
+Lists, methods that change the list (it must be `mut`): `push`, `set(index, value)`, `insert(index, value)`,
+`remove_at(index)`, `pop` (an `Option`), `clear`. Methods that leave it as it was: `length`, `is_empty`, `get(index)`,
+`first`, `last`, `max`, `min` (each an `Option`), `contains(value)`, `index_of(value)` (an `Option<Int>`),
+`slice(start, end)`, `concat(other)`, `reversed`, `sorted`, `sorted_by(fn(x) { key })`, `sum`, `map`, `filter`, `fold`,
+`find`, `any`, `all`, `join`. There is no `sort` in place: write `xs = xs.sorted()`. `contains` needs elements with
+`Eq`, and `sorted`, `max` and `min` need `Ord`; `enum Level: Eq, Ord {` orders the variants as they are declared. Maps: `m[key]` (stops the program if the key is missing), `m[key] = value`, `set`, `get` (an `Option`),
 `remove`, `contains_key`, `keys`, `values`, `count`. Sets: `add`, `contains`, `remove`, `count`, `to_list`. Strings:
 `length`, `is_empty`, `slice`, `char_at`, `trim`, `split`, `lines`, `chars`, `contains`, `starts_with`, `ends_with`,
 `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`).

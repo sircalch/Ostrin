@@ -10,8 +10,8 @@
 //! of an operand, known when translating, says which file its register is in.
 
 use super::{
-    convert_numeric, detmath, find_method, math, regress, Env, Fields, Name, NameMap, RuntimeError,
-    RuntimeImpl, TypeArgs, Value,
+    convert_numeric, detmath, find_method, lists, math, regress, Env, Fields, Name, NameMap,
+    RuntimeError, RuntimeImpl, TypeArgs, Value,
 };
 use crate::ast::*;
 use crate::ast_scan::{block_any, expr_any};
@@ -149,6 +149,21 @@ enum Op {
     ListGetObj(u16, u16, u16),
     ListSetObj(u16, u16, u16),
     ListPushObj(u16, u16),
+    ListInsert(u16, u16, u16, Elem),
+    ListInsertObj(u16, u16, u16),
+    ListIsEmpty(u16, u16),
+    /// `xs.contains(v)`.
+    ListHas(u16, u16, u16, Elem),
+    ListHasStr(u16, u16, u16),
+    ListSum(u16, u16, Elem),
+    /// `xs.first().unwrap()` and the like.
+    ListEnd(u16, u16, End, Elem),
+    ListEndObj(u16, u16, End),
+    /// `xs.sorted()` and `xs.reversed()`: whether to sort.
+    ListOrder(u16, u16, bool),
+    ListConcat(u16, u16, u16),
+    /// Leaves out the last element, or all of them.
+    ListDrop(u16, bool),
     /// Builds a record, an enum value or a list as its description says.
     Make(u16, u32),
     Get(u16, u16, u16, Elem),
@@ -170,6 +185,36 @@ enum Op {
 }
 
 const _: () = assert!(std::mem::size_of::<Op>() <= 12);
+
+/// Which element a method takes from a list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    First,
+    Last,
+    /// The last one, which leaves the list.
+    Pop,
+}
+
+impl End {
+    fn of(method: &str) -> Option<End> {
+        match method {
+            "first" => Some(End::First),
+            "last" => Some(End::Last),
+            "pop" => Some(End::Pop),
+            _ => None,
+        }
+    }
+
+    fn take(self, list: &Value) -> Result<Value, String> {
+        let list = items(list)?;
+        let found = match self {
+            End::First => list.borrow().first().cloned(),
+            End::Last => list.borrow().last().cloned(),
+            End::Pop => list.borrow_mut().pop(),
+        };
+        found.ok_or_else(|| "called Option.unwrap() on None".to_string())
+    }
+}
 
 #[derive(Default)]
 struct Code {
@@ -1098,7 +1143,14 @@ impl<'a> Translator<'a> {
                 });
                 Some(true)
             }
-            ("set", [Arg::Positional(index), Arg::Positional(item)]) => {
+            ("pop" | "clear", []) => {
+                let (Ty::List(_), list) = self.expr(object, None)? else {
+                    return Some(false);
+                };
+                self.emit(Op::ListDrop(list, method == "clear"));
+                Some(true)
+            }
+            ("set" | "insert", [Arg::Positional(index), Arg::Positional(item)]) => {
                 let (list_type, mut list) = self.expr(object, None)?;
                 if may_assign(index) || may_assign(item) {
                     list = self.copy(list_type, list)?;
@@ -1108,10 +1160,11 @@ impl<'a> Translator<'a> {
                     return None;
                 }
                 let elem = self.stored(list_type, list, item_type)?;
-                self.emit(if item_type.is_object() {
-                    Op::ListSetObj(list, index, item)
-                } else {
-                    Op::ListSet(list, index, item, elem)
+                self.emit(match (method == "set", item_type.is_object()) {
+                    (true, true) => Op::ListSetObj(list, index, item),
+                    (true, false) => Op::ListSet(list, index, item, elem),
+                    (false, true) => Op::ListInsertObj(list, index, item),
+                    (false, false) => Op::ListInsert(list, index, item, elem),
                 });
                 Some(true)
             }
@@ -2092,6 +2145,13 @@ impl<'a> Translator<'a> {
         want: Option<Dest>,
     ) -> Option<(Option<Ty>, u16)> {
         let mark = self.next;
+        if let ("unwrap", [], Expr::Call(callee, given)) = (method, args, object.unlocated()) {
+            if let (Expr::FieldAccess(list, name), []) = (callee.unlocated(), given.as_slice()) {
+                if let Some(end) = End::of(name) {
+                    return self.list_end(list, end, want, mark);
+                }
+            }
+        }
         // If this is a call to a function of the program, the receiver goes where the first argument does.
         let base = self.alloc_any()?;
         let (ty, a) = self.expr(object, Some(base))?;
@@ -2111,6 +2171,10 @@ impl<'a> Translator<'a> {
                 self.emit(Op::ListLen(to, a));
                 return Some((Some(Ty::Int), to));
             }
+            Ty::List(elem) => {
+                let (ty, to) = self.list_method((elem, a), method, args, want, mark)?;
+                return Some((Some(ty), to));
+            }
             Ty::Rec(index) | Ty::Enum(index) => index,
             _ => return None,
         };
@@ -2129,6 +2193,84 @@ impl<'a> Translator<'a> {
         }
         self.keep(mark, base, ty);
         self.function_call(&decl, Some((ty, base, mark)), &args)
+    }
+
+    /// `xs.first().unwrap()`, `xs.last().unwrap()` and `xs.pop().unwrap()`.
+    fn list_end(
+        &mut self,
+        list: &Expr,
+        end: End,
+        want: Option<Dest>,
+        mark: Dest,
+    ) -> Option<(Option<Ty>, u16)> {
+        let (Ty::List(elem), list) = self.expr(list, None)? else {
+            return None;
+        };
+        let ty = elem_type(elem)?;
+        let to = self.target_for(ty, want, mark)?;
+        self.emit(if ty.is_object() {
+            Op::ListEndObj(to, list, end)
+        } else {
+            Op::ListEnd(to, list, end, elem)
+        });
+        Some((Some(ty), to))
+    }
+
+    /// The methods of a list with plain elements, whose comparisons run nothing of the program.
+    fn list_method(
+        &mut self,
+        (elem, list): (Elem, u16),
+        method: &str,
+        args: &[Arg],
+        want: Option<Dest>,
+        mark: Dest,
+    ) -> Option<(Ty, u16)> {
+        let plain = matches!(elem, Elem::Int | Elem::Float | Elem::Bool | Elem::Str);
+        match (method, args) {
+            ("is_empty", []) => {
+                let to = self.target(want, mark)?;
+                self.emit(Op::ListIsEmpty(to, list));
+                Some((Ty::Bool, to))
+            }
+            ("contains", [Arg::Positional(item)]) if plain && !may_assign(item) => {
+                let (item_type, item) = self.expr(item, None)?;
+                if type_elem(item_type) != Some(elem) {
+                    return None;
+                }
+                let to = self.target(want, mark)?;
+                self.emit(if item_type.is_object() {
+                    Op::ListHasStr(to, list, item)
+                } else {
+                    Op::ListHas(to, list, item, elem)
+                });
+                Some((Ty::Bool, to))
+            }
+            ("sum", []) if matches!(elem, Elem::Int | Elem::Float) => {
+                let to = self.target(want, mark)?;
+                self.emit(Op::ListSum(to, list, elem));
+                Some((elem_type(elem)?, to))
+            }
+            ("sorted", []) if plain => {
+                let to = self.target_object(want, mark)?;
+                self.emit(Op::ListOrder(to, list, true));
+                Some((Ty::List(elem), to))
+            }
+            ("reversed", []) if elem != Elem::Unknown => {
+                let to = self.target_object(want, mark)?;
+                self.emit(Op::ListOrder(to, list, false));
+                Some((Ty::List(elem), to))
+            }
+            ("concat", [Arg::Positional(other)]) if !may_assign(other) => {
+                let (other_type, other) = self.expr(other, None)?;
+                if elem == Elem::Unknown || other_type != Ty::List(elem) {
+                    return None;
+                }
+                let to = self.target_object(want, mark)?;
+                self.emit(Op::ListConcat(to, list, other));
+                Some((Ty::List(elem), to))
+            }
+            _ => None,
+        }
     }
 
     fn function_code(&mut self, decl: &Rc<FunctionDecl>) -> Option<u32> {
@@ -2566,6 +2708,33 @@ fn items(value: &Value) -> Result<&RefCell<Vec<Value>>, String> {
     }
 }
 
+fn insert(list: &Value, index: i64, item: Value) -> Result<(), String> {
+    let mut list = items(list)?.borrow_mut();
+    match usize::try_from(index) {
+        Ok(at) if at <= list.len() => list.insert(at, item),
+        _ => return Err(out_of_bounds(index)),
+    }
+    Ok(())
+}
+
+fn sum(list: &[Value], elem: Elem) -> Result<u64, String> {
+    if elem == Elem::Float {
+        let mut total = 0.0;
+        for item in list {
+            total += f64::from_bits(bits_of(item, elem)?);
+        }
+        return Ok(total.to_bits());
+    }
+    let mut total = 0i64;
+    for item in list {
+        let item = bits_of(item, elem)? as i64;
+        total = total
+            .checked_add(item)
+            .ok_or_else(|| overflow(total, "+", item))?;
+    }
+    Ok(total as u64)
+}
+
 /// Position of a field: normally the declared one.
 #[inline(always)]
 fn find_field(fields: &[(Name, Value)], (name, position): &(Name, usize)) -> Result<usize, String> {
@@ -2854,6 +3023,57 @@ fn execute(
             Op::ListPushObj(list, item) => {
                 let item = o[item as usize].clone();
                 items(&o[list as usize])?.borrow_mut().push(item);
+            }
+            Op::ListInsert(list, index, item, elem) => insert(
+                &o[list as usize],
+                int!(index),
+                element(r[item as usize], elem),
+            )?,
+            Op::ListInsertObj(list, index, item) => {
+                insert(&o[list as usize], int!(index), o[item as usize].clone())?
+            }
+            Op::ListIsEmpty(to, list) => {
+                set!(to, items(&o[list as usize])?.borrow().is_empty())
+            }
+            Op::ListHas(to, list, item, elem) => {
+                let wanted = element(r[item as usize], elem);
+                set!(to, lists::has_plain(items(&o[list as usize])?, &wanted))
+            }
+            Op::ListHasStr(to, list, item) => {
+                set!(
+                    to,
+                    lists::has_plain(items(&o[list as usize])?, &o[item as usize])
+                )
+            }
+            Op::ListSum(to, list, elem) => {
+                r[to as usize] = sum(&items(&o[list as usize])?.borrow(), elem)?
+            }
+            Op::ListEnd(to, list, end, elem) => {
+                r[to as usize] = bits_of(&end.take(&o[list as usize])?, elem)?
+            }
+            Op::ListEndObj(to, list, end) => o[to as usize] = end.take(&o[list as usize])?,
+            Op::ListOrder(to, list, sort) => {
+                let mut copy = items(&o[list as usize])?.borrow().clone();
+                if sort {
+                    copy = lists::sorted_plain(copy);
+                } else {
+                    copy.reverse();
+                }
+                o[to as usize] = Value::List(Rc::new(RefCell::new(copy)));
+            }
+            Op::ListConcat(to, list, other) => {
+                let mut all = items(&o[list as usize])?.borrow().clone();
+                all.extend_from_slice(&items(&o[other as usize])?.borrow());
+                o[to as usize] = Value::List(Rc::new(RefCell::new(all)));
+            }
+            Op::ListDrop(list, all) => {
+                let list = items(&o[list as usize])?;
+                if all {
+                    drop(std::mem::take(&mut *list.borrow_mut()));
+                } else {
+                    let last = list.borrow_mut().pop();
+                    drop(last);
+                }
             }
             Op::Make(to, index) => o[to as usize] = build(&code.makes[index as usize], r, o),
             Op::Get(to, object, field, elem) => {

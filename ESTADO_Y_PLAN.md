@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31: las listas tienen 17 métodos nuevos (`sorted`, `contains`, `slice`, `sum`, `pop`…), iguales en el intérprete y en los tres generadores nativos, y un enum con `Ord` se puede ordenar. Cuentas: 369 ejemplos, 601 pruebas de integración.*
+
 *Actualización 2026-12-30 (6): los tres generadores nativos coinciden con el intérprete en unas 400 formas del lenguaje probadas una a una: `loop` con valor, `m[clave]`, conjuntos, `dyn` dentro de listas y mapas, lambdas en funciones genéricas propias. El verificador rechaza lo que antes fallaba al ejecutar. Cuentas: 369 ejemplos, 586 pruebas de integración.*
 
 *Actualización 2026-12-30 (5): elegir la siguiente tarea ya no recorre todas, un canal nativo reutiliza su memoria y cancelar llega a los `spawn_scope` anidados en el intérprete. Cuentas: 369 ejemplos, 575 pruebas de integración.*
@@ -712,7 +714,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 586 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 601 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

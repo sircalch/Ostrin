@@ -1,0 +1,279 @@
+// The List methods of native programs. `native_forms.rs` turns `xs.sorted()` into `ostrin_list_sorted(xs)` and adds the
+// functions that a program uses. The interpreter has its own versions in `interpreter/lists.rs`: both must compare
+// the same elements in the same order, because a `compare` or an `equals` of the program can do anything.
+
+fn ostrin_list_is_empty<T>(items: List<T>) -> Bool {
+    items.length() == 0
+}
+
+fn ostrin_list_first<T>(items: List<T>) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    Some(items[0])
+}
+
+fn ostrin_list_last<T>(items: List<T>) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    Some(items[items.length() - 1])
+}
+
+fn ostrin_list_get<T>(items: List<T>, index: Int) -> Option<T> {
+    if index < 0 or index >= items.length() {
+        return None
+    }
+    Some(items[index])
+}
+
+fn ostrin_list_contains<T>(items: List<T>, target: T) -> Bool {
+    mut i = 0
+    while i < items.length() {
+        if items[i] == target {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn ostrin_list_index_of<T>(items: List<T>, target: T) -> Option<Int> {
+    mut i = 0
+    while i < items.length() {
+        if items[i] == target {
+            return Some(i)
+        }
+        i = i + 1
+    }
+    None
+}
+
+fn ostrin_list_slice<T>(items: List<T>, start: Int, end: Int) -> List<T> {
+    if start < 0 or end < start or end > items.length() {
+        panic("'slice' range out of bounds: " + start.to_string() + " until " + end.to_string())
+    }
+    mut out = List<T>()
+    mut i = start
+    while i < end {
+        out.push(items[i])
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_list_concat<T>(items: List<T>, other: List<T>) -> List<T> {
+    mut out = List<T>()
+    mut i = 0
+    while i < items.length() {
+        out.push(items[i])
+        i = i + 1
+    }
+    i = 0
+    while i < other.length() {
+        out.push(other[i])
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_list_reversed<T>(items: List<T>) -> List<T> {
+    mut out = List<T>()
+    mut i = items.length() - 1
+    while i >= 0 {
+        out.push(items[i])
+        i = i - 1
+    }
+    out
+}
+
+fn ostrin_list_max<T>(items: List<T>) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    mut best = 0
+    mut i = 1
+    while i < items.length() {
+        if items[i] > items[best] {
+            best = i
+        }
+        i = i + 1
+    }
+    Some(items[best])
+}
+
+fn ostrin_list_min<T>(items: List<T>) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    mut best = 0
+    mut i = 1
+    while i < items.length() {
+        if items[best] > items[i] {
+            best = i
+        }
+        i = i + 1
+    }
+    Some(items[best])
+}
+
+// A merge sort: equal elements keep their order.
+fn ostrin_list_sorted<T>(items: List<T>) -> List<T> {
+    total = items.length()
+    mut from = List<T>()
+    mut into = List<T>()
+    mut i = 0
+    while i < total {
+        from.push(items[i])
+        into.push(items[i])
+        i = i + 1
+    }
+    mut width = 1
+    while width < total {
+        mut start = 0
+        while start < total {
+            mut middle = start + width
+            if middle > total {
+                middle = total
+            }
+            mut end = middle + width
+            if end > total {
+                end = total
+            }
+            mut left = start
+            mut right = middle
+            mut at = start
+            while left < middle and right < end {
+                if from[left] > from[right] {
+                    into.set(at, from[right])
+                    right = right + 1
+                } else {
+                    into.set(at, from[left])
+                    left = left + 1
+                }
+                at = at + 1
+            }
+            while left < middle {
+                into.set(at, from[left])
+                left = left + 1
+                at = at + 1
+            }
+            while right < end {
+                into.set(at, from[right])
+                right = right + 1
+                at = at + 1
+            }
+            start = end
+        }
+        swap = from
+        from = into
+        into = swap
+        width = width * 2
+    }
+    from
+}
+
+fn ostrin_list_sorted_by<T, K>(items: List<T>, key: fn(T) -> K) -> List<T> {
+    keys = items.map(fn(item) { key(item) })
+    total = keys.length()
+    mut from = List<Int>()
+    mut into = List<Int>()
+    mut i = 0
+    while i < total {
+        from.push(i)
+        into.push(i)
+        i = i + 1
+    }
+    mut width = 1
+    while width < total {
+        mut start = 0
+        while start < total {
+            mut middle = start + width
+            if middle > total {
+                middle = total
+            }
+            mut end = middle + width
+            if end > total {
+                end = total
+            }
+            mut left = start
+            mut right = middle
+            mut at = start
+            while left < middle and right < end {
+                if keys[from[left]] > keys[from[right]] {
+                    into.set(at, from[right])
+                    right = right + 1
+                } else {
+                    into.set(at, from[left])
+                    left = left + 1
+                }
+                at = at + 1
+            }
+            while left < middle {
+                into.set(at, from[left])
+                left = left + 1
+                at = at + 1
+            }
+            while right < end {
+                into.set(at, from[right])
+                right = right + 1
+                at = at + 1
+            }
+            start = end
+        }
+        swap = from
+        from = into
+        into = swap
+        width = width * 2
+    }
+    mut out = List<T>()
+    i = 0
+    while i < total {
+        out.push(items[from[i]])
+        i = i + 1
+    }
+    out
+}
+
+// Of quantities: the first element says the unit. `native_forms.rs` writes the sums of numbers.
+fn ostrin_list_sum<D: Dimension>(items: List<Quantity<D>>) -> Quantity<D> {
+    if items.length() == 0 {
+        panic("'sum' of an empty list has no unit")
+    }
+    mut total = items[0]
+    mut i = 1
+    while i < items.length() {
+        total = total + items[i]
+        i = i + 1
+    }
+    total
+}
+
+fn ostrin_list_pop<T>(items: List<T>) -> Option<T> {
+    mut list = items
+    if list.length() == 0 {
+        return None
+    }
+    Some(list.remove_at(list.length() - 1))
+}
+
+fn ostrin_list_insert<T>(items: List<T>, index: Int, value: T) -> Void {
+    mut list = items
+    if index < 0 or index > list.length() {
+        panic("index out of bounds: " + index.to_string())
+    }
+    list.push(value)
+    mut i = list.length() - 1
+    while i > index {
+        list.set(i, list[i - 1])
+        i = i - 1
+    }
+    list.set(index, value)
+}
+
+fn ostrin_list_clear<T>(items: List<T>) -> Void {
+    mut list = items
+    while list.length() > 0 {
+        list.remove_at(list.length() - 1)
+    }
+}

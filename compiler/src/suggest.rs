@@ -45,7 +45,7 @@ const OTHER_LANGUAGES: &[(&str, &[&str])] = &[
     ("push_back", &["push"]),
     ("add", &["push"]),
     ("push", &["add"]),
-    ("insert", &["set", "add"]),
+    ("insert", &["add", "set"]),
     ("put", &["set"]),
     ("has", &["contains", "contains_key"]),
     ("includes", &["contains"]),
@@ -63,6 +63,18 @@ const OTHER_LANGUAGES: &[(&str, &[&str])] = &[
     ("endswith", &["ends_with"]),
     ("substring", &["slice"]),
     ("unwrapOr", &["unwrap_or"]),
+    ("sort", &["sorted"]),
+    ("sort_by", &["sorted_by"]),
+    ("sort_by_key", &["sorted_by"]),
+    ("reverse", &["reversed"]),
+    ("extend", &["concat"]),
+    ("sublist", &["slice"]),
+    ("indexOf", &["index_of"]),
+    ("position", &["index_of"]),
+    ("head", &["first"]),
+    ("maximum", &["max"]),
+    ("minimum", &["min"]),
+    ("isEmpty", &["is_empty"]),
 ];
 
 /// The candidate closest to `word`, when one is clearly closer than the rest.

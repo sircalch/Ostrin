@@ -29827,3 +29827,560 @@ fn main() -> Void {
         "after\nin\nsaid\nend\n",
     );
 }
+
+/// Methods that read a list or make another one leave it as it was.
+#[test]
+fn list_methods_read_a_list() {
+    assert_every_emitter_agrees(
+        "list_methods_read_a_list",
+        r#"fn main() -> Void {
+    xs = [3, 1, 2]
+    print(xs.sorted())
+    print(xs.reversed())
+    print(xs.sum())
+    print(xs.max())
+    print(xs.min())
+    print(xs.first())
+    print(xs.last())
+    print(xs.get(1))
+    print(xs.get(3))
+    print(xs.get(-1))
+    print(xs.contains(2))
+    print(xs.contains(9))
+    print(xs.index_of(2))
+    print(xs.index_of(9))
+    print(xs.slice(1, 3))
+    print(xs.slice(3, 3))
+    print(xs.concat([4, 5]))
+    print(xs.is_empty())
+    print(xs)
+}
+"#,
+        r#"[1, 2, 3]
+[2, 1, 3]
+6
+Some(3)
+Some(1)
+Some(3)
+Some(2)
+Some(1)
+None
+None
+true
+false
+Some(2)
+None
+[1, 2]
+[]
+[3, 1, 2, 4, 5]
+false
+[3, 1, 2]
+"#,
+    );
+}
+
+/// `insert`, `pop` and `clear` change the list that every name refers to.
+#[test]
+fn list_methods_change_a_list_in_place() {
+    assert_every_emitter_agrees(
+        "list_methods_change_a_list_in_place",
+        r#"fn main() -> Void {
+    mut xs = [1, 2]
+    xs.insert(0, 9)
+    xs.insert(3, 7)
+    xs.insert(2, 5)
+    print(xs)
+    print(xs.pop())
+    print(xs)
+    ys = xs
+    xs.clear()
+    print(xs)
+    print(ys)
+    print(xs.pop())
+    print(xs.is_empty())
+    print(xs.max())
+    print(xs.first())
+    print(xs.sorted())
+    print(xs.sum())
+}
+"#,
+        r#"[9, 1, 5, 2, 7]
+Some(7)
+[9, 1, 5, 2]
+[]
+[]
+None
+true
+None
+None
+[]
+0
+"#,
+    );
+}
+
+/// Numbers of every kind and quantities add up, also from an empty list.
+#[test]
+fn list_sums_follow_the_type_of_the_elements() {
+    assert_every_emitter_agrees(
+        "list_sums_follow_the_type_of_the_elements",
+        r#"fn main() -> Void {
+    f = List<Float>()
+    print(f.sum())
+    print(List<Int>().sum())
+    print(List<Int32>().sum())
+    print(List<Float32>().sum())
+    print([1.5, 2.25].sum())
+    a: List<Int32> = [1, 2, 3]
+    print(a.sum())
+    print(a.contains(2))
+    print(a.sorted())
+    print("total: ${f.sum()} ${[2.5, 1.0].sorted()}")
+    print([1.0 m, 50.0 cm].sum())
+    print([1.0 m, 50.0 cm].sorted())
+    print([1.0 m, 50.0 cm].max())
+    print([1.0 m, 50.0 cm].contains(100.0 cm))
+}
+"#,
+        r#"0
+0
+0
+0
+3.75
+6
+true
+[1, 2, 3]
+total: 0 [1, 2.5]
+1.5 m
+[50 cm, 1 m]
+Some(1 m)
+true
+"#,
+    );
+}
+
+/// Equal keys keep their order.
+#[test]
+fn lists_of_records_sort_by_a_key() {
+    assert_every_emitter_agrees(
+        "lists_of_records_sort_by_a_key",
+        r#"record P: Eq, Ord {
+    name: String
+    age: Int
+}
+fn main() -> Void {
+    people = [P { name: "Bo", age: 30 }, P { name: "Al", age: 30 }, P { name: "Cy", age: 20 }]
+    print(people.sorted_by(fn(p) { p.age }).map(fn(p) { p.name }))
+    print(people.sorted_by(fn(p) { p.name }).map(fn(p) { p.name }))
+    print(people.sorted().map(fn(p) { p.name }))
+    print(people.max().unwrap().name)
+    print(people.contains(P { name: "Al", age: 30 }))
+    print(people.index_of(P { name: "Cy", age: 20 }))
+    print(people.sorted_by(fn(p) { 0 - p.age }).first().unwrap().name)
+}
+"#,
+        r#"[Cy, Bo, Al]
+[Al, Bo, Cy]
+[Al, Bo, Cy]
+Cy
+true
+Some(2)
+Bo
+"#,
+    );
+}
+
+/// A `compare` that prints shows which elements are compared, and in which order.
+#[test]
+fn list_methods_compare_in_the_same_order_everywhere() {
+    assert_every_emitter_agrees(
+        "list_methods_compare_in_the_same_order_everywhere",
+        r#"record V {
+    n: Int
+}
+impl Ord for V {
+    fn compare(self, other: Self) -> Ordering {
+        print("cmp ${self.n} ${other.n}")
+        if self.n < other.n { return Less }
+        if self.n > other.n { return Greater }
+        Equal
+    }
+}
+impl Eq for V {
+    fn equals(self, other: Self) -> Bool {
+        print("eq ${self.n} ${other.n}")
+        self.n == other.n
+    }
+}
+fn main() -> Void {
+    vs = [V { n: 4 }, V { n: 2 }, V { n: 5 }, V { n: 1 }, V { n: 3 }]
+    print(vs.sorted().map(fn(v) { v.n }))
+    print(vs.max().unwrap().n)
+    print(vs.min().unwrap().n)
+    print(vs.contains(V { n: 5 }))
+    print(vs.index_of(V { n: 8 }))
+}
+"#,
+        r#"cmp 4 2
+cmp 5 1
+cmp 2 1
+cmp 2 5
+cmp 4 5
+cmp 1 3
+cmp 2 3
+cmp 4 3
+[1, 2, 3, 4, 5]
+cmp 2 4
+cmp 5 4
+cmp 1 5
+cmp 3 5
+5
+cmp 4 2
+cmp 2 5
+cmp 2 1
+cmp 1 3
+1
+eq 4 5
+eq 2 5
+eq 5 5
+true
+eq 4 8
+eq 2 8
+eq 5 8
+eq 1 8
+eq 3 8
+None
+"#,
+    );
+}
+
+/// Values that turn into `dyn Shape` do so in `insert` and `concat` too.
+#[test]
+fn list_methods_work_with_dyn_elements() {
+    assert_every_emitter_agrees(
+        "list_methods_work_with_dyn_elements",
+        r#"trait Shape { fn area(self) -> Int }
+record C { 
+ r: Int }
+record D { 
+ r: Int }
+impl Shape for C { fn area(self) -> Int { self.r } }
+impl Shape for D { fn area(self) -> Int { self.r * 2 } }
+fn main() -> Void {
+    mut a: List<dyn Shape> = [C { r: 3 }]
+    a.insert(0, D { r: 5 })
+    a.push(C { r: 1 })
+    print(a.sorted_by(fn(s) { s.area() }).map(fn(s) { s.area() }))
+    print(a.last().unwrap().area())
+    print(a.concat([D { r: 7 }]).last().unwrap().area())
+    print(a.reversed().first().unwrap().area())
+    print(a.pop().unwrap().area())
+}
+"#,
+        r#"[1, 3, 10]
+1
+14
+1
+1
+"#,
+    );
+}
+
+/// The receiver may be a field or an element.
+#[test]
+fn list_methods_reach_fields_and_nested_lists() {
+    assert_every_emitter_agrees(
+        "list_methods_reach_fields_and_nested_lists",
+        r#"record Stack {
+    mut items: List<String>
+}
+fn main() -> Void {
+    mut s = Stack { items: ["a"] }
+    s.items.push("b")
+    s.items.insert(1, "c")
+    print(s.items)
+    print(s.items.pop().unwrap_or("none"))
+    print(s.items.length())
+    mut grid = [[1, 2], [3]]
+    grid[0].insert(0, 0)
+    print(grid.contains([3]))
+    print(grid.index_of([0, 1, 2]))
+    print(grid.sorted_by(fn(r) { r.length() }))
+    s.items.clear()
+    print(s.items)
+}
+"#,
+        r#"[a, c, b]
+b
+2
+true
+Some(0)
+[[3], [0, 1, 2]]
+[]
+"#,
+    );
+}
+
+/// The bounds of the type parameter say what the methods may do.
+#[test]
+fn list_methods_work_in_generic_functions() {
+    assert_every_emitter_agrees(
+        "list_methods_work_in_generic_functions",
+        r#"fn top<T: Ord>(items: List<T>, n: Int) -> List<T> {
+    items.sorted().reversed().slice(0, n)
+}
+fn has<T: Eq>(items: List<T>, x: T) -> Bool { items.contains(x) }
+fn total<D: Dimension>(items: List<Quantity<D>>) -> Quantity<D> { items.sum() }
+fn main() -> Void {
+    print(top([1, 5, 3], 2))
+    print(top(["a", "c", "b"], 2))
+    print(has(["a"], "a"))
+    print(has([1.5], 2.0))
+}
+"#,
+        r#"[5, 3]
+[c, b]
+true
+false
+"#,
+    );
+}
+
+/// NaN has no place in the order, and every backend leaves it in the same one.
+#[test]
+fn list_methods_agree_about_nan() {
+    assert_every_emitter_agrees(
+        "list_methods_agree_about_nan",
+        r#"fn main() -> Void {
+    nan = 0.0 / 0.0
+    xs = [3.0, nan, 1.0, 2.0, nan, 0.5]
+    print(xs.sorted())
+    print(xs.max())
+    print(xs.min())
+    print(xs.contains(nan))
+    print([0.0, -0.0].sorted())
+}
+"#,
+        r#"[1, 2, 3, NaN, NaN, 0.5]
+Some(3)
+Some(0.5)
+false
+[0, -0]
+"#,
+    );
+}
+
+/// `derives Ord` on an enum orders the variants as declared, and then their fields.
+#[test]
+fn enums_with_derived_order_sort_by_variant_and_fields() {
+    assert_every_emitter_agrees(
+        "enums_with_derived_order_sort_by_variant_and_fields",
+        r#"enum Priority: Eq, Ord {
+    Low
+    Custom(level: Int, name: String)
+    High
+}
+record Job {
+    title: String
+    priority: Priority
+}
+fn show(p: Priority) -> String {
+    match p {
+        Low => "low",
+        Custom(level: l, name: n) => "${l}${n}",
+        High => "high",
+    }
+}
+fn main() -> Void {
+    ps = [High, Custom(2, "b"), Low, Custom(1, "z"), Custom(2, "a")]
+    print(ps.sorted().map(fn(p) { show(p) }))
+    print(show(ps.max().unwrap()))
+    jobs = [Job { title: "x", priority: High }, Job { title: "y", priority: Low }]
+    print(jobs.sorted_by(fn(j) { j.priority }).map(fn(j) { j.title }))
+    print(Low < High)
+    print(Custom(1, "a") >= Custom(1, "b"))
+}
+"#,
+        r#"[low, 1z, 2a, 2b, high]
+high
+[y, x]
+true
+false
+"#,
+    );
+}
+
+/// A literal given to a collection of narrow numbers is one of them.
+#[test]
+fn literals_fit_the_elements_of_a_collection() {
+    assert_every_emitter_agrees(
+        "literals_fit_the_elements_of_a_collection",
+        r#"fn main() -> Void {
+    mut a: List<Int32> = [3, 1]
+    a.insert(0, 7)
+    a.push(-2)
+    print(a.concat([5, 6]).sorted())
+    print(a.index_of(-2))
+    print(a.sorted_by(fn(x) { x }))
+    mut f: List<Float32> = [1.5]
+    f.insert(1, 2.5)
+    print(f.contains(2.5))
+    print(f.sum())
+    mut m = Map<String, UInt8>()
+    m.set("a", 200)
+    print(m)
+    mut s = Set<Int16>()
+    s.add(4)
+    print(s.contains(4))
+}
+"#,
+        r#"[-2, 1, 3, 5, 6, 7]
+Some(3)
+[-2, 1, 3, 7]
+true
+4
+[a: 200]
+true
+"#,
+    );
+}
+
+/// The same results come from the loops that the interpreter translates.
+#[test]
+fn list_methods_run_on_the_register_machine() {
+    assert_every_emitter_agrees(
+        "list_methods_run_on_the_register_machine",
+        r#"fn work(n: Int) -> Int {
+    mut stack = [n]
+    mut total = 0
+    while not stack.is_empty() {
+        top = stack.pop().unwrap()
+        total = total + top
+        if top > 0 and not stack.contains(top - 1) { stack.push(top - 1) }
+        if top > 2 { stack.insert(0, top - 3) }
+    }
+    total
+}
+fn floats() -> Float {
+    mut xs = [2.5, 0.5]
+    xs.insert(1, 9.0)
+    ys = xs.sorted().concat(xs.reversed())
+    ys.sum() + ys.last().unwrap() + ys.first().unwrap()
+}
+fn words(items: List<String>) -> String {
+    mut out = ""
+    mut left = items.sorted()
+    while not left.is_empty() {
+        out = out + left.pop().unwrap()
+        left.pop()
+        if left.contains("a") { out = out + "!" }
+    }
+    out + items.first().unwrap()
+}
+fn main() -> Void {
+    print(work(9))
+    print(floats())
+    print(words(["d", "a", "c", "b", "e"]))
+}
+"#,
+        r#"45
+27
+e!c!ad
+"#,
+    );
+}
+
+/// A loop goes over the elements that the list had when it started.
+#[test]
+fn changing_a_list_inside_its_own_loop() {
+    assert_every_emitter_agrees(
+        "changing_a_list_inside_its_own_loop",
+        r#"fn f(n: Int) -> Int {
+    mut xs = [1, 2, 3]
+    mut seen = 0
+    for x in xs {
+        if x < 3 { xs.insert(0, 7) }
+        if x == 3 { xs.clear() }
+        seen = seen * 10 + x
+    }
+    seen * 100 + xs.length() + n
+}
+fn main() -> Void { print(f(1)) }
+"#,
+        r#"12301
+"#,
+    );
+}
+
+#[test]
+fn the_checker_explains_what_a_list_method_needs() {
+    for (index, (call, expected)) in [
+        (r#"p.contains(P { x: 1 })"#, "declare it as 'P: Eq'"),
+        (r#"p.sorted()"#, "declare it as 'P: Ord'"),
+        (r#"["a"].sum()"#, "'sum' needs numbers or quantities"),
+        (r#"[[1]].sorted()"#, "'sorted_by' takes a function"),
+        (
+            r#"p.sorted_by(fn(v) { v })"#,
+            "'sorted_by' needs values that can be put in order",
+        ),
+        (r#"[1].sort()"#, "Did you mean 'sorted'?"),
+        (r#"[1].reverse()"#, "Did you mean 'reversed'?"),
+        (r#"[1].contains("a")"#, "expects 'Int', got 'String'"),
+        (r#"p.pop()"#, "requires 'mut self'"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            "record P {{\n    x: Int\n}}\nfn main() -> Void {{\n    p = [P {{ x: 1 }}]\n    {call}\n}}\n"
+        );
+        let file = temp_source(&format!("list_method_needs_{index}"), &source);
+        let output = run(&[&file]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success(), "accepted: {call}");
+        assert!(text.contains(expected), "{call}: {text}");
+    }
+}
+
+#[test]
+fn list_methods_stop_the_program_alike() {
+    for (index, (body, expected)) in [
+        (
+            r#"print([1, 2].slice(1, 5))"#,
+            "'slice' range out of bounds: 1 until 5",
+        ),
+        (
+            r#"mut xs = [1]
+    xs.insert(3, 1)"#,
+            "index out of bounds: 3",
+        ),
+        (
+            r#"print(List<Quantity<Length>>().sum())"#,
+            "'sum' of an empty list has no unit",
+        ),
+        (r#"print([9223372036854775807, 1].sum())"#, "overflow"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("fn main() -> Void {{\n    {body}\n}}\n");
+        let file = temp_source(&format!("list_method_stops_{index}"), &source);
+        let exe = temp_artifact(&format!("list_method_stops_{index}_exe"));
+        let compiled = run(&["--compile", &file, "--out", &exe]);
+        if skip_if_no_c_compiler(&compiled) {
+            return;
+        }
+        assert!(compiled.status.success(), "{compiled:?}");
+        let native = Command::new(&exe).output().unwrap();
+        let interpreted = run(&["--run", &file]);
+        for output in [native, interpreted] {
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{body}");
+            assert!(text.contains(expected), "{body}: {text}");
+        }
+    }
+}

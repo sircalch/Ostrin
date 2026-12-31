@@ -112,6 +112,7 @@ pub fn load_project(
         }
     }
     fill_record_defaults(&mut merged).map_err(|e| vec![ModuleDiagnostic::message(e)])?;
+    crate::enum_order::write_comparisons(&mut merged);
     Ok(merged)
 }
 

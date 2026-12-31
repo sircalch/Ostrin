@@ -97,6 +97,18 @@ impl IntKind {
 pub enum LitKind {
     Int(IntKind),
     F32,
+    /// Not a literal but the `xs.sum` of a call: what the sum of an empty `xs` is.
+    EmptySum(SumKind),
+}
+
+/// The kinds of zero that a sum can be, other than `Int`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SumKind {
+    Float,
+    Float32,
+    Sized(IntKind),
+    /// There is no zero to give: an empty list does not say its unit.
+    Quantity,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -14,6 +14,7 @@ mod array;
 mod detmath;
 mod fast;
 mod fields;
+mod lists;
 mod math;
 mod qarray;
 mod regress;
@@ -856,6 +857,8 @@ pub struct Interpreter {
     fibers: tasks::Fibers,
     /// Integer literals the checker typed as fixed-width (see `TypedProgram::literal_kinds`).
     literal_kinds: HashMap<crate::typeck::ExprKey, LitKind>,
+    /// What each `xs.sum()` gives for an empty list, unless it is the `Int` 0.
+    sum_kinds: HashMap<crate::typeck::ExprKey, SumKind>,
     /// Runs the numeric functions and loops of the program.
     fast: fast::Engine,
     /// True while the code running belongs to a declared function, whose syntax tree lives as long as the program.
@@ -919,7 +922,16 @@ fn default_methods_of(trait_decl: &TraitDecl) -> Vec<Rc<FunctionDecl>> {
 impl Interpreter {
     /// Supplies the checker's fixed-width literal choices.
     pub fn with_literal_kinds(mut self, kinds: HashMap<crate::typeck::ExprKey, LitKind>) -> Self {
-        self.literal_kinds = kinds;
+        for (key, kind) in kinds {
+            match kind {
+                LitKind::EmptySum(kind) => {
+                    self.sum_kinds.insert(key, kind);
+                }
+                _ => {
+                    self.literal_kinds.insert(key, kind);
+                }
+            }
+        }
         self
     }
 
@@ -1011,6 +1023,7 @@ impl Interpreter {
             frame_pool: Vec::new(),
             debugger: None,
             literal_kinds: HashMap::new(),
+            sum_kinds: HashMap::new(),
             fast: fast::Engine::default(),
             in_declared_body: false,
             closures: HashMap::default(),
@@ -3651,6 +3664,9 @@ impl Interpreter {
                 }
             }
             if let Value::List(state) = &receiver {
+                if let Some(result) = self.list_method(state, method, callee, args, env) {
+                    return result;
+                }
                 match method.as_str() {
                     "join" => {
                         let sep = self.eval_arg(&args[0], env)?;

@@ -6,6 +6,7 @@ mod capture_cells;
 mod codegen;
 mod dap;
 mod effects;
+mod enum_order;
 mod fmt;
 mod hir;
 mod hir_c;

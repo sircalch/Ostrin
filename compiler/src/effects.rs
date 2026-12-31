@@ -2644,7 +2644,7 @@ fn builtin_callback_target(callee: &Expr, report: &mut EffectReport) -> Option<S
         || report.result_receiver_nodes.contains(&receiver_unlocated);
     let (container, parameters) = if list_receiver {
         let parameters = match method.as_str() {
-            "map" | "filter" | "any" | "all" | "find" => vec!["self", "callback"],
+            "map" | "filter" | "any" | "all" | "find" | "sorted_by" => vec!["self", "callback"],
             "fold" => vec!["self", "initial", "callback"],
             _ => return None,
         };
@@ -3030,7 +3030,29 @@ fn is_known_effect_free_method(owner: &str, method: &str) -> bool {
         ),
         "@List" => matches!(
             method,
-            "length" | "count" | "join" | "map" | "filter" | "find" | "any" | "all" | "fold"
+            "length"
+                | "count"
+                | "join"
+                | "map"
+                | "filter"
+                | "find"
+                | "any"
+                | "all"
+                | "fold"
+                | "is_empty"
+                | "first"
+                | "last"
+                | "get"
+                | "contains"
+                | "index_of"
+                | "slice"
+                | "concat"
+                | "reversed"
+                | "sorted"
+                | "sorted_by"
+                | "sum"
+                | "max"
+                | "min"
         ),
         "@Map" => matches!(method, "count" | "keys" | "contains_key" | "values" | "get"),
         "@Set" => matches!(method, "count" | "contains" | "to_list"),
@@ -3128,7 +3150,10 @@ fn is_known_local_mutation_call(callee: &Expr, report: &EffectReport) -> bool {
     };
     match owner.as_str() {
         "@Array" => method == "set",
-        "@List" => matches!(method.as_str(), "push" | "remove_at" | "set"),
+        "@List" => matches!(
+            method.as_str(),
+            "push" | "remove_at" | "set" | "insert" | "pop" | "clear"
+        ),
         "@Map" => matches!(method.as_str(), "set" | "remove"),
         "@Set" => matches!(method.as_str(), "add" | "remove"),
         _ => false,

@@ -4,14 +4,18 @@
 //! - `m[k]` on a Map becomes a call to a generated function that looks the key up, or stops the program;
 //! - `for x in set` goes through `set.to_list()`;
 //! - `xs.map(f)`, with `f` a name, becomes `xs.map(fn(x) { f(x) })`;
+//! - `xs.sorted()` and the other methods of `lists.ostrin` become calls to the functions of that file;
 //! - a value that turns into a `dyn Trait` inside `Some(…)`, in a `return` or at the end of a branch goes through a
 //!   generated function that takes and returns `dyn Trait`, because every emitter converts arguments.
 //!
 //! The interpreter runs the program as it was written.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
-use crate::ast::{Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, Param, Span, Stmt, Type};
+use crate::ast::{
+    Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, Param, Span, Stmt, Type, UnaryOp,
+};
 use crate::rewrite::Rewrite;
 use crate::typeck::{is_open_type, type_from_ty, TypedProgram};
 use crate::types::{ty_contains_unknown, Ty};
@@ -25,6 +29,8 @@ struct Pass<'a> {
     results: RefCell<Vec<Option<(String, Type)>>>,
     /// The Map types that have a function to look a key up, in the order of their numbers.
     lookups: RefCell<Vec<(Ty, Ty)>>,
+    /// The functions of `lists.ostrin` that the program needs.
+    lists: RefCell<BTreeSet<String>>,
     /// The `dyn Trait` types that have a function to turn a value into one.
     boxes: RefCell<Vec<Ty>>,
 }
@@ -37,6 +43,7 @@ pub fn rewrite(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
         count: Cell::new(0),
         results: RefCell::new(Vec::new()),
         lookups: RefCell::new(Vec::new()),
+        lists: RefCell::new(BTreeSet::new()),
         boxes: RefCell::new(Vec::new()),
     };
     let mut items = pass.items(items);
@@ -54,7 +61,76 @@ pub fn rewrite(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
         };
         items.push(Item::Function(function(box_name(index), params, ty, body)));
     }
+    let needed = pass.lists.into_inner();
+    if !needed.is_empty() {
+        items.extend(list_functions(&needed));
+    }
     Some(items)
+}
+
+/// The methods of List that `lists.ostrin` has.
+const LIST_METHODS: &[&str] = &[
+    "is_empty",
+    "first",
+    "last",
+    "get",
+    "contains",
+    "index_of",
+    "slice",
+    "concat",
+    "reversed",
+    "sorted",
+    "sorted_by",
+    "sum",
+    "max",
+    "min",
+    "insert",
+    "pop",
+    "clear",
+];
+
+/// The function that does what `method` does on a list of `element`.
+fn list_function(method: &str, element: &Ty) -> String {
+    match (method, element) {
+        ("sum", Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_)) => {
+            format!("ostrin_list_sum_{}", element.describe())
+        }
+        _ => format!("ostrin_list_{method}"),
+    }
+}
+
+/// The declarations of the functions called `needed`.
+fn list_functions(needed: &BTreeSet<String>) -> Vec<Item> {
+    let mut source = include_str!("lists.ostrin").to_string();
+    // A sum of numbers starts from the zero of their type.
+    for name in needed {
+        if let Some(number) = name.strip_prefix("ostrin_list_sum_") {
+            let zero = if number.starts_with("Float") {
+                "0.0"
+            } else {
+                "0"
+            };
+            source.push_str(&format!(
+                "\nfn {name}(items: List<{number}>) -> {number} {{\n    mut total: {number} = {zero}\n    for item in items {{\n        total = total + item\n    }}\n    total\n}}\n"
+            ));
+        }
+    }
+    let tokens = crate::lexer::Lexer::new(&source)
+        .tokenize()
+        .expect("lists.ostrin has no lexical errors");
+    let (items, errors) = crate::parser::Parser::new(tokens).parse_program();
+    assert!(errors.is_empty(), "lists.ostrin has errors: {errors:?}");
+    items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Function(mut f) if needed.contains(&f.name) => {
+                // What the checker finds out is kept by file and position, so these need a file of their own.
+                f.source_file = Some("<lists>".to_string());
+                Some(Item::Function(f))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn lookup_name(index: usize) -> String {
@@ -151,6 +227,29 @@ fn lookup_function(index: usize, key: &Ty, value: &Ty) -> FunctionDecl {
     };
     let params = vec![param("map", &map), param("key", key)];
     function(lookup_name(index), params, value, body)
+}
+
+/// `e` with its literals written as numbers of the type `number`, when that is not `Int` or `Float`.
+fn with_kind(e: Expr, number: &Ty) -> Expr {
+    match (e, number) {
+        (Expr::Located(inner, range), _) => {
+            Expr::Located(Box::new(with_kind(*inner, number)), range)
+        }
+        (Expr::IntLiteral(n), Ty::Sized(kind)) => Expr::SizedIntLiteral(n as i128, *kind),
+        (Expr::FloatLiteral(n), Ty::Float32) => Expr::Float32Literal(n as f32),
+        (Expr::Unary(UnaryOp::Neg, inner), Ty::Sized(kind)) => match inner.unlocated() {
+            Expr::IntLiteral(n) => Expr::SizedIntLiteral(-(*n as i128), *kind),
+            _ => Expr::Unary(UnaryOp::Neg, inner),
+        },
+        (Expr::Unary(op, inner), _) => Expr::Unary(op, Box::new(with_kind(*inner, number))),
+        (Expr::ListLiteral(items), _) => Expr::ListLiteral(
+            items
+                .into_iter()
+                .map(|item| with_kind(item, number))
+                .collect(),
+        ),
+        (e, _) => e,
+    }
 }
 
 /// The number of `item` in `known`, where it is added if it is new.
@@ -273,6 +372,32 @@ impl Pass<'_> {
                 let Expr::FieldAccess(object, name) = callee.unlocated() else {
                     return None;
                 };
+                if let (Some(Ty::List(element)), true) =
+                    (self.ty(object), LIST_METHODS.contains(&name.as_str()))
+                {
+                    let function = list_function(name, element);
+                    self.lists.borrow_mut().insert(function.clone());
+                    self.change();
+                    let mut all = vec![Arg::Positional(self.expr(object))];
+                    for (arg, new) in args.iter().zip(self.args(args)) {
+                        let literal = match arg {
+                            Arg::Positional(value) => self.literal_of(value),
+                            Arg::Named(..) => None,
+                        };
+                        let new = literal.map_or(new, Arg::Positional);
+                        // The index of `insert` and those of the like are not elements.
+                        let is_element =
+                            matches!(name.as_str(), "contains" | "index_of" | "concat")
+                                || name == "insert" && all.len() == 2;
+                        all.push(match new {
+                            Arg::Positional(value) if is_element => {
+                                Arg::Positional(with_kind(value, element))
+                            }
+                            new => new,
+                        });
+                    }
+                    return Some(Expr::Call(Box::new(ident(&function)), all));
+                }
                 let takes_function = matches!(
                     name.as_str(),
                     "map" | "filter" | "fold" | "any" | "all" | "find"

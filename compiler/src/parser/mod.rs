@@ -1108,6 +1108,12 @@ impl Parser {
                 let args = self.parse_call_args()?;
                 expr = Expr::GenericCall(Box::new(expr), type_args, args);
             } else if self.check(&TokenKind::LParen) && !self.newline_breaks_statement() {
+                // The checker tells the interpreter by position what the sum of an empty list is.
+                if matches!(&expr, Expr::FieldAccess(_, method) if method == "sum") {
+                    let start = self.previous_span();
+                    let end = self.current_span();
+                    expr = Expr::Located(Box::new(expr), SourceRange { start, end });
+                }
                 let args = self.parse_call_args()?;
                 expr = Expr::Call(Box::new(expr), args);
             } else if self.check(&TokenKind::LBracket) && !self.newline_breaks_statement() {
