@@ -16,6 +16,8 @@
 - Native programs keep records that never leave a function in no memory at all, and put small functions about records in
   the place of their calls. Programs with small vectors run about as fast as Rust: a ray tracer went from 9.7 times its
   time to the same time. Reading a record of a list no longer counts a reference when nothing can remove it meanwhile.
+- A function in a variable needs no types in native programs: its calls, the functions that receive it, and the lists and
+  maps that hold it tell what its parameters are (`f = fn(x) { x * 2.0 }`, then `f(1.5)`). They were taken for `Int`.
 - A condition can have a record literal between brackets: `if near(P { x: 1 }) { ... }`.
 - Lists have `is_empty`, `get`, `first`, `last`, `contains`, `index_of`, `slice`, `concat`, `reversed`, `sorted`,
   `sorted_by`, `sum`, `max` and `min`, and with `mut` also `insert`, `pop` and `clear`.
@@ -392,7 +394,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 613-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 617-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

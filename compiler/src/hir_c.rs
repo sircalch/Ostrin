@@ -2425,6 +2425,10 @@ impl Emitter<'_> {
             if !c_compatible(&self.c_type(&arg.value.ty)?, &self.c_type(param)?) {
                 return Err(());
             }
+            // Nothing here would release a new value after the call: the next emitter does.
+            if self.managed(param) && !Self::borrowed_expr(&arg.value) {
+                return Err(());
+            }
             arg_codes.push(self.expr(&arg.value)?);
         }
         self.closure_call_raw(&callee_code, params, ret, &arg_codes)

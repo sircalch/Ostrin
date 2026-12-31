@@ -155,6 +155,34 @@ pub struct Checker {
     call_key_stack: Vec<ExprKey>,
     collection_bound_diagnostics: HashSet<String>,
     errors: Vec<TypeError>,
+    /// The variables in scope that hold a function literal, with the address of its body.
+    literal_functions: HashMap<String, usize>,
+    /// The first function literal of the list or map that each function literal is in.
+    literal_groups: HashMap<usize, usize>,
+    /// The function literal that each function literal gives, for `fn(a) { fn(b) { a + b } }`.
+    literal_results: HashMap<usize, usize>,
+    /// What the uses of a function literal say that its parameters are.
+    literal_uses: HashMap<usize, Vec<Ty>>,
+    /// Function literals that are used with different types.
+    mixed_uses: HashSet<usize>,
+    /// Whether the check of this function found something new for `literal_uses`.
+    found_use: bool,
+}
+
+/// What the check of a function writes down, to go back to it.
+struct Findings {
+    editor_bindings: Vec<EditorBinding>,
+    editor_expressions: Vec<EditorExpression>,
+    expr_types: HashMap<ExprKey, Ty>,
+    call_substs: HashMap<ExprKey, CallSubst>,
+    literal_kinds: HashMap<ExprKey, LitKind>,
+    node_types: HashMap<usize, Ty>,
+    call_substs_by_node: HashMap<usize, CallSubst>,
+    expected_types_by_node: HashMap<usize, Ty>,
+    dyn_sites: HashMap<usize, Ty>,
+    reported_nodes: HashSet<usize>,
+    mixed_literals: Vec<(usize, TypeError)>,
+    collection_bound_diagnostics: HashSet<String>,
 }
 
 type Scope = HashMap<String, (Ty, bool)>;
@@ -269,6 +297,12 @@ impl Checker {
             call_key_stack: Vec::new(),
             collection_bound_diagnostics: HashSet::new(),
             errors: Vec::new(),
+            literal_functions: HashMap::new(),
+            literal_groups: HashMap::new(),
+            literal_results: HashMap::new(),
+            literal_uses: HashMap::new(),
+            mixed_uses: HashSet::new(),
+            found_use: false,
         }
     }
 
@@ -567,10 +601,153 @@ impl Checker {
         self.check_function_with_body(f, extra_bounds, &f.body);
     }
 
+    fn findings(&self) -> Findings {
+        Findings {
+            editor_bindings: self.editor_bindings.clone(),
+            editor_expressions: self.editor_expressions.clone(),
+            expr_types: self.expr_types.clone(),
+            call_substs: self.call_substs.clone(),
+            literal_kinds: self.literal_kinds.clone(),
+            node_types: self.node_types.clone(),
+            call_substs_by_node: self.call_substs_by_node.clone(),
+            expected_types_by_node: self.expected_types_by_node.clone(),
+            dyn_sites: self.dyn_sites.clone(),
+            reported_nodes: self.reported_nodes.clone(),
+            mixed_literals: self.mixed_literals.clone(),
+            collection_bound_diagnostics: self.collection_bound_diagnostics.clone(),
+        }
+    }
+
+    fn go_back_to(&mut self, findings: Findings) {
+        self.editor_bindings = findings.editor_bindings;
+        self.editor_expressions = findings.editor_expressions;
+        self.expr_types = findings.expr_types;
+        self.call_substs = findings.call_substs;
+        self.literal_kinds = findings.literal_kinds;
+        self.node_types = findings.node_types;
+        self.call_substs_by_node = findings.call_substs_by_node;
+        self.expected_types_by_node = findings.expected_types_by_node;
+        self.dyn_sites = findings.dyn_sites;
+        self.reported_nodes = findings.reported_nodes;
+        self.mixed_literals = findings.mixed_literals;
+        self.collection_bound_diagnostics = findings.collection_bound_diagnostics;
+    }
+
+    /// Checks a function, and again with what the uses of its function literals say of their parameters: in
+    /// `f = fn(x) { x * 2.0 }`, only `f(1.5)` tells what `x` is. What a new check finds counts only if it
+    /// has no error, so a program is never refused for a type that it did not write.
+    fn check_function_with_body(
+        &mut self,
+        f: &FunctionDecl,
+        extra_bounds: &HashMap<String, Vec<String>>,
+        body: &Block,
+    ) {
+        const ROUNDS: usize = 8;
+        let errors = self.errors.len();
+        let bindings = self.editor_bindings.len();
+        let expressions = self.editor_expressions.len();
+        let mixed_before = self.mixed_literals.len();
+        self.found_use = false;
+        self.check_function_once(f, extra_bounds, body);
+        for _ in 0..ROUNDS {
+            if !std::mem::take(&mut self.found_use) || self.errors.len() > errors {
+                break;
+            }
+            let before = self.findings();
+            let mixed = self.mixed_literals.len();
+            self.editor_bindings.truncate(bindings);
+            self.editor_expressions.truncate(expressions);
+            self.mixed_literals.truncate(mixed_before);
+            self.check_function_once(f, extra_bounds, body);
+            if self.errors.len() > errors || self.mixed_literals.len() != mixed {
+                self.errors.truncate(errors);
+                self.go_back_to(before);
+                break;
+            }
+        }
+        self.found_use = false;
+        self.literal_functions.clear();
+        self.literal_groups.clear();
+        self.literal_results.clear();
+        self.literal_uses.clear();
+        self.mixed_uses.clear();
+    }
+
+    /// The function literal that `value` is, by the address of its body. The functions of a list or a map have the
+    /// same type, so the first one stands for all of them.
+    fn literal_function(&self, value: &Expr) -> Option<usize> {
+        match value.unlocated() {
+            Expr::Lambda(_, body) => {
+                let body = body as *const Block as usize;
+                Some(self.literal_groups.get(&body).copied().unwrap_or(body))
+            }
+            Expr::Ident(name) => self.literal_functions.get(name).copied(),
+            Expr::ListLiteral(items) => self.literal_function(items.first()?),
+            Expr::MapLiteral(pairs) => self.literal_function(&pairs.first()?.1),
+            Expr::Index(object, _) => self.literal_function(object),
+            Expr::Call(callee, _) => {
+                if let Expr::FieldAccess(object, method) = callee.unlocated() {
+                    return matches!(method.as_str(), "get" | "unwrap" | "first" | "last")
+                        .then(|| self.literal_function(object))?;
+                }
+                let callee = self.literal_function(callee)?;
+                self.literal_results.get(&callee).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// Notes whether the new variable `name` holds a function literal.
+    fn note_literal_function(&mut self, name: &str, value: &Expr) {
+        let group: Vec<&Expr> = match value.unlocated() {
+            Expr::ListLiteral(items) => items.iter().collect(),
+            Expr::MapLiteral(pairs) => pairs.iter().map(|(_, value)| value).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(first) = group.first().and_then(|first| self.literal_function(first)) {
+            for item in &group[1..] {
+                if let Expr::Lambda(_, body) = item.unlocated() {
+                    self.literal_groups
+                        .insert(body as *const Block as usize, first);
+                }
+            }
+        }
+        match self.literal_function(value) {
+            Some(literal) => self.literal_functions.insert(name.to_string(), literal),
+            None => self.literal_functions.remove(name),
+        };
+    }
+
+    /// Notes that the function literal that `function` is, if it is one, is used with these parameter types.
+    fn note_function_use(&mut self, function: &Expr, types: &[Ty]) {
+        let Some(literal) = self.literal_function(function) else {
+            return;
+        };
+        if self.mixed_uses.contains(&literal) {
+            return;
+        }
+        let known = self
+            .literal_uses
+            .entry(literal)
+            .or_insert_with(|| vec![Ty::Unknown; types.len()]);
+        for (known, ty) in known.iter_mut().zip(types) {
+            if crate::types::ty_contains_unknown(ty) || known == ty {
+                continue;
+            }
+            if *known != Ty::Unknown {
+                self.literal_uses.remove(&literal);
+                self.mixed_uses.insert(literal);
+                return;
+            }
+            *known = ty.clone();
+            self.found_use = true;
+        }
+    }
+
     /// Checks `f` (whose parameters/generics may have been rewritten, e.g. `Self` replaced)
     /// against `body`, which must be the *original* AST block so the node-type table
     /// keys (node addresses) match the tree that later stages read.
-    fn check_function_with_body(
+    fn check_function_once(
         &mut self,
         f: &FunctionDecl,
         extra_bounds: &HashMap<String, Vec<String>>,
@@ -990,6 +1167,7 @@ impl Checker {
         expected: Option<&Ty>,
     ) -> Ty {
         let previous_scope_depth = self.editor_scope_depth;
+        let literal_functions = self.literal_functions.clone();
         self.editor_scope_depth += 1;
         for stmt in &block.stmts {
             let previous_span = self.current_span;
@@ -1002,6 +1180,7 @@ impl Checker {
             None => Ty::Void,
         };
         self.editor_scope_depth = previous_scope_depth;
+        self.literal_functions = literal_functions;
         result
     }
 
@@ -1191,6 +1370,7 @@ impl Checker {
                     span: self.current_span.unwrap_or_default(),
                     source_file: self.current_source_file.clone(),
                 });
+                self.note_literal_function(name, value);
                 scope.insert(name.clone(), (final_ty, *mut_));
             }
             Stmt::Assign { name, value } => {
@@ -1254,6 +1434,7 @@ impl Checker {
                             span: self.current_span.unwrap_or_default(),
                             source_file: self.current_source_file.clone(),
                         });
+                        self.note_literal_function(name, value);
                         scope.insert(name.clone(), (value_ty, false));
                     }
                 }
@@ -1351,7 +1532,10 @@ impl Checker {
                 });
                 let mut inner = scope.clone();
                 inner.insert(pattern.clone(), (elem_ty, false));
+                let literal_functions = self.literal_functions.clone();
+                self.note_literal_function(pattern, iter);
                 self.check_loop_body(body, LoopKind::Plain, &mut inner);
+                self.literal_functions = literal_functions;
             }
             Stmt::While { cond, body } => {
                 let cond_ty = self.infer_expr(cond, scope);
@@ -4399,6 +4583,9 @@ impl Checker {
         let Some(expected) = expected else {
             return inferred;
         };
+        if let Ty::Fn(params, _) = expected {
+            self.note_function_use(expr, params);
+        }
         self.note_dyn_contents(expr, expected);
         let refined = refine_expected_type(&inferred, expected);
         if refined != inferred {
@@ -4438,10 +4625,18 @@ impl Checker {
     ) -> Ty {
         let mut inner = scope.clone();
         let mut parameter_types = Vec::with_capacity(params.len());
+        let literal_functions = self.literal_functions.clone();
+        let literal = body as *const Block as usize;
+        let literal = self.literal_groups.get(&literal).unwrap_or(&literal);
+        let uses = self.literal_uses.get(literal);
         for (index, parameter) in params.iter().enumerate() {
             let parameter_type = expected_params
-                .and_then(|types| types.get(index).cloned())
+                .and_then(|types| types.get(index))
+                .filter(|ty| **ty != Ty::Unknown)
+                .or_else(|| uses?.get(index))
+                .cloned()
                 .unwrap_or(Ty::Unknown);
+            self.literal_functions.remove(parameter);
             parameter_types.push(parameter_type.clone());
             inner.insert(parameter.clone(), (parameter_type, false));
         }
@@ -4454,6 +4649,15 @@ impl Checker {
         );
         self.current_return_type = previous_return_type;
         self.loops = loops;
+        if let Some(result) = body
+            .tail
+            .as_ref()
+            .and_then(|tail| self.literal_function(tail))
+        {
+            self.literal_results
+                .insert(body as *const Block as usize, result);
+        }
+        self.literal_functions = literal_functions;
         Ty::Fn(parameter_types, Box::new(ret))
     }
 
@@ -4840,6 +5044,7 @@ impl Checker {
                         ),
                     );
                 } else {
+                    self.note_function_use(callee, &arg_types);
                     self.check_value_arguments("function value", &params, &arg_types, &arg_exprs);
                 }
                 *ret

@@ -30780,3 +30780,225 @@ fn main() -> Void {
         "10\n20\n34\n",
     );
 }
+
+/// The parameters of a function in a variable were taken for `Int` in native programs.
+#[test]
+fn a_call_tells_the_types_of_a_function_literal() {
+    assert_every_emitter_agrees(
+        "a_call_tells_the_types_of_a_function_literal",
+        r#"record P5 {
+    x: Float
+}
+fn part1() -> Void {
+    f = fn(k) { 1.5 * k }
+    print(f(2.0))
+}
+fn part3() -> Void {
+    f = fn(s) { s + "!" }
+    print(f("a"))
+}
+fn part4() -> Void {
+    f = fn(s) { s.length() }
+    print(f("abc"))
+}
+fn part5() -> Void {
+    f = fn(p) { p.x * 2.0 }
+    print(f(P5 { x: 1.5 }))
+}
+fn part6() -> Void {
+    f = fn(a, b) { if a > b { a } else { b } }
+    print(f(1.5, 2.5))
+}
+fn part7() -> Void {
+    f = fn(xs) { xs.map(fn(x) { x * 2 }) }
+    print(f([1, 2]))
+}
+fn part9() -> Void {
+    f = fn(x) { x * 2.0 }
+    g = fn(y) { f(y) + 1.0 }
+    print(g(3.0))
+}
+fn part11() -> Void {
+    f = fn(x) { x * 2.0 }
+    print(f)
+    print([1.0, 2.0].map(f))
+}
+fn main() -> Void {
+    part1()
+    part3()
+    part4()
+    part5()
+    part6()
+    part7()
+    part9()
+    part11()
+}
+"#,
+        "3\na!\n3\n3\n2.5\n[2, 4]\n7\n<function>\n[2, 4]\n",
+    );
+}
+
+/// What a function literal is comes from its calls, from where it is passed, and through other functions.
+#[test]
+fn captures_generics_and_functions_that_give_functions_are_inferred() {
+    assert_every_emitter_agrees(
+        "captures_generics_and_functions_that_give_functions_are_inferred",
+        r#"record P13 {
+    x: Float
+    s: String
+}
+fn apply(f: fn(Float) -> Float, x: Float) -> Float { f(x) }
+fn twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }
+fn show<T>(x: T) -> T {
+    same = fn(y) { y }
+    same(x)
+}
+fn part13() -> Void {
+    q = P13 { x: 1.5, s: "a" }
+    f = fn(k) { q.x * k }
+    g = fn(p) { p.s + q.s }
+    print(f(2.0))
+    print(g(q))
+    print([1.0, 2.0].map(f))
+}
+fn part14() -> Void {
+    f = fn(x) { x * 2.0 }
+    g = f
+    print(apply(f, 1.5))
+    print(g(2.5))
+    mut h = fn(x) { x + 1.0 }
+    print(h(1.0))
+    h = fn(x) { x + 2.0 }
+    print(h(1.0))
+}
+fn part15() -> Void {
+    f = fn(x) { x + 1 }
+    for g in [1] {
+        h = fn(s) { s + "!" }
+        print(h("a"))
+    }
+    if true {
+        h = fn(s) { s + 1.5 }
+        print(h(1.0))
+    }
+    print(f(1))
+}
+fn part16() -> Void {
+    area = fn(w, h) { w * h }
+    print(area(2.0 m, 3.0 m))
+    first = fn(o) { o.unwrap_or(0.5) }
+    print(first(Some(1.5)))
+    print(first(None))
+    each = fn(m) { m.keys().length() }
+    print(each(["a": 1]))
+}
+fn part17() -> Void {
+    f = fn(x) { x * 1.5 }
+    print(twice(2.0, f))
+    print(show(2.5))
+    print(show("a"))
+}
+fn part18() -> Void {
+    add = fn(a) { fn(b) { a + b } }
+    inc = add(1.5)
+    print(inc(2.0))
+    log = fn(s) { print("> " + s) }
+    log("a")
+    log("b")
+}
+fn part20() -> Void {
+    add = fn(a) { fn(b) { fn(c) { a + b + c } } }
+    print(add(1.5)(2.0)(3.0))
+    pick = fn(k) { if k > 0 { "y" } else { "n" } }
+    print(pick(1))
+    unused = fn(z) { z }
+    fact = fn(n) {
+        mut r = 1.0
+        for i in 1 to 4 { r = r * n }
+        r
+    }
+    print(fact(2.0))
+}
+fn main() -> Void {
+    part13()
+    part14()
+    part15()
+    part16()
+    part17()
+    part18()
+    part20()
+}
+"#,
+        "3\naa\n[1.5, 3]\n3\n5\n2\n3\na!\n2.5\n2\n6 m^2\n1.5\n0.5\n1\n4.5\n2.5\na\n3.5\n> a\n> b\n6.5\ny\n16\n",
+    );
+}
+
+/// A list or a map of functions, and arguments that only the call holds.
+#[test]
+fn tables_of_functions_and_new_arguments_work_natively() {
+    assert_every_emitter_agrees(
+        "tables_of_functions_and_new_arguments_work_natively",
+        r#"record P19: Eq {
+    x: Int
+    s: String
+}
+fn part19() -> Void {
+    f = fn(p) { p.s }
+    g = fn(p, q) { p == q }
+    print(f(P19 { x: 1, s: "a" + "b" }))
+    print(g(P19 { x: 1, s: "a" }, P19 { x: 1, s: "a" }))
+    n = fn(l) { l.length() }
+    print(n([1, 2]))
+    m = fn(l) { l.length() }
+    print(m(["a"].map(fn(s) { s + "b" })))
+    k = fn(l) { l.length() }
+    print(k([P19 { x: 1, s: "z" }]))
+    t = fn(s) { s + "c" }
+    print(t("a" + "b"))
+}
+fn part21() -> Void {
+    ops = ["add": fn(a, b) { a + b }, "mul": fn(a, b) { a * b }]
+    print(ops["add"](1.5, 2.0))
+    print(ops["mul"](1.5, 2.0))
+    f = ops["mul"]
+    print(f(2.5, 2.0))
+    g = ops.get("add").unwrap()
+    print(g(0.5, 0.5))
+    texts = [fn(s) { s + "!" }, fn(s) { "<" + s + ">" }]
+    mut t = "a"
+    for h in texts { t = h(t) }
+    print(t)
+    print(texts[1](t))
+    for k in [fn(x) { x + 0.5 }, fn(x) { x * 2.5 }] { print(k(1.0)) }
+}
+fn main() -> Void {
+    part19()
+    part21()
+}
+"#,
+        "ab\ntrue\n2\n1\n1\nabc\n3.5\n3\n5\n1\n<a!>\n<<a!>>\n1.5\n2.5\n",
+    );
+}
+
+/// The interpreter runs a function with values of any type; a native program needs one, and says how to give it.
+#[test]
+fn a_function_literal_with_two_types_explains_itself() {
+    let source = r#"fn main() -> Void {
+    same = fn(x) { x }
+    print(same(1))
+    print(same("a"))
+}
+"#;
+    let file = temp_source("function_literal_two_types", source);
+    let interpreted = run(&["--run", &file]);
+    assert_eq!(stdout(&interpreted).replace("\r\n", "\n"), "1\na\n");
+    let exe = temp_artifact("function_literal_two_types.exe");
+    let compile = run(&["--compile", "--out", &exe, &file]);
+    if skip_if_no_c_compiler(&compile) {
+        return;
+    }
+    assert!(!compile.status.success());
+    let message = stderr(&compile);
+    assert!(message.contains("parameter 'x'"), "{message}");
+    assert!(message.contains("fn(Float) -> Float"), "{message}");
+}
