@@ -37,6 +37,7 @@ pub fn operands(e: &Expr) -> Vec<&Expr> {
     match e.unlocated() {
         Expr::Binary(BinOp::And | BinOp::Or, _, _) => Vec::new(),
         Expr::Binary(_, a, b) | Expr::Index(a, b) | Expr::Within(a, b) => vec![a, b],
+        Expr::Unary(_, a) => vec![a],
         Expr::Approximately(a, b, c) => vec![a, b, c],
         Expr::Range(a, _, b, step) => {
             let mut all: Vec<&Expr> = vec![a, b];

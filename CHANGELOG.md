@@ -13,6 +13,14 @@
 
 ### Language
 
+- Native programs run `loop` until its `break` (its body used to run once) and support `break value`.
+- `m[key]` reads a map in every backend, `for x in set` goes through a set, and `set.to_list()` gives a list.
+- A generic function of your own infers the types of a function literal from its other arguments:
+  `pick(numbers, fn(n) { n > 2 })`.
+- A closure can change variables of any type of the function around it in native programs too.
+- The check rejects programs that used to fail when they ran: literals with values of different types, a value used as
+  a `dyn Trait` that its type does not implement, `==` without `Eq`, wrong arguments in a call through a `dyn` value or
+  a function value, `for` over a text, and a `List<Circle>` used as a `List<dyn Shape>`.
 - `text.chars()` returns the characters of a `String` as a `List<Char>`, so `for c in text.chars()` works; `join` accepts such a list.
 - `Weak<T>`: a reference to a record that does not keep it alive, for parent pointers and other
   cycles. `Weak(x)` creates it and `w.upgrade()` returns `Option<T>`.
@@ -376,7 +384,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 575-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 585-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

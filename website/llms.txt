@@ -33,7 +33,12 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - Text joins with text only: use `"${value}"` or `value.to_string()`.
 - Operands and arguments are evaluated from left to right. `and`, `or`, `unwrap_or` and `ok_or` evaluate their right side
   only when they need it.
-- A `for` loop visits the elements that the list had when the loop started, even if its body changes the list.
+- A `for` loop visits the elements that the list had when the loop started, even if its body changes the list. It goes
+  through lists, sets, ranges of `Int` and channels; use `text.chars()` for a text and `keys()` for a map.
+- `loop { ... }` repeats until `break`; `x = loop { ... break value }` gives the loop a value.
+- Every value of a list, set or map literal has the same type: `[1, 2.5]` is an error.
+- `==` on a record or an enum needs `Eq` after its name (`record Point: Eq {`), and `<` needs `Ord`.
+- Where a `List<dyn Trait>` is expected, write the list there: `[circle, square]`. A `List<Circle>` is another type.
 - Lambdas are `fn(x) { x + 1 }`. Constructors such as `Circle(1.0)` and `Some(1)` are written without the type name.
 
 ## Values, functions and control flow
@@ -138,6 +143,8 @@ fn main() -> Void {
     stock.set("nails", 40)
     print(stock.get("nails").unwrap_or(0) + stock.get("screws").unwrap_or(0))
     print(stock.contains_key("screws"))
+    stock["nails"] = 38
+    print(stock["nails"])
 
     mut seen = Set<Int>()
     seen.add(4)
@@ -156,13 +163,15 @@ pear, apple
 6
 40
 false
+38
 1
 ```
 
 Lists: `length`, `count`, `push`, `set(index, value)`, `remove_at`, `map`, `filter`, `fold`, `find`, `any`, `all`,
-`join`. Maps: `set`, `get` (an `Option`), `remove`, `contains_key`, `keys`, `values`, `count`. Sets: `add`, `contains`,
-`remove`, `count`. Strings: `length`, `is_empty`, `slice`, `char_at`, `trim`, `split`, `lines`, `chars`, `contains`,
-`starts_with`, `ends_with`, `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`).
+`join`. Maps: `m[key]` (stops the program if the key is missing), `m[key] = value`, `set`, `get` (an `Option`),
+`remove`, `contains_key`, `keys`, `values`, `count`. Sets: `add`, `contains`, `remove`, `count`, `to_list`. Strings:
+`length`, `is_empty`, `slice`, `char_at`, `trim`, `split`, `lines`, `chars`, `contains`, `starts_with`, `ends_with`,
+`replace`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`).
 
 ## Tasks and channels
 

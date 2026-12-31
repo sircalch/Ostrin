@@ -3729,6 +3729,9 @@ fn emit_instruction(
                         "count" if args.is_empty() && *ty == Ty::Int => {
                             format!("{set_name}_count({receiver})")
                         }
+                        "to_list" if args.is_empty() && *ty == Ty::List(element.clone()) => {
+                            format!("{set_name}_to_list({receiver})")
+                        }
                         _ => return Err(()),
                     }
                 }

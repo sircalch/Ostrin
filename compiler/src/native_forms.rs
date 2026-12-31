@@ -1,0 +1,420 @@
+//! Native-only rewrite of the forms that the C emitters do not have, in terms of others that all of them do:
+//!
+//! - `x = loop { … break v … }` becomes a `while true` that leaves `v` in an `Option`;
+//! - `m[k]` on a Map becomes a call to a generated function that looks the key up, or stops the program;
+//! - `for x in set` goes through `set.to_list()`;
+//! - `xs.map(f)`, with `f` a name, becomes `xs.map(fn(x) { f(x) })`;
+//! - a value that turns into a `dyn Trait` inside `Some(…)`, in a `return` or at the end of a branch goes through a
+//!   generated function that takes and returns `dyn Trait`, because every emitter converts arguments.
+//!
+//! The interpreter runs the program as it was written.
+
+use std::cell::{Cell, RefCell};
+
+use crate::ast::{Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, Param, Span, Stmt, Type};
+use crate::rewrite::Rewrite;
+use crate::typeck::{is_open_type, type_from_ty, TypedProgram};
+use crate::types::{ty_contains_unknown, Ty};
+
+struct Pass<'a> {
+    typed: &'a TypedProgram,
+    changed: Cell<bool>,
+    count: Cell<usize>,
+    /// The variable, and its type, that keeps the value of each loop around the current statement, innermost last. A loop without a
+    /// value has none.
+    results: RefCell<Vec<Option<(String, Type)>>>,
+    /// The Map types that have a function to look a key up, in the order of their numbers.
+    lookups: RefCell<Vec<(Ty, Ty)>>,
+    /// The `dyn Trait` types that have a function to turn a value into one.
+    boxes: RefCell<Vec<Ty>>,
+}
+
+/// The program without those forms, or `None` when it has none of them.
+pub fn rewrite(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
+    let pass = Pass {
+        typed,
+        changed: Cell::new(false),
+        count: Cell::new(0),
+        results: RefCell::new(Vec::new()),
+        lookups: RefCell::new(Vec::new()),
+        boxes: RefCell::new(Vec::new()),
+    };
+    let mut items = pass.items(items);
+    if !pass.changed.get() {
+        return None;
+    }
+    for (index, (key, value)) in pass.lookups.borrow().iter().enumerate() {
+        items.push(Item::Function(lookup_function(index, key, value)));
+    }
+    for (index, ty) in pass.boxes.borrow().iter().enumerate() {
+        let params = vec![param("value", ty)];
+        let body = Block {
+            stmts: Vec::new(),
+            tail: Some(Box::new(ident("value"))),
+        };
+        items.push(Item::Function(function(box_name(index), params, ty, body)));
+    }
+    Some(items)
+}
+
+fn lookup_name(index: usize) -> String {
+    format!("ostrin_map_at_{index}")
+}
+
+fn box_name(index: usize) -> String {
+    format!("ostrin_as_dyn_{index}")
+}
+
+fn ident(name: &str) -> Expr {
+    Expr::Ident(name.to_string())
+}
+
+fn call(name: &str, args: Vec<Expr>) -> Expr {
+    let args = args.into_iter().map(Arg::Positional).collect();
+    Expr::Call(Box::new(ident(name)), args)
+}
+
+fn method(object: Expr, name: &str, args: Vec<Expr>) -> Expr {
+    let args = args.into_iter().map(Arg::Positional).collect();
+    Expr::Call(
+        Box::new(Expr::FieldAccess(Box::new(object), name.to_string())),
+        args,
+    )
+}
+
+fn located(stmt: Stmt) -> LocatedStmt {
+    LocatedStmt {
+        stmt,
+        span: Span::default(),
+    }
+}
+
+fn param(name: &str, ty: &Ty) -> Param {
+    Param {
+        name: name.to_string(),
+        ty: type_from_ty(ty),
+        default: None,
+        is_mut: false,
+    }
+}
+
+fn function(name: String, params: Vec<Param>, ret: &Ty, body: Block) -> FunctionDecl {
+    FunctionDecl {
+        name,
+        is_pub: false,
+        generics: Vec::new(),
+        params,
+        return_type: type_from_ty(ret),
+        body,
+        span: Span::default(),
+        source_file: None,
+    }
+}
+
+/// `fn ostrin_map_at_N(map: Map<K, V>, key: K) -> V`.
+fn lookup_function(index: usize, key: &Ty, value: &Ty) -> FunctionDecl {
+    let map = Ty::Map(Box::new(key.clone()), Box::new(value.clone()));
+    let message = Expr::StringLiteral("the map has no key '".to_string());
+    let shown = match key {
+        Ty::String => Some(ident("key")),
+        Ty::Int | Ty::Bool | Ty::Char | Ty::Sized(_) => {
+            Some(method(ident("key"), "to_string", Vec::new()))
+        }
+        _ => None,
+    };
+    let message = match shown {
+        Some(shown) => {
+            let add = |a, b| Expr::Binary(crate::ast::BinOp::Add, Box::new(a), Box::new(b));
+            add(add(message, shown), Expr::StringLiteral("'".to_string()))
+        }
+        None => Expr::StringLiteral("the map does not have that key".to_string()),
+    };
+    let stop = Block {
+        stmts: vec![located(Stmt::Expr(call("panic", vec![message])))],
+        tail: None,
+    };
+    let body = Block {
+        stmts: vec![
+            located(Stmt::Binding {
+                mut_: false,
+                name: "found".to_string(),
+                ty: None,
+                value: method(ident("map"), "get", vec![ident("key")]),
+            }),
+            located(Stmt::Expr(Expr::If(
+                Box::new(method(ident("found"), "is_none", Vec::new())),
+                stop,
+                None,
+            ))),
+        ],
+        tail: Some(Box::new(method(ident("found"), "unwrap", Vec::new()))),
+    };
+    let params = vec![param("map", &map), param("key", key)];
+    function(lookup_name(index), params, value, body)
+}
+
+/// The number of `item` in `known`, where it is added if it is new.
+fn number_of<T: PartialEq>(known: &RefCell<Vec<T>>, item: T) -> usize {
+    let mut known = known.borrow_mut();
+    known.iter().position(|k| *k == item).unwrap_or_else(|| {
+        known.push(item);
+        known.len() - 1
+    })
+}
+
+impl Pass<'_> {
+    fn ty(&self, e: &Expr) -> Option<&Ty> {
+        let recorded = |e: &Expr| self.typed.node_types.get(&(e as *const Expr as usize));
+        recorded(e)
+            .filter(|ty| !ty_contains_unknown(ty))
+            .or_else(|| recorded(e.unlocated()))
+    }
+
+    fn change(&self) {
+        self.changed.set(true);
+    }
+
+    fn body_of_loop(&self, body: &Block, result: Option<(String, Type)>) -> Block {
+        self.results.borrow_mut().push(result);
+        let body = self.block(body);
+        self.results.borrow_mut().pop();
+        body
+    }
+
+    /// The statements that do what the loop `e` does, and the expression that reads its value afterwards.
+    fn lower_loop(&self, e: &Expr) -> Option<(Vec<LocatedStmt>, Option<Expr>)> {
+        let Expr::Loop(body) = e.unlocated() else {
+            return None;
+        };
+        let ty = self.ty(e).cloned().unwrap_or(Ty::Unknown);
+        let has_value = !matches!(ty, Ty::Unknown | Ty::Void);
+        if has_value && ty_contains_unknown(&ty) {
+            return None;
+        }
+        self.change();
+        let name = has_value.then(|| {
+            self.count.set(self.count.get() + 1);
+            (
+                format!("ostrin_loop_{}", self.count.get()),
+                type_from_ty(&ty),
+            )
+        });
+        let mut stmts = Vec::new();
+        if let Some((name, ty)) = &name {
+            stmts.push(located(Stmt::Binding {
+                mut_: true,
+                name: name.clone(),
+                ty: Some(Type::Named("Option".to_string(), vec![ty.clone()])),
+                value: ident("None"),
+            }));
+        }
+        let value = name
+            .as_ref()
+            .map(|(name, _)| method(ident(name), "unwrap", Vec::new()));
+        stmts.push(located(Stmt::While {
+            cond: Expr::BoolLiteral(true),
+            body: self.body_of_loop(body, name),
+        }));
+        Some((stmts, value))
+    }
+
+    /// `f` as a function literal, when it is the name of a function.
+    fn literal_of(&self, f: &Expr) -> Option<Expr> {
+        let Expr::Ident(name) = f.unlocated() else {
+            return None;
+        };
+        let Some(Ty::Fn(params, _)) = self.ty(f) else {
+            return None;
+        };
+        let names: Vec<String> = (0..params.len())
+            .map(|index| format!("ostrin_arg_{index}"))
+            .collect();
+        let args = names.iter().map(|name| ident(name)).collect();
+        let body = Block {
+            stmts: Vec::new(),
+            tail: Some(Box::new(call(name, args))),
+        };
+        Some(Expr::Lambda(names, body))
+    }
+
+    fn form(&self, e: &Expr) -> Option<Expr> {
+        match e {
+            Expr::Loop(_) => {
+                let (stmts, value) = self.lower_loop(e)?;
+                Some(Expr::Block(Block {
+                    stmts,
+                    tail: value.map(Box::new),
+                }))
+            }
+            Expr::Index(object, index) => {
+                let Some(Ty::Map(key, value)) = self.ty(object) else {
+                    return None;
+                };
+                let (map, at) = (self.expr(object), self.expr(index));
+                self.change();
+                if is_open_type(key) || is_open_type(value) {
+                    return Some(method(method(map, "get", vec![at]), "unwrap", Vec::new()));
+                }
+                let number = number_of(&self.lookups, ((**key).clone(), (**value).clone()));
+                Some(call(&lookup_name(number), vec![map, at]))
+            }
+            // `[]` says nothing about its elements, but the checker knows them from the values around it.
+            Expr::ListLiteral(items) if items.is_empty() => match self.ty(e) {
+                Some(Ty::List(element)) if !is_open_type(element) => {
+                    self.change();
+                    Some(Expr::EmptyCollection(
+                        "List".to_string(),
+                        vec![type_from_ty(element)],
+                    ))
+                }
+                _ => None,
+            },
+            Expr::Call(callee, args) => {
+                let Expr::FieldAccess(object, name) = callee.unlocated() else {
+                    return None;
+                };
+                let takes_function = matches!(
+                    name.as_str(),
+                    "map" | "filter" | "fold" | "any" | "all" | "find"
+                ) && matches!(self.ty(object), Some(Ty::List(_)));
+                if !takes_function {
+                    return None;
+                }
+                let literals: Vec<Option<Expr>> = args
+                    .iter()
+                    .map(|arg| match arg {
+                        Arg::Positional(value) => self.literal_of(value),
+                        Arg::Named(..) => None,
+                    })
+                    .collect();
+                if literals.iter().all(Option::is_none) {
+                    return None;
+                }
+                self.change();
+                let args = self
+                    .args(args)
+                    .into_iter()
+                    .zip(literals)
+                    .map(|(arg, literal)| literal.map_or(arg, Arg::Positional))
+                    .collect();
+                Some(Expr::Call(self.boxed(callee), args))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Rewrite for Pass<'_> {
+    fn expr(&self, e: &Expr) -> Expr {
+        if let Expr::Located(inner, range) = e {
+            return Expr::Located(self.boxed(inner), *range);
+        }
+        let new = self.form(e).unwrap_or_else(|| self.expr_parts(e));
+        match self.typed.dyn_sites.get(&(e as *const Expr as usize)) {
+            Some(ty) => {
+                self.change();
+                call(&box_name(number_of(&self.boxes, ty.clone())), vec![new])
+            }
+            None => new,
+        }
+    }
+
+    fn stmt(&self, s: &Stmt) -> Stmt {
+        match s {
+            Stmt::While { cond, body } => Stmt::While {
+                cond: self.expr(cond),
+                body: self.body_of_loop(body, None),
+            },
+            Stmt::For {
+                pattern,
+                iter,
+                body,
+            } => {
+                let mut source = self.expr(iter);
+                if matches!(self.ty(iter), Some(Ty::Set(_))) {
+                    self.change();
+                    source = method(source, "to_list", Vec::new());
+                }
+                Stmt::For {
+                    pattern: pattern.clone(),
+                    iter: source,
+                    body: self.body_of_loop(body, None),
+                }
+            }
+            _ => self.stmt_parts(s),
+        }
+    }
+
+    /// Loops become statements of the block that has them; elsewhere they need a block of their own.
+    fn block(&self, block: &Block) -> Block {
+        let mut stmts = Vec::with_capacity(block.stmts.len());
+        for s in &block.stmts {
+            let value = match &s.stmt {
+                Stmt::Binding { value, .. }
+                | Stmt::Assign { value, .. }
+                | Stmt::Return(Some(value))
+                | Stmt::Expr(value) => Some(value),
+                Stmt::Break(Some(value)) => {
+                    let result = self.results.borrow().last().cloned().flatten();
+                    if let Some(name) = result {
+                        let (name, ty) = name;
+                        // With its type written, a value such as `None` needs nothing around it to be understood.
+                        let given = format!("{name}_value");
+                        stmts.push(LocatedStmt {
+                            stmt: Stmt::Binding {
+                                mut_: false,
+                                name: given.clone(),
+                                ty: Some(ty),
+                                value: self.expr(value),
+                            },
+                            span: s.span,
+                        });
+                        let value = call("Some", vec![ident(&given)]);
+                        for stmt in [Stmt::Assign { name, value }, Stmt::Break(None)] {
+                            stmts.push(LocatedStmt { stmt, span: s.span });
+                        }
+                        continue;
+                    }
+                    None
+                }
+                _ => None,
+            };
+            let lowered = value.and_then(|value| self.lower_loop(value));
+            let Some((before, after)) = lowered else {
+                stmts.push(LocatedStmt {
+                    stmt: self.stmt(&s.stmt),
+                    span: s.span,
+                });
+                continue;
+            };
+            stmts.extend(before);
+            let Some(value) = after else { continue };
+            let stmt = match &s.stmt {
+                Stmt::Binding { mut_, name, ty, .. } => Stmt::Binding {
+                    mut_: *mut_,
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    value,
+                },
+                Stmt::Assign { name, .. } => Stmt::Assign {
+                    name: name.clone(),
+                    value,
+                },
+                Stmt::Return(_) => Stmt::Return(Some(value)),
+                _ => continue,
+            };
+            stmts.push(LocatedStmt { stmt, span: s.span });
+        }
+        let mut tail = None;
+        if let Some(e) = &block.tail {
+            match self.lower_loop(e) {
+                Some((before, after)) => {
+                    stmts.extend(before);
+                    tail = after.map(Box::new);
+                }
+                None => tail = Some(self.boxed(e)),
+            }
+        }
+        Block { stmts, tail }
+    }
+}

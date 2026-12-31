@@ -360,7 +360,7 @@ struct Builder {
     locals: Vec<HashMap<String, ValueId>>,
     iterator_items: HashMap<String, IteratorInfo>,
     record_fields: HashMap<String, Vec<(String, Ty)>>,
-    record_generics: HashMap<String, Vec<String>>,
+    type_generics: HashMap<String, Vec<String>>,
     enum_variants: HashMap<(String, String), Vec<(Option<String>, Ty)>>,
     function_globals: HashMap<ValueId, String>,
     break_targets: Vec<(BlockId, BlockId, usize)>,
@@ -376,7 +376,7 @@ impl Builder {
         function: &HirFunction,
         iterator_items: &HashMap<String, IteratorInfo>,
         record_fields: &HashMap<String, Vec<(String, Ty)>>,
-        record_generics: &HashMap<String, Vec<String>>,
+        type_generics: &HashMap<String, Vec<String>>,
         enum_variants: &HashMap<(String, String), Vec<(Option<String>, Ty)>>,
     ) -> Self {
         let entry = IrBlock {
@@ -404,7 +404,7 @@ impl Builder {
             locals: vec![HashMap::new()],
             iterator_items: iterator_items.clone(),
             record_fields: record_fields.clone(),
-            record_generics: record_generics.clone(),
+            type_generics: type_generics.clone(),
             enum_variants: enum_variants.clone(),
             function_globals: HashMap::new(),
             break_targets: Vec::new(),
@@ -617,7 +617,7 @@ impl Builder {
             &child,
             &self.iterator_items,
             &self.record_fields,
-            &self.record_generics,
+            &self.type_generics,
             &self.enum_variants,
         );
         self.function.closures.push(IrClosure {
@@ -723,7 +723,7 @@ impl Builder {
             _ => return None,
         };
         let declared = self.record_fields.get(name)?;
-        let generic_names = self.record_generics.get(name).cloned().unwrap_or_default();
+        let generic_names = self.type_generics.get(name).cloned().unwrap_or_default();
         if generic_names.len() != args.len() {
             return declared
                 .iter()
@@ -737,25 +737,42 @@ impl Builder {
         declared
             .iter()
             .find(|(declared_name, _)| declared_name == field)
-            .map(|(_, ty)| substitute_record_generics(ty.clone(), &substitutions))
+            .map(|(_, ty)| substitute_type_generics(ty.clone(), &substitutions))
     }
 
-    /// Returns metadata for a plain, non-generic enum variant.  The IR slice
-    /// only uses this for by-value enum fields, so a missing entry keeps the
-    /// function on the established HIR/AST fallback.
-    fn enum_variant_fields(&self, ty: &Ty, variant: &str) -> Option<&Vec<(Option<String>, Ty)>> {
-        let Ty::Named(enum_name) = ty else {
-            return None;
+    /// The fields of a variant of a declared enum, with the types that they have in `ty` when it is an instance of a
+    /// generic one. The IR slice only uses this for by-value enum fields, so a missing entry keeps the function on the
+    /// established HIR/AST fallback.
+    fn enum_variant_fields(&self, ty: &Ty, variant: &str) -> Option<Vec<(Option<String>, Ty)>> {
+        let (name, args) = match ty {
+            Ty::Named(name) => (name, &[][..]),
+            Ty::Applied(name, args) => (name, args.as_slice()),
+            _ => return None,
         };
-        self.enum_variants
-            .get(&(enum_name.clone(), variant.to_string()))
+        let declared = self
+            .enum_variants
+            .get(&(name.clone(), variant.to_string()))?;
+        let generics = self.type_generics.get(name).map_or(&[][..], Vec::as_slice);
+        if generics.len() != args.len() {
+            return None;
+        }
+        let substitutions = generics.iter().cloned().zip(args.iter().cloned()).collect();
+        Some(
+            declared
+                .iter()
+                .map(|(field, ty)| {
+                    let ty = substitute_type_generics(ty.clone(), &substitutions);
+                    (field.clone(), ty)
+                })
+                .collect(),
+        )
     }
 
     fn enum_field_type(&self, ty: &Ty, variant: &str, index: usize) -> Option<Ty> {
         let result = self
             .enum_variant_fields(ty, variant)
-            .and_then(|fields| fields.get(index))
-            .map(|(_, field_ty)| field_ty.clone());
+            .and_then(|fields| fields.into_iter().nth(index))
+            .map(|(_, field_ty)| field_ty);
         result
     }
 
@@ -841,7 +858,7 @@ impl Builder {
             Pattern::Variant(name, fields) => match self.enum_variant_fields(ty, name) {
                 Some(declared) => fields.iter().enumerate().all(|(index, (field, part))| {
                     declared
-                        .get(field_position(declared, field, index))
+                        .get(field_position(&declared, field, index))
                         .is_some_and(|(_, field_ty)| {
                             accepts_any_value(part)
                                 || (self.is_declared_enum(field_ty)
@@ -855,7 +872,8 @@ impl Builder {
     }
 
     fn is_declared_enum(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Named(name) if self.enum_variants.keys().any(|(owner, _)| owner == name))
+        matches!(ty, Ty::Named(name) | Ty::Applied(name, _)
+            if self.enum_variants.keys().any(|(owner, _)| owner == name))
     }
 
     /// Collect discriminant tests for nested plain enum patterns.  Payloads
@@ -882,7 +900,7 @@ impl Builder {
                 };
                 tests.push((path.clone(), name.clone()));
                 for (index, (field, subpattern)) in fields.iter().enumerate() {
-                    let index = field_position(variant_fields, field, index);
+                    let index = field_position(&variant_fields, field, index);
                     let Some((_, field_ty)) = variant_fields.get(index) else {
                         return;
                     };
@@ -2384,12 +2402,7 @@ impl Builder {
                 let plain_enum = self
                     .known_value_type(subject)
                     .and_then(|subject_ty| self.pattern_path_type(subject_ty, &path))
-                    .is_some_and(|current_ty| {
-                        matches!(current_ty, Ty::Named(ref name) if self
-                            .enum_variants
-                            .keys()
-                            .any(|(enum_name, _)| enum_name == name))
-                    });
+                    .is_some_and(|current_ty| self.is_declared_enum(&current_ty));
                 let result_variant = if path.is_empty() {
                     matches!(
                         self.known_value_type(subject),
@@ -2405,7 +2418,7 @@ impl Builder {
                 let declared = self
                     .known_value_type(subject)
                     .and_then(|subject_ty| self.pattern_path_type(subject_ty, &path))
-                    .and_then(|ty| self.enum_variant_fields(&ty, pattern_variant).cloned())
+                    .and_then(|ty| self.enum_variant_fields(&ty, pattern_variant))
                     .unwrap_or_default();
                 for (index, (field, subpattern)) in fields.iter().enumerate() {
                     let index = field_position(&declared, field, index);
@@ -2756,8 +2769,17 @@ impl Builder {
             HirKind::If(condition, then_block, else_block) => {
                 self.lower_if(condition, then_block, else_block.as_ref(), &expression.ty)
             }
-            HirKind::Block(block) | HirKind::Loop(block) => {
-                self.lower_block(block).unwrap_or_else(|| self.unit())
+            HirKind::Block(block) => self.lower_block(block).unwrap_or_else(|| self.unit()),
+            // Native code gets its loops from `native_forms`, as a `while`.
+            HirKind::Loop(_) => {
+                let dst = self.fresh();
+                self.emit(IrInstr::Opaque {
+                    dst: Some(dst),
+                    op: "loop".to_string(),
+                    inputs: Vec::new(),
+                    ty: expression.ty.clone(),
+                });
+                dst
             }
             HirKind::Lambda(lambda) => self.lower_lambda(expression, lambda),
             HirKind::List(values) | HirKind::Set(values) => {
@@ -3143,27 +3165,27 @@ fn assigned_in(text: &str, name: &str) -> bool {
     text.contains(&format!("Assign {{ name: {name:?}"))
 }
 
-fn substitute_record_generics(ty: Ty, substitutions: &HashMap<String, Ty>) -> Ty {
+fn substitute_type_generics(ty: Ty, substitutions: &HashMap<String, Ty>) -> Ty {
     match ty {
         Ty::Named(name) => substitutions.get(&name).cloned().unwrap_or(Ty::Named(name)),
-        Ty::List(inner) => Ty::List(Box::new(substitute_record_generics(*inner, substitutions))),
+        Ty::List(inner) => Ty::List(Box::new(substitute_type_generics(*inner, substitutions))),
         Ty::Map(key, value) => Ty::Map(
-            Box::new(substitute_record_generics(*key, substitutions)),
-            Box::new(substitute_record_generics(*value, substitutions)),
+            Box::new(substitute_type_generics(*key, substitutions)),
+            Box::new(substitute_type_generics(*value, substitutions)),
         ),
-        Ty::Set(inner) => Ty::Set(Box::new(substitute_record_generics(*inner, substitutions))),
+        Ty::Set(inner) => Ty::Set(Box::new(substitute_type_generics(*inner, substitutions))),
         Ty::Applied(name, args) => Ty::Applied(
             name,
             args.into_iter()
-                .map(|arg| substitute_record_generics(arg, substitutions))
+                .map(|arg| substitute_type_generics(arg, substitutions))
                 .collect(),
         ),
         Ty::Fn(params, ret) => Ty::Fn(
             params
                 .into_iter()
-                .map(|param| substitute_record_generics(param, substitutions))
+                .map(|param| substitute_type_generics(param, substitutions))
                 .collect(),
-            Box::new(substitute_record_generics(*ret, substitutions)),
+            Box::new(substitute_type_generics(*ret, substitutions)),
         ),
         other => other,
     }
@@ -3179,7 +3201,7 @@ pub fn lower(program: &HirProgram) -> IrProgram {
                     function,
                     &program.iterator_items,
                     &program.record_fields,
-                    &program.record_generics,
+                    &program.type_generics,
                     &program.enum_variants,
                 )
             })
@@ -3191,14 +3213,14 @@ fn lower_function(
     function: &HirFunction,
     iterator_items: &HashMap<String, IteratorInfo>,
     record_fields: &HashMap<String, Vec<(String, Ty)>>,
-    record_generics: &HashMap<String, Vec<String>>,
+    type_generics: &HashMap<String, Vec<String>>,
     enum_variants: &HashMap<(String, String), Vec<(Option<String>, Ty)>>,
 ) -> IrFunction {
     let mut builder = Builder::new(
         function,
         iterator_items,
         record_fields,
-        record_generics,
+        type_generics,
         enum_variants,
     );
     for (index, (name, ty)) in function.params.iter().enumerate() {
@@ -3892,7 +3914,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
         program.functions[0]
@@ -3947,7 +3969,7 @@ mod effect_verifier_tests {
             arities: HashMap::new(),
             iterator_items: HashMap::new(),
             record_fields: HashMap::new(),
-            record_generics: HashMap::new(),
+            type_generics: HashMap::new(),
             enum_variants: HashMap::new(),
         };
         let ir = lower(&program);
