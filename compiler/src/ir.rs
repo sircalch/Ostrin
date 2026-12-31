@@ -311,6 +311,17 @@ pub enum IrInstr {
         inputs: Vec<ValueId>,
         ty: Ty,
     },
+    /// Reads a variable of the function, made by `scalar_records` for a field of a local record.
+    LocalGet {
+        dst: ValueId,
+        slot: usize,
+        ty: Ty,
+    },
+    LocalSet {
+        slot: usize,
+        value: ValueId,
+        ty: Ty,
+    },
     Retain {
         value: ValueId,
     },
@@ -3103,7 +3114,7 @@ impl Builder {
     }
 }
 
-fn defined_value_type(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
+pub fn defined_value_type(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
     match instruction {
         IrInstr::Param { dst, ty, .. }
         | IrInstr::Const { dst, ty, .. }
@@ -3126,6 +3137,7 @@ fn defined_value_type(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
         | IrInstr::ChannelNew { dst, ty, .. }
         | IrInstr::ChannelReceive { dst, ty, .. }
         | IrInstr::TaskJoin { dst, ty, .. }
+        | IrInstr::LocalGet { dst, ty, .. }
         | IrInstr::Phi { dst, ty, .. } => Some((*dst, ty.clone())),
         IrInstr::PatternTest { dst, .. }
         | IrInstr::TryCheck { dst, .. }
@@ -3146,6 +3158,7 @@ fn defined_value_type(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
             dst: Some(dst), ty, ..
         } => Some((*dst, ty.clone())),
         IrInstr::StoreLocal { .. }
+        | IrInstr::LocalSet { .. }
         | IrInstr::FieldStore { .. }
         | IrInstr::Call { dst: None, .. }
         | IrInstr::ClosureCall { dst: None, .. }
@@ -4121,6 +4134,8 @@ fn display_instruction(instruction: &IrInstr) -> String {
         IrInstr::Opaque {
             dst, op, inputs, ..
         } => format!("{}opaque {op}({})", result_prefix(*dst), value_list(inputs)),
+        IrInstr::LocalGet { dst, slot, .. } => format!("%{dst} = local {slot}"),
+        IrInstr::LocalSet { slot, value, .. } => format!("local {slot} <- %{value}"),
         IrInstr::Retain { value } => format!("retain %{value}"),
         IrInstr::Release { value } => format!("release %{value}"),
     }

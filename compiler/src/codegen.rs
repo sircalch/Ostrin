@@ -9626,7 +9626,10 @@ impl<'a> Codegen<'a> {
             self.define(name, ty.clone());
         }
         self.lambda_depth += 1;
+        // Its locals are released at the end of each step.
+        let saved_owned = self.enter_owned_context();
         let result = self.gen_block_expr(body);
+        self.leave_owned_context(saved_owned);
         self.lambda_depth -= 1;
         self.pop_scope();
         result
@@ -10779,6 +10782,27 @@ fn generate_named(
     Ok((source, report))
 }
 
+/// The improved functions by name, with their ownership operations; the ones that cannot have them are left out.
+fn without_local_records(
+    functions: Vec<crate::ir::IrFunction>,
+) -> HashMap<String, crate::ir::IrFunction> {
+    let program = crate::ir::IrProgram { functions };
+    let (program, summary) = crate::ownership::lower_linear(&program);
+    program
+        .functions
+        .into_iter()
+        .filter(|function| !summary.unresolved_functions.contains(&function.name))
+        .map(|function| (function.name.clone(), function))
+        .collect()
+}
+
+fn uses_weak_references(checked: &crate::typeck::TypedProgram) -> bool {
+    fn weak(ty: &crate::types::Ty) -> bool {
+        matches!(ty, crate::types::Ty::Applied(name, _) if name == "Weak")
+    }
+    checked.expr_types.values().any(weak)
+}
+
 fn generate_impl(
     items: &[Item],
     typed: &crate::typeck::TypedProgram,
@@ -10788,6 +10812,11 @@ fn generate_impl(
     native_threads: bool,
 ) -> Result<(String, NativeTypeReport), String> {
     crate::cancel_cleanup::prepare(items);
+    let names = items.iter().filter_map(|item| match item {
+        Item::Function(function) => Some(function.name.clone()),
+        _ => None,
+    });
+    crate::ownership::note_program_functions(names.collect());
     let checked = typed;
     let typed = Some(checked);
     let checker_types = typed.map(|t| &t.expr_types);
@@ -11157,6 +11186,22 @@ fn generate_impl(
     // return None in ensure_hir_generic_method_instance, preserving the
     // established fallback for unit-aware plotting and other ownership
     // sensitive methods.
+    // Nothing in a program can tell two equal records of these types apart: no field changes, and no weak reference.
+    let frozen_records: HashSet<String> = if uses_weak_references(checked) {
+        HashSet::new()
+    } else {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Record(record) if record.fields.iter().all(|field| !field.is_mut) => {
+                    Some(record.name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut ir_improved: HashMap<String, crate::ir::IrFunction> = HashMap::new();
+    let mut ir_library = crate::scalar_records::Library::new();
     if let Some(program) = hir.as_mut() {
         for function in &mut program.functions {
             if !non_generic_function_names.contains(&function.name) {
@@ -11175,7 +11220,13 @@ fn generate_impl(
             crate::hir::resolve_generic_calls(function, &mut resolver);
         }
         codegen.flush_instances()?;
-        let (resolved, summary) = crate::ownership::lower_linear(&crate::ir::lower(program));
+        let lowered = crate::ir::lower(program);
+        if !codegen.track_moves {
+            let (improved, library) = crate::scalar_records::optimize(&lowered, &frozen_records);
+            ir_improved = without_local_records(improved);
+            ir_library = library;
+        }
+        let (resolved, summary) = crate::ownership::lower_linear(&lowered);
         ir = Some(resolved);
         ir_unresolved = summary.unresolved_functions;
         ir_functions = ir
@@ -11508,31 +11559,36 @@ fn generate_impl(
                 .iter()
                 .find(|function| function.name == f.name && !ir_unresolved.contains(&function.name))
                 .and_then(|function| {
-                    crate::ir_c::generate_with_dyn_metadata(
-                        function,
-                        &ir_functions,
-                        &ir_methods,
-                        &ir_records,
-                        &ir_variants,
-                        &ir_dyn_methods,
-                        &ir_dyn_implementations,
-                        &mut |request, left, right, ty| {
-                            let ctype = codegen.ty_to_ctype(ty)?;
-                            match request {
-                                crate::ir_c::HelperRequest::Show => {
-                                    codegen.show_expr(left, &ctype).ok()
+                    let improved = ir_improved.get(&function.name);
+                    let generated = improved.into_iter().chain([function]).find_map(|function| {
+                        crate::ir_c::generate_with_dyn_metadata(
+                            function,
+                            &ir_functions,
+                            &ir_methods,
+                            &ir_records,
+                            &ir_variants,
+                            &ir_dyn_methods,
+                            &ir_dyn_implementations,
+                            &mut |request, left, right, ty| {
+                                let ctype = codegen.ty_to_ctype(ty)?;
+                                match request {
+                                    crate::ir_c::HelperRequest::Show => {
+                                        codegen.show_expr(left, &ctype).ok()
+                                    }
+                                    crate::ir_c::HelperRequest::Equality => {
+                                        codegen.eq_expr(left, right, &ctype).ok()
+                                    }
+                                    crate::ir_c::HelperRequest::Ordering => {
+                                        codegen.cmp_expr(left, right, &ctype).ok()
+                                    }
+                                    crate::ir_c::HelperRequest::Hash => {
+                                        codegen.hash_expr(left, &ctype)
+                                    }
                                 }
-                                crate::ir_c::HelperRequest::Equality => {
-                                    codegen.eq_expr(left, right, &ctype).ok()
-                                }
-                                crate::ir_c::HelperRequest::Ordering => {
-                                    codegen.cmp_expr(left, right, &ctype).ok()
-                                }
-                                crate::ir_c::HelperRequest::Hash => codegen.hash_expr(left, &ctype),
-                            }
-                        },
-                    )
-                    .map(|generated| {
+                            },
+                        )
+                    });
+                    generated.map(|generated| {
                         for declaration in generated.declarations {
                             ir_helper_prototypes.push(declaration);
                         }
@@ -11647,31 +11703,36 @@ fn generate_impl(
                 .iter()
                 .find(|function| function.name == wanted && !ir_unresolved.contains(&function.name))
                 .and_then(|function| {
-                    crate::ir_c::generate_with_dyn_metadata(
-                        function,
-                        &ir_functions,
-                        &ir_methods,
-                        &ir_records,
-                        &ir_variants,
-                        &ir_dyn_methods,
-                        &ir_dyn_implementations,
-                        &mut |request, left, right, ty| {
-                            let ctype = codegen.ty_to_ctype(ty)?;
-                            match request {
-                                crate::ir_c::HelperRequest::Show => {
-                                    codegen.show_expr(left, &ctype).ok()
+                    let improved = ir_improved.get(&function.name);
+                    let generated = improved.into_iter().chain([function]).find_map(|function| {
+                        crate::ir_c::generate_with_dyn_metadata(
+                            function,
+                            &ir_functions,
+                            &ir_methods,
+                            &ir_records,
+                            &ir_variants,
+                            &ir_dyn_methods,
+                            &ir_dyn_implementations,
+                            &mut |request, left, right, ty| {
+                                let ctype = codegen.ty_to_ctype(ty)?;
+                                match request {
+                                    crate::ir_c::HelperRequest::Show => {
+                                        codegen.show_expr(left, &ctype).ok()
+                                    }
+                                    crate::ir_c::HelperRequest::Equality => {
+                                        codegen.eq_expr(left, right, &ctype).ok()
+                                    }
+                                    crate::ir_c::HelperRequest::Ordering => {
+                                        codegen.cmp_expr(left, right, &ctype).ok()
+                                    }
+                                    crate::ir_c::HelperRequest::Hash => {
+                                        codegen.hash_expr(left, &ctype)
+                                    }
                                 }
-                                crate::ir_c::HelperRequest::Equality => {
-                                    codegen.eq_expr(left, right, &ctype).ok()
-                                }
-                                crate::ir_c::HelperRequest::Ordering => {
-                                    codegen.cmp_expr(left, right, &ctype).ok()
-                                }
-                                crate::ir_c::HelperRequest::Hash => codegen.hash_expr(left, &ctype),
-                            }
-                        },
-                    )
-                    .map(|generated| {
+                            },
+                        )
+                    });
+                    generated.map(|generated| {
                         for declaration in generated.declarations {
                             ir_helper_prototypes.push(declaration);
                         }
@@ -12487,8 +12548,12 @@ fn generate_impl(
                         .map(|program| program.enum_variants.clone())
                         .unwrap_or_default(),
                 };
-                let (program, summary) =
-                    crate::ownership::lower_linear(&crate::ir::lower(&program));
+                let lowered = crate::ir::lower(&program);
+                let improved = lowered.functions.first().and_then(|function| {
+                    crate::scalar_records::optimize_one(function, &ir_library, &frozen_records)
+                });
+                let improved = without_local_records(improved.into_iter().collect());
+                let (program, summary) = crate::ownership::lower_linear(&lowered);
                 if summary.unresolved_functions.contains(&job.c_name) {
                     return None;
                 }
@@ -12503,30 +12568,32 @@ fn generate_impl(
                 );
                 known_functions.insert(job.c_name.clone(), job.c_name.clone());
                 codegen.add_record_fields(&mut ir_records);
-                let generated = crate::ir_c::generate_with_dyn_metadata(
-                    &function,
-                    &known_functions,
-                    &ir_methods,
-                    &ir_records,
-                    &ir_variants,
-                    &ir_dyn_methods,
-                    &ir_dyn_implementations,
-                    &mut |request, left, right, ty| {
-                        let ctype = codegen.ty_to_ctype(ty)?;
-                        match request {
-                            crate::ir_c::HelperRequest::Show => {
-                                codegen.show_expr(left, &ctype).ok()
+                let generated = improved.values().chain([&function]).find_map(|function| {
+                    crate::ir_c::generate_with_dyn_metadata(
+                        function,
+                        &known_functions,
+                        &ir_methods,
+                        &ir_records,
+                        &ir_variants,
+                        &ir_dyn_methods,
+                        &ir_dyn_implementations,
+                        &mut |request, left, right, ty| {
+                            let ctype = codegen.ty_to_ctype(ty)?;
+                            match request {
+                                crate::ir_c::HelperRequest::Show => {
+                                    codegen.show_expr(left, &ctype).ok()
+                                }
+                                crate::ir_c::HelperRequest::Equality => {
+                                    codegen.eq_expr(left, right, &ctype).ok()
+                                }
+                                crate::ir_c::HelperRequest::Ordering => {
+                                    codegen.cmp_expr(left, right, &ctype).ok()
+                                }
+                                crate::ir_c::HelperRequest::Hash => codegen.hash_expr(left, &ctype),
                             }
-                            crate::ir_c::HelperRequest::Equality => {
-                                codegen.eq_expr(left, right, &ctype).ok()
-                            }
-                            crate::ir_c::HelperRequest::Ordering => {
-                                codegen.cmp_expr(left, right, &ctype).ok()
-                            }
-                            crate::ir_c::HelperRequest::Hash => codegen.hash_expr(left, &ctype),
-                        }
-                    },
-                );
+                        },
+                    )
+                });
                 generated.map(|generated| {
                     for declaration in generated.declarations {
                         ir_helper_prototypes.push(declaration);

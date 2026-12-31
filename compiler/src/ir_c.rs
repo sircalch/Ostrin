@@ -1162,6 +1162,7 @@ fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
         | IrInstr::ChannelNew { dst, ty, .. }
         | IrInstr::ChannelReceive { dst, ty, .. }
         | IrInstr::TaskJoin { dst, ty, .. }
+        | IrInstr::LocalGet { dst, ty, .. }
         | IrInstr::Phi { dst, ty, .. } => Some((*dst, ty.clone())),
         IrInstr::PatternTest { dst, .. }
         | IrInstr::TryCheck { dst, .. }
@@ -1182,6 +1183,7 @@ fn defined_value(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
             dst: Some(dst), ty, ..
         } => Some((*dst, ty.clone())),
         IrInstr::StoreLocal { .. }
+        | IrInstr::LocalSet { .. }
         | IrInstr::FieldStore { .. }
         | IrInstr::Call { dst: None, .. }
         | IrInstr::ClosureCall { dst: None, .. }
@@ -2290,6 +2292,15 @@ fn emit_instruction(
             ));
         }
         IrInstr::StoreLocal { .. } => {}
+        IrInstr::LocalGet { dst, slot, .. } => {
+            out.push_str(&format!("    {} = __ir_s{slot};\n", value_name(*dst)));
+        }
+        IrInstr::LocalSet { slot, value, .. } => {
+            out.push_str(&format!(
+                "    __ir_s{slot} = {};\n",
+                value_code(values, *value)?
+            ));
+        }
         IrInstr::Unary {
             dst,
             op,
@@ -5776,7 +5787,7 @@ fn emit_region_terminator(
 fn used_values(instruction: &IrInstr) -> Vec<ValueId> {
     match instruction {
         IrInstr::Move { source, .. } | IrInstr::DynBox { source, .. } => vec![*source],
-        IrInstr::StoreLocal { value, .. } => vec![*value],
+        IrInstr::StoreLocal { value, .. } | IrInstr::LocalSet { value, .. } => vec![*value],
         IrInstr::Unary { operand, .. } => vec![*operand],
         IrInstr::Binary { left, right, .. } => vec![*left, *right],
         IrInstr::Call { args, .. } => args.clone(),
@@ -5811,7 +5822,10 @@ fn used_values(instruction: &IrInstr) -> Vec<ValueId> {
         IrInstr::Phi { incoming, .. } => incoming.iter().map(|(_, value)| *value).collect(),
         IrInstr::Opaque { inputs, .. } => inputs.clone(),
         IrInstr::Retain { value } | IrInstr::Release { value } => vec![*value],
-        IrInstr::Param { .. } | IrInstr::Const { .. } | IrInstr::Global { .. } => Vec::new(),
+        IrInstr::Param { .. }
+        | IrInstr::Const { .. }
+        | IrInstr::Global { .. }
+        | IrInstr::LocalGet { .. } => Vec::new(),
     }
 }
 
@@ -6510,6 +6524,21 @@ pub fn generate_with_dyn_metadata(
             "    {} {};\n",
             c_type(&ty, records).ok()?,
             value_name(value)
+        ));
+    }
+    let slots: std::collections::BTreeMap<usize, &Ty> = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            IrInstr::LocalSet { slot, ty, .. } => Some((*slot, ty)),
+            _ => None,
+        })
+        .collect();
+    for (slot, ty) in slots {
+        out.push_str(&format!(
+            "    {} __ir_s{slot};\n",
+            c_type(ty, records).ok()?
         ));
     }
     out.push_str(&format!("    goto {};\n", block_label(function.entry)));
