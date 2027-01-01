@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{BinOp, RangeKind, UnaryOp};
+use crate::ast::{BinOp, IntKind, RangeKind, UnaryOp};
 use crate::ir::{
     BlockId, IrFunction, IrInstr, IrScalarPattern, IrScalarValue, IrTerminator, ValueId,
 };
@@ -1914,6 +1914,7 @@ fn print_code(value: &str, ty: &Ty) -> Bail<String> {
         Ty::Sized(kind) if kind.is_signed() => {
             format!("printf(\"%lld\\n\", (long long)({value}))")
         }
+        Ty::Sized(IntKind::Char) => format!("ostrin_print_char({value})"),
         Ty::Sized(_) => format!("printf(\"%llu\\n\", (unsigned long long)({value}))"),
         Ty::Bool => format!("printf(\"%s\\n\", (({value}) ? \"true\" : \"false\"))"),
         Ty::String => format!("printf(\"%s\\n\", {value})"),
@@ -3099,7 +3100,10 @@ fn emit_instruction(
                         _ => return Err(()),
                     }
                 }
-                Ty::Sized(_) => match (method.as_str(), args.as_slice(), ty) {
+                Ty::Sized(kind) => match (method.as_str(), args.as_slice(), ty) {
+                    ("to_string", [], Ty::String) if kind == IntKind::Char => {
+                        format!("ostrin_char_to_string({receiver})")
+                    }
                     ("to_string", [], Ty::String) => {
                         format!("ostrin_uint_to_string({receiver})")
                     }
@@ -3216,9 +3220,15 @@ fn emit_instruction(
                         ("lines", [], Ty::List(element)) if **element == Ty::String => format!(
                             "({{ int64_t __ostrin_lines_count; const char** __ostrin_lines_items = ostrin_s_lines({receiver}, &__ostrin_lines_count); List_String* __ostrin_lines_result = List_String_new_from_array(__ostrin_lines_items, __ostrin_lines_count); for (int64_t __ostrin_lines_i = 0; __ostrin_lines_i < __ostrin_lines_count; __ostrin_lines_i++) ostrin_release((void*)__ostrin_lines_items[__ostrin_lines_i]); ostrin_free((void*)__ostrin_lines_items); __ostrin_lines_result; }})"
                         ),
-                        ("chars", [], Ty::List(element)) if **element == Ty::String => format!(
-                            "({{ int64_t __ostrin_chars_count; const char** __ostrin_chars_items = ostrin_s_chars({receiver}, &__ostrin_chars_count); List_String* __ostrin_chars_result = List_String_new_from_array(__ostrin_chars_items, __ostrin_chars_count); for (int64_t __ostrin_chars_i = 0; __ostrin_chars_i < __ostrin_chars_count; __ostrin_chars_i++) ostrin_release((void*)__ostrin_chars_items[__ostrin_chars_i]); ostrin_free((void*)__ostrin_chars_items); __ostrin_chars_result; }})"
-                        ),
+                        ("chars", [], Ty::List(element))
+                            if **element == Ty::Sized(IntKind::Char) =>
+                        {
+                            crate::codegen::chars_code(
+                                "List_ostrin_Char",
+                                &receiver,
+                                ["__ostrin_count", "__ostrin_items", "__ostrin_chars"],
+                            )
+                        }
                         ("to_int", [], Ty::Applied(name, args))
                             if name == "Result" && args == &vec![Ty::Int, Ty::String] => parse_int_result_code(&receiver),
                         ("to_float", [], Ty::Applied(name, args))
@@ -3287,12 +3297,20 @@ fn emit_instruction(
                             }
                             "join"
                                 if args.len() == 1
-                                    && *element == Ty::String
+                                    && matches!(
+                                        *element,
+                                        Ty::String | Ty::Sized(IntKind::Char)
+                                    )
                                     && *ty == Ty::String
                                     && value_ty(values, args[0])? == Ty::String =>
                             {
+                                let join = if *element == Ty::String {
+                                    "ostrin_s_join"
+                                } else {
+                                    "ostrin_s_join_chars"
+                                };
                                 format!(
-                                    "ostrin_s_join({receiver}->items, {receiver}->length, {})",
+                                    "{join}({receiver}->items, {receiver}->length, {})",
                                     value_code(values, args[0])?
                                 )
                             }
@@ -3902,6 +3920,7 @@ fn emit_instruction(
                 let arg_ty = value_ty(values, args[0])?;
                 let hash = match arg_ty {
                     Ty::String => format!("ostrin_hash_string({})", codes[0]),
+                    Ty::Sized(IntKind::Char) => format!("ostrin_hash_char({})", codes[0]),
                     Ty::Int | Ty::Bool | Ty::Sized(_) => {
                         format!("ostrin_hash_u64((uint64_t)({}))", codes[0])
                     }

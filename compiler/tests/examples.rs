@@ -31769,3 +31769,164 @@ fn main() -> Void {
         assert!(message.contains(expected), "no {expected:?} in {message}");
     }
 }
+
+#[test]
+fn letters_are_numbers_in_native_programs() {
+    assert_every_emitter_agrees(
+        "letters_are_numbers_in_native_programs_c1",
+        r#"enum Token {
+    Letter(Char)
+    End
+}
+record Cell: Eq, Hash, Ord {
+    mark: Char
+    n: Int
+}
+trait Show { fn show(self) -> String }
+impl Show for Char { fn show(self) -> String { "c" + self.to_string() } }
+impl Show for String { fn show(self) -> String { "s" + self } }
+impl<T: Show> Show for List<T> { fn show(self) -> String { self.map(fn(x) { x.show() }).join(",") } }
+fn kind(c: Char) -> String {
+    match c {
+        'a' to 'f' => "low",
+        'ñ' => "wide",
+        _ => "other",
+    }
+}
+fn same<T>(x: T) -> T { x }
+fn main() -> Void {
+    print('a'.show() + "b".show() + ['x', 'ñ'].show() + ["p", "q"].show())
+    for c in "aZ9 ñ€😀".chars() { print("${c} ${c.codepoint()} ${c.is_digit()} ${c.is_whitespace()} ${kind(c)} ${hash(c) == hash(c.to_string())}") }
+    print(same('😀'))
+    print(Cell { mark: 'z', n: 1 })
+    print(Cell { mark: 'z', n: 1 } == Cell { mark: 'z', n: 1 })
+    print(Cell { mark: 'b', n: 1 } < Cell { mark: 'ñ', n: 0 })
+    print([Letter('k'), End])
+    print(Some('ñ'))
+    print("cab😀".chars().sorted())
+    print("hello".chars().sorted().join(""))
+    print("hello".chars().reversed().join("-"))
+    print("hello".chars().filter(fn(c) { c != 'l' }).map(fn(c) { c.to_string() + "!" }))
+    print("hello".chars().max())
+    print("hello".chars().contains('e'))
+    print("hello".chars().index_of('l'))
+    mut m = Map<Char, List<Char>>()
+    for c in "abca".chars() { mut l = m.get_or(c, List<Char>())
+        l.push(c)
+        m.set(c, l) }
+    print(m)
+    print("aab".chars().to_set().count())
+    for c in "\u{8}\t\n\u{b}\u{c}\r\u{e} a\u{7f}\u{85}\u{a0}".chars() { print("${c.codepoint()} ${c.is_whitespace()}") }
+}
+"#,
+        r#"casbcx,cñsp,sq
+a 97 false false low true
+Z 90 false false other true
+9 57 true false other true
+  32 false true other true
+ñ 241 false false wide true
+€ 8364 false false other true
+😀 128512 false false other true
+😀
+Cell { mark: z, n: 1 }
+true
+true
+[Letter(k), End]
+Some(ñ)
+[a, b, c, 😀]
+ehllo
+o-l-l-e-h
+[h!, e!, o!]
+Some(o)
+true
+Some(2)
+[a: [a, a], b: [b], c: [c]]
+2
+8 false
+9 true
+10 true
+11 false
+12 true
+13 true
+14 false
+32 true
+97 false
+127 false
+133 false
+160 false
+"#,
+    );
+    assert_every_emitter_agrees(
+        "letters_are_numbers_in_native_programs_c2",
+        r#"fn main() -> Void {
+    ch = channel<Char>(3)
+    t = spawn { for c in "añ€".chars() { ch.send(c) }
+        ch.close() }
+    mut going = true
+    while going {
+        match ch.receive() {
+            Some(c) => { print(c) },
+            None => { going = false },
+        }
+    }
+    t.join()
+    f = fn(c) { if c == 'a' { 'b' } else { c } }
+    print("banana".chars().map(f).join(""))
+    r: Result<Char, String> = Ok('x')
+    print(r.unwrap())
+    o: Option<Char> = None
+    print(o.unwrap_or('?'))
+    print("${['a', 'b']} ${Some('c')}")
+    mut xs = ['a']
+    xs.push('b')
+    xs[0] = 'z'
+    print(xs)
+    print(xs == ['z', 'b'])
+    print('a' < 'b' and 'é' > 'z')
+    print(["x": 'y'])
+    print('a'.to_string() + "b")
+}
+"#,
+        r#"a
+ñ
+€
+bbnbnb
+x
+?
+[a, b] Some(c)
+[z, b]
+true
+true
+[x: y]
+ab
+"#,
+    );
+    assert_every_emitter_agrees(
+        "letters_are_numbers_in_native_programs_i3",
+        r#"trait Show { fn show(self) -> String }
+impl Show for Int { fn show(self) -> String { "int ${self}" } }
+impl Show for String { fn show(self) -> String { "<" + self + ">" } }
+impl Show for Bool { fn show(self) -> String { if self { "yes" } else { "no" } } }
+impl Show for Float { fn show(self) -> String { "f" } }
+impl Show for Char { fn show(self) -> String { "c" + self.to_string() } }
+fn twice<T: Show>(x: T) -> String { x.show() + x.show() }
+fn main() -> Void {
+    print(3.show())
+    print("a".show())
+    print(true.show())
+    print(twice(4))
+    print(twice("b"))
+    print(twice('q'))
+    print((1.5).show())
+}
+"#,
+        r#"int 3
+<a>
+yes
+int 4int 4
+<b><b>
+cqcq
+f
+"#,
+    );
+}

@@ -106,7 +106,7 @@ struct ConcreteMethod {
 
 pub struct Checker {
     /// Set for the native backend's second pass, where every `Char` has become a one-character `String`.
-    pub chars_as_strings: bool,
+    pub chars_as_code_points: bool,
     functions: HashMap<String, FnSig>,
     traits: HashMap<String, TraitDecl>,
     implementations: Vec<ImplDecl>,
@@ -261,7 +261,7 @@ impl Checker {
             }
         }
         Checker {
-            chars_as_strings: false,
+            chars_as_code_points: false,
             functions: HashMap::new(),
             traits: HashMap::new(),
             implementations: Vec::new(),
@@ -1960,7 +1960,9 @@ impl Checker {
             "replace" => (vec![Ty::String, Ty::String], Ty::String),
             "split" => (vec![Ty::String], list_of_strings),
             "lines" => (vec![], list_of_strings),
-            "chars" if self.chars_as_strings => (vec![], list_of_strings),
+            "chars" if self.chars_as_code_points => {
+                (vec![], Ty::List(Box::new(Ty::Sized(IntKind::Char))))
+            }
             "chars" => (vec![], Ty::List(Box::new(Ty::Char))),
             "to_int" => (vec![], result_of(Ty::Int)),
             "to_float" => (vec![], result_of(Ty::Float)),
@@ -7181,8 +7183,8 @@ pub(crate) fn is_core_method(type_name: &str, method: &str) -> bool {
             "map_err",
             "then",
         ],
-        "Int" | "Float" | "Float32" | "Bool" | "Char" | "Int8" | "Int16" | "Int32" | "UInt8"
-        | "UInt16" | "UInt32" | "UInt64" => &[],
+        CODE_POINT_TYPE | "Int" | "Float" | "Float32" | "Bool" | "Char" | "Int8" | "Int16"
+        | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64" => &[],
         _ => return false,
     };
     method == "to_string" || names.contains(&method)
@@ -7382,7 +7384,9 @@ fn collection_method_expected_args(
             Box::new(Ty::Unknown),
         )]),
         (Ty::List(element), "set") => Some(vec![Ty::Int, (**element).clone()]),
-        (Ty::List(element), "join") if matches!(**element, Ty::String | Ty::Char) => {
+        (Ty::List(element), "join")
+            if matches!(**element, Ty::String | Ty::Char | Ty::Sized(IntKind::Char)) =>
+        {
             Some(vec![Ty::String])
         }
         (Ty::List(element), "map") => Some(vec![Ty::Fn(

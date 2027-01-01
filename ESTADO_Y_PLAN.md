@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (7): en los programas nativos un `Char` es su punto de código, no un texto de una letra. Recorrer letras pasa de 1,04 s a 0,11 s y `Char` y `String` pueden tener métodos con el mismo nombre. Cuentas: 369 ejemplos, 630 pruebas de integración.*
+
 *Actualización 2026-12-31 (6): un `impl` puede dar métodos a los tipos básicos (`impl Show for Int`, `impl<T: Show> Show for List<T>`), en el intérprete y en los programas nativos. Antes se aceptaban y fallaban al llamarlos. Cuentas: 369 ejemplos, 629 pruebas de integración.*
 
 *Actualización 2026-12-31 (5): los textos, mapas, conjuntos, listas, opciones y resultados tienen 62 métodos más, los habituales en otros lenguajes (`get_or`, `merge`, `group_by`, `flat_map`, `index_of`, `repeat`, `and_then`…). Se escriben una sola vez, en `compiler/src/methods.ostrin`, para el intérprete y los programas nativos. Un registro con `Eq`, `Ord` o `Hash` declarados sirve en funciones que los piden. Cuentas: 369 ejemplos, 626 pruebas de integración.*
@@ -724,7 +726,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 629 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 630 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

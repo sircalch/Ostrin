@@ -749,6 +749,7 @@ const PRELUDE: &str = "/* The runtime only frees pointers it registered; releasi
 #pragma GCC diagnostic ignored \"-Wfree-nonheap-object\"\n\
 #endif\n\
 #include <stdint.h>\n\
+typedef uint32_t ostrin_char;\n\
 #include <stdbool.h>\n\
 #include <stdio.h>\n\
 #include <stdlib.h>\n\
@@ -1721,6 +1722,29 @@ static uint64_t ostrin_hash_combine(uint64_t left, uint64_t right) {\n\
     return ostrin_hash_u64(left ^ rotated);\n\
 }\n\
 \
+/* The UTF-8 text of a code point, ended by a zero; returns its length. */\n\
+static size_t ostrin_char_utf8(ostrin_char c, char* out) {\n\
+    size_t n = 0;\n\
+    if (c <= 0x7F) {\n\
+        out[n++] = (char)c;\n\
+    } else {\n\
+        if (c <= 0x7FF) {\n\
+            out[n++] = (char)(0xC0 | (c >> 6));\n\
+        } else {\n\
+            if (c <= 0xFFFF) {\n\
+                out[n++] = (char)(0xE0 | (c >> 12));\n\
+            } else {\n\
+                out[n++] = (char)(0xF0 | (c >> 18));\n\
+                out[n++] = (char)(0x80 | ((c >> 12) & 0x3F));\n\
+            }\n\
+            out[n++] = (char)(0x80 | ((c >> 6) & 0x3F));\n\
+        }\n\
+        out[n++] = (char)(0x80 | (c & 0x3F));\n\
+    }\n\
+    out[n] = 0;\n\
+    return n;\n\
+}\n\
+\n\
 static uint64_t ostrin_hash_string(const char* value) {\n\
     uint64_t hash = UINT64_C(1469598103934665603);\n\
     for (const unsigned char* p = (const unsigned char*)value; *p; p++) {\n\
@@ -1728,6 +1752,13 @@ static uint64_t ostrin_hash_string(const char* value) {\n\
         hash *= UINT64_C(1099511628211);\n\
     }\n\
     return hash;\n\
+}\n\
+\n\
+/* A letter and the text of that letter have the same hash. */\n\
+static uint64_t ostrin_hash_char(ostrin_char c) {\n\
+    char text[5];\n\
+    ostrin_char_utf8(c, text);\n\
+    return ostrin_hash_string(text);\n\
 }\n\
 \
 static uint64_t ostrin_hash_float(double value) {\n\
@@ -1870,6 +1901,18 @@ static const char* ostrin_uint_to_string(uint64_t v) {\n\
     char* out = (char*)ostrin_alloc(32);\n\
     snprintf(out, 32, \"%llu\", (unsigned long long)v);\n\
     return out;\n\
+}\n\
+\n\
+static const char* ostrin_char_to_string(ostrin_char c) {\n\
+    char* out = (char*)ostrin_alloc(5);\n\
+    ostrin_char_utf8(c, out);\n\
+    return out;\n\
+}\n\
+\n\
+static void ostrin_print_char(ostrin_char c) {\n\
+    char text[5];\n\
+    ostrin_char_utf8(c, text);\n\
+    printf(\"%s\\n\", text);\n\
 }\n\
 \n\
 static const char* ostrin_float_to_string(double v) {\n\
@@ -6987,6 +7030,7 @@ impl<'a> Codegen<'a> {
     fn hash_expr(&self, value: &str, ty: &CType) -> Option<String> {
         match ty {
             CType::Str => Some(format!("ostrin_hash_string({value})")),
+            CType::Sized(IntKind::Char) => Some(format!("ostrin_hash_char({value})")),
             CType::Int | CType::Bool | CType::Sized(_) => {
                 Some(format!("ostrin_hash_u64((uint64_t)({value}))"))
             }
@@ -8803,14 +8847,14 @@ impl<'a> Codegen<'a> {
                 Ok((format!("({{ int64_t {count}; const char** {items} = ostrin_s_lines({s}, &{count}); {list_c}* {result} = {list_c}_new_from_array({items}, {count}); for (int64_t {index} = 0; {index} < {count}; {index}++) ostrin_release((void*){items}[{index}]); ostrin_free((void*){items}); {result}; }})"), ty))
             }
             "chars" if strings(0) => {
-                let count = self.next_temp();
-                let items = self.next_temp();
-                let index = self.next_temp();
-                let result = self.next_temp();
-                let ty = CType::List(Box::new(CType::Str));
+                let (count, items, result) = (self.next_temp(), self.next_temp(), self.next_temp());
+                let element = CType::Sized(IntKind::Char);
+                let ty = CType::List(Box::new(element.clone()));
                 self.register_list_types(&ty);
-                let list_c = list_struct_name(&CType::Str);
-                Ok((format!("({{ int64_t {count}; const char** {items} = ostrin_s_chars({s}, &{count}); {list_c}* {result} = {list_c}_new_from_array({items}, {count}); for (int64_t {index} = 0; {index} < {count}; {index}++) ostrin_release((void*){items}[{index}]); ostrin_free((void*){items}); {result}; }})"), ty))
+                Ok((
+                    chars_code(&list_struct_name(&element), s, [&count, &items, &result]),
+                    ty,
+                ))
             }
             "to_int" if strings(0) => Ok(self
                 .gen_builtin("parse_int", &[s.to_string()], &[CType::Str], false)?
@@ -8910,6 +8954,7 @@ impl<'a> Codegen<'a> {
                 CType::Sized(kind) if kind.is_signed() => {
                     Some(format!("ostrin_int_to_string({obj_code})"))
                 }
+                CType::Sized(IntKind::Char) => Some(format!("ostrin_char_to_string({obj_code})")),
                 CType::Sized(_) => Some(format!("ostrin_uint_to_string({obj_code})")),
                 CType::Float32 => Some(format!("ostrin_single_to_string({obj_code})")),
                 CType::Float => Some(format!("ostrin_float_to_string({obj_code})")),
@@ -9024,7 +9069,9 @@ impl<'a> Codegen<'a> {
             );
             return self.gen_string_method(&obj_code, method_name, args, !borrowed_receiver);
         }
-        if matches!(&obj_ty, CType::List(e) if **e == CType::Str) && method_name == "join" {
+        if matches!(&obj_ty, CType::List(e) if matches!(**e, CType::Str | CType::Sized(IntKind::Char)))
+            && method_name == "join"
+        {
             let (codes, types) = self.gen_args(args)?;
             if types != [CType::Str] {
                 return Err("'join' expects one String separator".to_string());
@@ -9036,7 +9083,12 @@ impl<'a> Codegen<'a> {
                 .flatten()
                 .map(|release| format!("{release}; "))
                 .unwrap_or_default();
-            let call = format!("({{ {} {list} = {obj_code}; const char* {joined} = ostrin_s_join({list}->items, {list}->length, {}); {release}{joined}; }})", c_type_name(&obj_ty), lent.codes[0]);
+            let join = if obj_ty == CType::List(Box::new(CType::Str)) {
+                "ostrin_s_join"
+            } else {
+                "ostrin_s_join_chars"
+            };
+            let call = format!("({{ {} {list} = {obj_code}; const char* {joined} = {join}({list}->items, {list}->length, {}); {release}{joined}; }})", c_type_name(&obj_ty), lent.codes[0]);
             return Ok((lent.around(call, &CType::Str), CType::Str));
         }
         if matches!(obj_ty, CType::Option(_) | CType::Result(..))
@@ -9869,6 +9921,7 @@ impl<'a> Codegen<'a> {
         match ty {
             CType::Int => Ok(format!("ostrin_int_to_string({code})")),
             CType::Sized(kind) if kind.is_signed() => Ok(format!("ostrin_int_to_string({code})")),
+            CType::Sized(IntKind::Char) => Ok(format!("ostrin_char_to_string({code})")),
             CType::Sized(_) => Ok(format!("ostrin_uint_to_string({code})")),
             CType::Float32 => Ok(format!("ostrin_single_to_string({code})")),
             CType::Float => Ok(format!("ostrin_float_to_string({code})")),
@@ -10552,6 +10605,9 @@ impl<'a> Codegen<'a> {
             CType::Sized(kind) if kind.is_signed() => {
                 ("%lld\\n", format!("(long long)({})", arg_codes[0]))
             }
+            CType::Sized(IntKind::Char) => {
+                return Ok((format!("ostrin_print_char({})", arg_codes[0]), CType::Void))
+            }
             CType::Sized(_) => ("%llu\\n", format!("(unsigned long long)({})", arg_codes[0])),
             CType::Float => {
                 return Ok((format!("ostrin_print_float({})", arg_codes[0]), CType::Void))
@@ -10828,9 +10884,9 @@ fn generate_program(
         Some((items, typed)) => (items.as_slice(), typed),
         None => (items, typed),
     };
-    // The checker has told `Char` and `String` apart; from here on a `Char` is a one-character string. The typed
-    // table belongs to the tree it was built from, so a program without characters keeps that tree.
-    let lowered = crate::modules::chars_as_strings(items)?;
+    // From here on a `Char` is its code point, an integer of a kind of its own. The typed table belongs to the tree it
+    // was built from, so a program without characters keeps that tree.
+    let lowered = crate::modules::chars_as_code_points(items)?;
     let retyped;
     let has_chars = typed
         .expr_types
@@ -10840,7 +10896,7 @@ fn generate_program(
         (items, typed)
     } else {
         let mut checker = crate::typeck::Checker::new();
-        checker.chars_as_strings = true;
+        checker.chars_as_code_points = true;
         retyped = checker.check_program_typed(&lowered);
         (lowered.as_slice(), &retyped)
     };
@@ -10873,7 +10929,7 @@ fn generate_named(
     let (items, typed, hir) = match crate::borrowed::name_borrowed_values(items, typed, fallback) {
         Some(rewritten) => {
             let mut checker = crate::typeck::Checker::new();
-            checker.chars_as_strings = true;
+            checker.chars_as_code_points = true;
             named = rewritten;
             retyped = checker.check_program_typed(&named);
             (named.as_slice(), &retyped, None)
@@ -11149,22 +11205,6 @@ fn generate_impl(
         ownership_active: false,
         native_threads,
     };
-    // A letter is a text here, so the two cannot have a method of the same name.
-    let mut of_text: HashSet<&str> = HashSet::new();
-    for im in codegen
-        .built_in_impls
-        .iter()
-        .filter(|im| im.type_name == "String")
-    {
-        for method in codegen.impl_method_list(im) {
-            if !of_text.insert(&method.name) {
-                return Err(format!(
-                    "native programs cannot have a method '{}' for both Char and String: give one of them another name",
-                    method.name
-                ));
-            }
-        }
-    }
     // A trait method is only ever object-safe here if `Self` never appears
     // anywhere but as the exact `self` receiver — see the field doc comment
     // on `trait_methods`. Generic traits/methods are skipped entirely (a
@@ -13462,4 +13502,11 @@ fn find_available_compiler<const N: usize>(candidates: [&str; N]) -> Option<Stri
         }
     }
     None
+}
+
+/// The list of the letters of the text `s`, given the C type of the list and names for three temporaries.
+pub(crate) fn chars_code(list: &str, s: &str, [count, items, result]: [&str; 3]) -> String {
+    format!(
+        "({{ int64_t {count}; ostrin_char* {items} = ostrin_s_chars({s}, &{count}); {list}* {result} = {list}_new_from_array({items}, {count}); ostrin_free((void*){items}); {result}; }})"
+    )
 }
