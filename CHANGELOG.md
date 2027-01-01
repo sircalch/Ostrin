@@ -28,6 +28,15 @@
 - An `impl` can give methods to `Int`, `Float`, `Bool`, `Char`, `String` and the narrow numbers, and those of `List`, `Map`,
   `Set`, `Option` and `Result` also work in native programs and for given elements (`impl Show for List<Int>`). They were
   accepted, but calls to them failed. A name that the type already has is now an error.
+- The arms of a `match` must give one type. `match n { 1 => "a", _ => 3 }` was accepted, and its native program crashed.
+- The checker reports what only failed when the program ran: comparing values of different types or without an order
+  (`Some(1) == 1`, `[1] < [2]`), `not 3`, `-"a"`, an arm condition that is not a `Bool`, calling what is not a function and
+  a `fold` whose function gives another type.
+- A branch that returns, leaves the loop or calls `panic` needs no value: `n = match x { Some(n) => n, None => panic("no") }`
+  works in any order, with `if` too, and as the last expression of a function.
+- An arm can be a statement without braces: `None => break,`, `Add(n) => total += n,`.
+- A generic call takes its types from where its result goes: `mut s: Stack<Int> = new_stack()`.
+- Errors about a reserved word used as a name, an `impl` with another signature and `Some` on a `Result` say what to write.
 - `print` and `${}` show `BigInt`, `Rational`, `Complex`, `Poly`, `MPoly`, symbolic `Expr`, `json.Value` and `Date` as what
   they are (`3/2`, `1.5 - 2i`, `x + x^2`, `2027-01-01`) and not as their fields. A type of a module shows its own name,
   the same in the interpreter and in native programs: `Shape { n: 1 }`, not `geo::Shape` or `geo__Shape`.
@@ -438,7 +447,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 653-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 658-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

@@ -2,7 +2,7 @@ mod token;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use token::keyword_from_str;
+pub use token::keyword_from_str;
 pub use token::{Token, TokenKind};
 
 /// Set by the native backends (`--emit-c`, `--compile`) before any source is lexed. Ostrin accepts identifiers that the

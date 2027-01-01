@@ -78,6 +78,8 @@ pub struct TypedProgram {
     pub dyn_sites: HashMap<usize, Ty>,
     /// The callees `value.method` that run a function of `methods.ostrin`, by address.
     pub built_in_methods: HashSet<usize>,
+    /// The callees called `panic` that are values of the program, by address: these calls can return.
+    pub own_panics: HashSet<usize>,
 }
 
 /// A loop, for the checker.
@@ -148,6 +150,8 @@ pub struct Checker {
     /// The `dyn Trait` that the `if` about to be checked has to give.
     wanted_dyn: Option<Ty>,
     call_node_stack: Vec<usize>,
+    /// The call being checked where a value of a known type goes, and that type.
+    wanted_result: Option<(usize, Ty)>,
     /// Copies of declarations checked in place of the original (impl methods
     /// with `Self` substituted, trait default bodies). `node_types` is keyed by
     /// node address: the copies stay alive until the check ends, and then the
@@ -158,6 +162,7 @@ pub struct Checker {
     collection_bound_diagnostics: HashSet<String>,
     /// The callees `value.method` that run a function of `methods.ostrin`, by address.
     built_in_methods: HashSet<usize>,
+    own_panics: HashSet<usize>,
     errors: Vec<TypeError>,
     /// The variables in scope that hold a function literal, with the address of its body.
     literal_functions: HashMap<String, usize>,
@@ -298,10 +303,12 @@ impl Checker {
             loops: Vec::new(),
             wanted_dyn: None,
             call_node_stack: Vec::new(),
+            wanted_result: None,
             checked_copies: Vec::new(),
             call_key_stack: Vec::new(),
             collection_bound_diagnostics: HashSet::new(),
             built_in_methods: HashSet::new(),
+            own_panics: HashSet::new(),
             errors: Vec::new(),
             literal_functions: HashMap::new(),
             literal_groups: HashMap::new(),
@@ -328,7 +335,7 @@ impl Checker {
         self,
         items: &[Item],
     ) -> (Vec<TypeError>, Vec<EditorBinding>, Vec<EditorExpression>) {
-        let (errors, bindings, expressions, _, _, _, _, _, _, _, _) = self.check_all(items);
+        let (errors, bindings, expressions, ..) = self.check_all(items);
         (errors, bindings, expressions)
     }
 
@@ -346,6 +353,7 @@ impl Checker {
             expected_types_by_node,
             dyn_sites,
             built_in_methods,
+            own_panics,
         ) = self.check_all(items);
         TypedProgram {
             errors,
@@ -357,6 +365,7 @@ impl Checker {
             expected_types_by_node,
             dyn_sites,
             built_in_methods,
+            own_panics,
         }
     }
 
@@ -374,6 +383,7 @@ impl Checker {
         HashMap<usize, CallSubst>,
         HashMap<usize, Ty>,
         HashMap<usize, Ty>,
+        HashSet<usize>,
         HashSet<usize>,
     ) {
         for item in items {
@@ -576,6 +586,7 @@ impl Checker {
             self.expected_types_by_node,
             self.dyn_sites,
             self.built_in_methods,
+            self.own_panics,
         )
     }
 
@@ -919,7 +930,7 @@ impl Checker {
             Some(tail) => self.adapt_literals(tail, &expected, &actual),
             None => false,
         };
-        if !tail_adapted && !block_always_returns(body) && !compatible(&expected, &actual) {
+        if !tail_adapted && !self.never_ends(body) && !compatible(&expected, &actual) {
             self.push(
                 "E1041",
                 format!(
@@ -1092,11 +1103,15 @@ impl Checker {
                 .find(|expected| expected.name == method.name)
             {
                 if !impl_method_signature_matches(expected, method, &implementation.type_name) {
+                    self.current_span = Some(method.span);
                     self.push(
                         "E1054",
                         format!(
-                            "Method '{}.{}' does not match the signature declared by trait '{}'.",
-                            implementation.type_name, method.name, trait_name
+                            "Method '{}.{}' does not match the signature declared by trait '{}': '{}'.",
+                            implementation.type_name,
+                            method.name,
+                            trait_name,
+                            written_signature(expected)
                         ),
                     );
                 }
@@ -1450,6 +1465,9 @@ impl Checker {
                     self.validate_type_name(annotation, &generics);
                 }
                 let declared_early = ty.as_ref().map(|t| self.resolve_type_in_context(t));
+                if let Some(declared) = &declared_early {
+                    self.want(value, declared);
+                }
                 let value_ty = self.infer_expr_with_expected(
                     value,
                     declared_early
@@ -1557,6 +1575,9 @@ impl Checker {
             }
             Stmt::Return(Some(e)) => {
                 let wanted = self.current_return_type.clone();
+                if let Some(wanted) = &wanted {
+                    self.want(e, wanted);
+                }
                 let actual = self.infer_expr_with_expected(
                     e,
                     wanted.as_ref().filter(|ty| matches!(ty, Ty::Dyn(_))),
@@ -2648,24 +2669,82 @@ impl Checker {
         );
     }
 
+    fn never_ends(&self, block: &Block) -> bool {
+        never_ends(
+            block,
+            !self.functions.contains_key("panic"),
+            &self.own_panics,
+        )
+    }
+
+    /// The type of a `match` whose arms give values of the types `found`. Without the arms that never end, which give none.
+    fn type_of_arms(&mut self, whole: &Expr, found: &[(Option<&Expr>, Ty)]) -> Ty {
+        // An arm without a value: the `match` is there for what it does.
+        if found.is_empty() || found.iter().any(|(_, ty)| *ty == Ty::Void) {
+            return Ty::Void;
+        }
+        let mut result = Ty::Unknown;
+        for (index, (tail, ty)) in found.iter().enumerate() {
+            if compatible(&result, ty) || compatible(ty, &result) {
+                result = refine_expected_type(&result, ty);
+                continue;
+            }
+            // The literal of one arm takes the type of the others: `0` beside an `i32`.
+            if tail.is_some_and(|tail| self.adapt_literals(tail, &result, ty)) {
+                continue;
+            }
+            let adapted = found[..index].iter().all(|(tail, before)| {
+                compatible(ty, before)
+                    || tail.is_some_and(|tail| self.adapt_literals(tail, ty, before))
+            });
+            if adapted {
+                result = ty.clone();
+                continue;
+            }
+            self.defer_mismatch(
+                whole,
+                format!(
+                    "The arms of a 'match' must give one type, but these give '{}' and '{}'.",
+                    result.describe(),
+                    ty.describe()
+                ),
+            );
+            break;
+        }
+        result
+    }
+
+    /// Where a `dyn Trait` is expected, the branches of `whole` may have different types.
+    fn accept_mixed(&mut self, whole: &Expr, expected: &Ty) {
+        if matches!(expected, Ty::Dyn(_)) {
+            let node = whole as *const Expr as usize;
+            self.mixed_literals.retain(|(known, _)| *known != node);
+        }
+    }
+
+    /// Keeps an error about values of several types until the end of the check, where a `dyn Trait` may have made it right.
+    fn defer_mismatch(&mut self, whole: &Expr, message: String) {
+        let node = whole.unlocated() as *const Expr as usize;
+        self.mixed_literals.retain(|(known, _)| *known != node);
+        self.push("E1041", message);
+        let error = self.errors.pop().expect("just pushed");
+        self.mixed_literals.push((node, error));
+    }
+
     /// The values of a literal must have one type. The error waits until the end of the check: where a `List<dyn Trait>` is
     /// expected, which is not known yet, `[Circle { … }, Square { … }]` is right.
     fn check_one_type(&mut self, literal: &Expr, what: &str, element: &Ty, found: &[Ty]) {
         let Some(other) = found.iter().find(|ty| !compatible(element, ty)) else {
             return;
         };
-        let node = literal.unlocated() as *const Expr as usize;
-        self.mixed_literals.retain(|(known, _)| *known != node);
-        self.push(
-            "E1041",
+        self.defer_mismatch(
+            literal,
             format!(
                 "The {what} of a literal must have one type, but these are '{}' and '{}'.",
                 element.describe(),
                 other.describe()
             ),
         );
-        let error = self.errors.pop().expect("just pushed");
-        self.mixed_literals.push((node, error));
     }
 
     /// A `List<dyn Trait>` holds other values than a `List<Circle>`, and one list cannot be both: something else could put
@@ -2733,6 +2812,9 @@ impl Checker {
     }
 
     fn note_expected_block(&mut self, block: &Block, expected: &Ty) {
+        if self.never_ends(block) {
+            return;
+        }
         if let Some(tail) = &block.tail {
             self.note_dyn(tail, expected);
             self.note_expected(tail, expected);
@@ -2743,12 +2825,14 @@ impl Checker {
         match expr {
             Expr::Block(block) => self.note_expected_block(block, expected),
             Expr::If(_, then_block, else_block) => {
+                self.accept_mixed(expr, expected);
                 self.note_expected_block(then_block, expected);
                 if let Some(else_block) = else_block {
                     self.note_expected_block(else_block, expected);
                 }
             }
             Expr::Match(_, arms) => {
+                self.accept_mixed(expr, expected);
                 for arm in arms {
                     self.note_expected_block(&arm.body, expected);
                 }
@@ -2757,6 +2841,24 @@ impl Checker {
                 if let Ty::List(element) = expected {
                     for item in items {
                         self.note_expected(item, element);
+                    }
+                }
+            }
+            Expr::RecordLiteral(name, fields) => {
+                let Ty::Applied(record, type_args) = expected else {
+                    return;
+                };
+                let (Some(generics), Some(declared)) = (
+                    self.record_generics.get(name).filter(|_| record == name),
+                    self.record_fields.get(name).cloned(),
+                ) else {
+                    return;
+                };
+                let subst = generic_substitution(generics, type_args);
+                for (field, value) in fields {
+                    if let Some((_, ty)) = declared.iter().find(|(name, _)| name == field) {
+                        let ty = resolve_type_with_type_subst(ty, &subst, &HashMap::new());
+                        self.note_expected(value, &ty);
                     }
                 }
             }
@@ -2979,8 +3081,37 @@ impl Checker {
                 let t = self.infer_expr(e, scope);
                 match op {
                     UnaryOp::Not if array_elem(&t) == Some(Ty::Bool) => t,
-                    UnaryOp::Not => Ty::Bool,
+                    UnaryOp::Not => {
+                        if !compatible(&Ty::Bool, &t) {
+                            self.push(
+                                "E1041",
+                                format!("'not' expects 'Bool', got '{}'.", t.describe()),
+                            );
+                        }
+                        Ty::Bool
+                    }
                     UnaryOp::Neg => {
+                        let own = || self.operator_method_return(&t, "neg").is_some();
+                        let has_sign = match &t {
+                            Ty::Bool
+                            | Ty::Char
+                            | Ty::String
+                            | Ty::Void
+                            | Ty::List(_)
+                            | Ty::Set(_)
+                            | Ty::Map(..)
+                            | Ty::Fn(..) => false,
+                            Ty::Applied(..) if array_elem(&t).is_some() => true,
+                            Ty::Named(_) | Ty::Applied(..) => own(),
+                            _ => true,
+                        };
+                        if !has_sign {
+                            self.push(
+                                "E1041",
+                                format!("'-' needs a number, got '{}'.", t.describe()),
+                            );
+                            return Ty::Unknown;
+                        }
                         if t == Ty::TemperaturePoint {
                             self.push(
                                 "E1041",
@@ -3018,6 +3149,15 @@ impl Checker {
                     self.adapt_scalar_operand(r, &elem, &mut rt);
                 } else if let Some(elem) = array_elem(&rt) {
                     self.adapt_scalar_operand(l, &elem, &mut lt);
+                }
+                // `bytes == [1, 2]`: the literal has the elements of the other side.
+                let literal = |ty: &Ty| matches!(ty, Ty::List(_) | Ty::Map(..));
+                if literal(&lt) && lt != rt {
+                    if self.adapt_literals(r, &lt, &rt) {
+                        rt = lt.clone();
+                    } else if self.adapt_literals(l, &rt, &lt) {
+                        lt = rt.clone();
+                    }
                 }
                 if lt == Ty::Float32 && rt == Ty::Float && self.adapt_float_literal(r) {
                     rt = Ty::Float32;
@@ -3104,22 +3244,33 @@ impl Checker {
                                 return wanted;
                             }
                         }
-                        if compatible(&then_ty, &else_ty) {
+                        // `if ok { x } else { panic("no") }`: the value is that of the branch that ends.
+                        if self.never_ends(then_block) {
+                            else_ty
+                        } else if self.never_ends(b) {
+                            then_ty
+                        } else if compatible(&then_ty, &else_ty) {
                             if then_ty == Ty::Unknown {
                                 else_ty
                             } else {
                                 then_ty
                             }
                         } else {
-                            self.push(
-                                "E1041",
+                            self.defer_mismatch(
+                                expr,
                                 format!(
                                     "'if' branches have different types: '{}' vs '{}'.",
                                     then_ty.describe(),
                                     else_ty.describe()
                                 ),
                             );
-                            Ty::Unknown
+                            match (&then_ty, &else_ty) {
+                                (
+                                    Ty::Named(_) | Ty::Applied(..),
+                                    Ty::Named(_) | Ty::Applied(..),
+                                ) => then_ty,
+                                _ => Ty::Unknown,
+                            }
                         }
                     }
                     None => Ty::Void,
@@ -3433,21 +3584,36 @@ impl Checker {
             }
             Expr::Match(scrutinee, arms) => {
                 let scrutinee_ty = self.infer_expr(scrutinee, scope);
-                self.check_match_exhaustiveness(&scrutinee_ty, arms);
-                let mut result = Ty::Unknown;
+                let reported = self.errors.len();
                 for arm in arms {
                     self.check_pattern(&arm.pattern, &scrutinee_ty);
+                }
+                // With a pattern of another type, the missing cases are only noise.
+                if self.errors.len() == reported {
+                    self.check_match_exhaustiveness(&scrutinee_ty, arms);
+                }
+                let mut found = Vec::with_capacity(arms.len());
+                for arm in arms {
                     let mut arm_scope = scope.clone();
                     self.bind_pattern_vars_typed(&arm.pattern, &scrutinee_ty, &mut arm_scope);
                     if let Some(g) = &arm.guard {
-                        self.infer_expr(g, &mut arm_scope);
+                        let guard = self.infer_expr(g, &mut arm_scope);
+                        if !compatible(&Ty::Bool, &guard) {
+                            self.push(
+                                "E1041",
+                                format!(
+                                    "The condition of an arm expects 'Bool', got '{}'.",
+                                    guard.describe()
+                                ),
+                            );
+                        }
                     }
-                    let t = self.check_block(&arm.body, &mut arm_scope);
-                    if result == Ty::Unknown {
-                        result = t;
+                    let ty = self.check_block(&arm.body, &mut arm_scope);
+                    if !self.never_ends(&arm.body) {
+                        found.push((arm.body.tail.as_deref(), ty));
                     }
                 }
-                result
+                self.type_of_arms(expr, &found)
             }
             Expr::Spawn(block) => {
                 let free: std::collections::BTreeSet<String> =
@@ -3835,10 +4001,14 @@ impl Checker {
         // then become concrete after another field binds `T`. Feed the
         // completed record substitution back into those expressions so
         // constructors like `None` retain the concrete payload type in HIR.
+        // What no field tells is left open: where the record goes may tell it (see `note_expected_inner`).
+        let mut told = type_subst.clone();
+        for generic in &generics {
+            told.entry(generic.name.clone()).or_insert(Ty::Unknown);
+        }
         for (field_name, field_type) in &declared_fields {
             if let Some((_, value)) = fields.iter().find(|(name, _)| name == field_name) {
-                let expected =
-                    resolve_type_with_type_subst(field_type, &type_subst, &HashMap::new());
+                let expected = resolve_type_with_type_subst(field_type, &told, &HashMap::new());
                 self.note_expected(value, &expected);
             }
         }
@@ -3933,9 +4103,10 @@ impl Checker {
                         self.push(
                             "E1061",
                             format!(
-                                "Variant '{}' does not belong to type '{}'.",
+                                "Variant '{}' does not belong to type '{}'.{}",
                                 name,
-                                expected.describe()
+                                expected.describe(),
+                                cases_of(expected)
                             ),
                         );
                         return false;
@@ -3994,9 +4165,10 @@ impl Checker {
                     self.push(
                         "E1061",
                         format!(
-                            "Pattern constructor '{}' does not match '{}'.",
+                            "Pattern constructor '{}' does not match '{}'.{}",
                             name,
-                            expected.describe()
+                            expected.describe(),
+                            cases_of(expected)
                         ),
                     );
                     return false;
@@ -4428,32 +4600,57 @@ impl Checker {
             }
             return;
         }
-        let (Ty::Named(name), true) = (left, left == right) else {
-            return;
+        let other_rules = |ty: &Ty| {
+            matches!(
+                ty,
+                Ty::Quantity(_) | Ty::TemperaturePoint | Ty::Sized(_) | Ty::Float32 | Ty::Dyn(_)
+            )
         };
-        if !self.is_concrete_user_type(left) {
+        if other_rules(left) || other_rules(right) {
             return;
         }
         let equality = matches!(op, BinOp::Eq | BinOp::NotEq);
-        let (derive, method) = if equality {
+        let (needed, method) = if equality {
             ("Eq", "equals")
         } else {
             ("Ord", "compare")
         };
-        let derived = self
-            .record_derives
-            .get(name)
-            .or_else(|| self.enum_derives.get(name))
-            .is_some_and(|traits| traits.iter().any(|given| given == derive));
-        if !derived && self.operator_method_return(left, method).is_none() {
-            self.push(
-                "E1041",
-                format!(
-                    "Values of type '{name}' cannot be compared with '{}': declare it as '{name}: {derive}' or implement '{derive}' for it.",
-                    operator_symbol(op)
-                ),
-            );
+        if !compatible(left, right) && !compatible(right, left) {
+            let own = self.operator_method_param(left, method);
+            if !own.is_some_and(|param| operand_fits(&param, right)) {
+                self.push(
+                    "E1041",
+                    format!(
+                        "Cannot compare '{}' with '{}': they are different types.",
+                        left.describe(),
+                        right.describe()
+                    ),
+                );
+            }
+            return;
         }
+        let lacking = self
+            .lacks_comparison(left, needed)
+            .or_else(|| self.lacks_comparison(right, needed));
+        // A type parameter without a bound is compared with what it stands for in each call.
+        let Some(lacking) = lacking.filter(|ty| !matches!(ty, Ty::Dyn(_) | Ty::Generic(_))) else {
+            return;
+        };
+        let advice = match &lacking {
+            Ty::Applied(name, _) if name == "Option" || name == "Result" => String::new(),
+            Ty::Named(name) | Ty::Applied(name, _) if self.is_concrete_user_type(&lacking) => {
+                format!(": declare it as '{name}: {needed}' or implement '{needed}' for it")
+            }
+            _ => String::new(),
+        };
+        self.push(
+            "E1041",
+            format!(
+                "Values of type '{}' cannot be compared with '{}'{advice}.",
+                lacking.describe(),
+                operator_symbol(op)
+            ),
+        );
     }
 
     fn check_temperature_point_binary(&mut self, op: BinOp, left: &Ty, right: &Ty) -> Ty {
@@ -4699,6 +4896,13 @@ impl Checker {
         );
     }
 
+    /// A call whose arguments do not tell its type parameters can take them from `ty`, the type of the place it goes to.
+    fn want(&mut self, expr: &Expr, ty: &Ty) {
+        if let Expr::Call(..) = expr.unlocated() {
+            self.wanted_result = Some((expr.unlocated() as *const Expr as usize, ty.clone()));
+        }
+    }
+
     fn infer_expr_with_expected(
         &mut self,
         expr: &Expr,
@@ -4740,12 +4944,18 @@ impl Checker {
         if let (Expr::If(_, _, Some(_)), Some(Ty::Dyn(_))) = (expr.unlocated(), expected) {
             self.wanted_dyn = expected.cloned();
         }
+        if let Some(expected) = expected {
+            self.want(expr, expected);
+        }
         let inferred = self.infer_expr(expr, scope);
         let Some(expected) = expected else {
             return inferred;
         };
         if let Ty::Fn(params, _) = expected {
             self.note_function_use(expr, params);
+        }
+        if let (Expr::Match(..) | Expr::If(..), Ty::Dyn(_)) = (expr.unlocated(), expected) {
+            self.note_expected(expr, expected);
         }
         self.note_dyn_contents(expr, expected);
         let refined = refine_expected_type(&inferred, expected);
@@ -4976,13 +5186,48 @@ impl Checker {
             arg_types[index] =
                 self.infer_expr_with_expected(arg_exprs[index], expected.as_ref(), scope);
         }
+        if let (Some((Ty::List(element), "fold")), [start, Ty::Fn(_, step)]) =
+            (&member_receiver, arg_types.as_slice())
+        {
+            let total = refine_expected_type(start, step);
+            if !compatible(start, step) && !compatible(step, start) {
+                self.push(
+                    "E1041",
+                    format!(
+                        "'fold' starts with a '{}', but its function gives a '{}'.",
+                        start.describe(),
+                        step.describe()
+                    ),
+                );
+            } else if total != *start && !ty_contains_unknown(&total) {
+                // `fold(None, fn(best, x) { … Some(x) … })`: the function says what the start leaves open.
+                let function = Ty::Fn(
+                    vec![total.clone(), (**element).clone()],
+                    Box::new(total.clone()),
+                );
+                self.note_expected(arg_exprs[0], &total);
+                arg_types[1] = self.infer_expr_with_expected(arg_exprs[1], Some(&function), scope);
+                arg_types[0] = total;
+            }
+        }
 
         // A local binding (such as a function-typed parameter) shadows global functions and
         // built-ins of the same name; it is called through its value below.
         let shadowed = matches!(callee.unlocated(), Expr::Ident(name) if scope.contains_key(name));
+        if shadowed && matches!(callee.unlocated(), Expr::Ident(name) if name == "panic") {
+            self.own_panics
+                .insert(callee.unlocated() as *const Expr as usize);
+        }
         if let (Expr::Ident(name), false) = (callee.unlocated(), shadowed) {
             // A function the program declares wins over a built-in of the same name; `print` is the exception.
             if name == "print" || !self.functions.contains_key(name) {
+                if let ("assert_eq", [left, right]) = (name.as_str(), arg_types.as_slice()) {
+                    let adapted = self.adapt_literals(arg_exprs[1], left, right)
+                        || self.adapt_literals(arg_exprs[0], right, left);
+                    if !adapted {
+                        self.check_comparable(BinOp::Eq, left, right);
+                    }
+                }
                 if let Some(return_type) = check_builtin_call(
                     name,
                     &arg_types,
@@ -5238,7 +5483,14 @@ impl Checker {
                 }
                 *ret
             }
-            _ => Ty::Unknown,
+            Ty::Unknown | Ty::Generic(_) => Ty::Unknown,
+            other => {
+                self.push(
+                    "E1041",
+                    format!("A value of type '{}' is not a function.", other.describe()),
+                );
+                Ty::Unknown
+            }
         }
     }
 
@@ -5748,6 +6000,23 @@ impl Checker {
             let names = generic_names.union(&known_beforehand).cloned().collect();
             if let Err(message) = unify_generic_type(&param.ty, arg_ty, &names, &mut type_subst) {
                 self.push("E1042", message);
+            }
+        }
+
+        // `s: Stack<Int> = new_stack()`: where the result goes tells what the arguments do not.
+        let missing: HashSet<String> = generic_names
+            .iter()
+            .filter(|name| !type_subst.contains_key(*name))
+            .cloned()
+            .collect();
+        let wanted = self
+            .wanted_result
+            .take_if(|(node, _)| self.call_node_stack.last() == Some(node));
+        if let (false, Some((_, wanted))) = (missing.is_empty(), wanted) {
+            let mut told = HashMap::new();
+            if unify_generic_type(&sig.return_type, &wanted, &missing, &mut told).is_ok() {
+                told.retain(|name, ty| missing.contains(name) && !ty_contains_unknown(ty));
+                type_subst.extend(told);
             }
         }
 
@@ -7181,7 +7450,44 @@ fn builtin_type_satisfies_trait(ty: &Ty, trait_name: &str) -> bool {
 
 /// A block that ends in `return` (or in an `if`/`else` whose branches all end in `return`) never
 /// falls off its end, so its missing tail value is not a type mismatch.
-fn block_always_returns(block: &Block) -> bool {
+/// What to write in a `match` on an Option or a Result, for who takes one for the other.
+fn cases_of(ty: &Ty) -> &'static str {
+    match ty {
+        Ty::Applied(name, _) if name == "Result" => "\nIts cases are 'Ok(value)' and 'Err(error)'.",
+        Ty::Applied(name, _) if name == "Option" => "\nIts cases are 'Some(value)' and 'None'.",
+        _ => "",
+    }
+}
+
+/// Whether nothing comes after `block`: it returns, leaves the turn of a loop or stops the program, so it gives no value.
+/// `panics` is false in a program with a function of its own called `panic`, and `own` has the callees with that name that are local values.
+pub(crate) fn never_ends(block: &Block, panics: bool, own: &HashSet<usize>) -> bool {
+    fn of_expr(e: &Expr, panics: bool, own: &HashSet<usize>) -> bool {
+        match e.unlocated() {
+            Expr::If(_, yes, Some(no)) => {
+                never_ends(yes, panics, own) && never_ends(no, panics, own)
+            }
+            Expr::Match(_, arms) => {
+                !arms.is_empty() && arms.iter().all(|arm| never_ends(&arm.body, panics, own))
+            }
+            Expr::Block(block) => never_ends(block, panics, own),
+            Expr::Call(callee, _) => {
+                panics
+                    && matches!(callee.unlocated(), Expr::Ident(name) if name == "panic")
+                    && !own.contains(&(callee.unlocated() as *const Expr as usize))
+            }
+            _ => false,
+        }
+    }
+    match (&block.tail, block.stmts.last().map(|last| &last.stmt)) {
+        (Some(tail), _) => of_expr(tail, panics, own),
+        (None, Some(Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue)) => true,
+        (None, Some(Stmt::Expr(e))) => of_expr(e, panics, own),
+        _ => false,
+    }
+}
+
+pub(crate) fn block_always_returns(block: &Block) -> bool {
     if block.tail.as_deref().is_some_and(expr_always_returns) {
         return true;
     }
@@ -8520,6 +8826,30 @@ fn impl_type_pattern_matches(
         }
         _ => false,
     }
+}
+
+/// The signature of a trait method, as the program writes it.
+fn written_signature(method: &TraitMethodSig) -> String {
+    let params: Vec<String> = method
+        .params
+        .iter()
+        .map(|param| {
+            let change = if param.is_mut { "mut " } else { "" };
+            match param.name.as_str() {
+                "self" => format!("{change}self"),
+                name => format!(
+                    "{change}{name}: {}",
+                    crate::symbols::type_to_string(&param.ty)
+                ),
+            }
+        })
+        .collect();
+    format!(
+        "fn {}({}) -> {}",
+        method.name,
+        params.join(", "),
+        crate::symbols::type_to_string(&method.return_type)
+    )
 }
 
 fn impl_method_signature_matches(

@@ -7933,6 +7933,18 @@ impl<'a> Codegen<'a> {
         {
             return self.gen_user_operator(op, &lc, &lt, &rc, &rt);
         }
+        // `x == None`: the other side says what the `None` would hold.
+        let (lc, lt, rc, rt) = match (&lt, &rt) {
+            (CType::Option(_), CType::NoneLit) => {
+                let rc = self.coerce(&rc, &rt, &lt)?;
+                (lc, lt.clone(), rc, lt)
+            }
+            (CType::NoneLit, CType::Option(_)) => {
+                let lc = self.coerce(&lc, &lt, &rt)?;
+                (lc, rt.clone(), rc, rt)
+            }
+            _ => (lc, lt, rc, rt),
+        };
         if matches!(op, BinOp::Eq | BinOp::NotEq)
             && lt == rt
             && matches!(
