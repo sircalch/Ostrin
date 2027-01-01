@@ -42,7 +42,7 @@ for (const marker of [
 ]) {
   requireText(wasi, marker, "WASI program matrix");
 }
-requireText(compiler, 'command.arg("-lsetjmp")', "WASI setjmp link support");
+requireText(compiler, 'arguments.push("-lsetjmp".to_string())', "WASI setjmp link support");
 requireText(release, "scripts/v0.2-readiness-check.mjs", "v0.2 release gate");
 requireText(release, "if: startsWith(github.ref, 'refs/tags/v0.2.')", "v0.2 release tag guard");
 read("docs/release-readiness-v0.2.json");

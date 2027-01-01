@@ -1,6 +1,7 @@
 mod ast;
 mod ast_scan;
 mod borrowed;
+mod build_cache;
 mod cancel_cleanup;
 mod capture_cells;
 mod codegen;
@@ -1042,18 +1043,7 @@ fn run_codegen(
         };
         dir.join(exe_name).display().to_string()
     });
-    let c_source_id = NEXT_C_SOURCE_ID.fetch_add(1, Ordering::Relaxed);
-    let c_path = env::temp_dir().join(format!(
-        "ostrin_codegen_{}_{}.c",
-        std::process::id(),
-        c_source_id
-    ));
-    if let Err(e) = fs::write(&c_path, &source) {
-        eprintln!("error: could not write temporary C source: {e}");
-        return ExitCode::FAILURE;
-    }
-    let mut command = std::process::Command::new(&compiler);
-    command.arg(&c_path).arg("-o").arg(&output_path).arg("-O2");
+    let mut arguments = vec!["-O2".to_string()];
     // Compensated numerical algorithms rely on each source-level operation
     // rounding separately. Some C toolchains contract multiply/add pairs at
     // optimization levels used by Ostrin's compiled backends, which can erase
@@ -1064,39 +1054,68 @@ fn run_codegen(
         // but always ask Clang for the current WASI Preview 1 target. Ostrin's
         // cooperative task cancellation uses setjmp/longjmp, which wasi-libc
         // implements with the WebAssembly exception-handling proposal.
-        command.arg("--target=wasm32-wasip1");
-        command.arg("-Werror=shift-count-overflow");
-        command.args(["-mllvm", "-wasm-enable-sjlj"]);
+        arguments.push("--target=wasm32-wasip1".to_string());
+        arguments.push("-Werror=shift-count-overflow".to_string());
+        arguments.extend(["-mllvm", "-wasm-enable-sjlj"].map(String::from));
         // wasi-libc ships the WebAssembly setjmp/longjmp implementation in
         // its own archive, separate from libc. SJLJ lowering emits references
         // to these helpers, so WASI programs that use task cancellation must
         // link it explicitly.
-        command.arg("-lsetjmp");
+        arguments.push("-lsetjmp".to_string());
         // The generated float printer calls strtold, which wasi-libc only provides with this
         // library: without it the program traps at run time ("long double formatting is disabled").
-        command.arg("-lc-printscan-long-double");
+        arguments.push("-lc-printscan-long-double".to_string());
         if let Ok(sysroot) = env::var("OSTRIN_WASI_SYSROOT") {
-            command.arg(format!("--sysroot={sysroot}"));
+            arguments.push(format!("--sysroot={sysroot}"));
         }
     } else {
-        command.args((!cfg!(windows)).then_some("-pthread"));
+        arguments.extend((!cfg!(windows)).then(|| "-pthread".to_string()));
         // POSIX toolchains keep libm separate from libc.  The generated
         // runtime and package code use sqrt/round/floor, so native Unix
         // programs must link it explicitly (Windows math symbols are part
         // of the platform C runtime).
-        command.args((!cfg!(windows)).then_some("-lm"));
+        arguments.extend((!cfg!(windows)).then(|| "-lm".to_string()));
     }
     // Allow CI and downstream users to add compiler/linker instrumentation
     // without changing the generated C or shelling through an interpolated
     // command line. Each whitespace-separated item becomes one argv entry.
     if let Ok(flags) = env::var("OSTRIN_CFLAGS") {
-        command.args(flags.split_whitespace());
+        arguments.extend(flags.split_whitespace().map(String::from));
     }
     // No fused multiply-add: results must match the interpreter bit for bit.
-    let status = command.arg("-ffp-contract=off").status();
+    arguments.push("-ffp-contract=off".to_string());
+    let output = Path::new(&output_path);
+    // On Windows the C compiler adds '.exe' to a name without extension.
+    let named = !cfg!(windows) || output.extension().is_some();
+    let stored = (target == "native" && named)
+        .then(|| build_cache::Entry::find(&source, &compiler, &arguments))
+        .flatten();
+    if stored.as_ref().is_some_and(|entry| entry.restore(output)) {
+        println!("compiled: {output_path}");
+        return ExitCode::SUCCESS;
+    }
+    let c_source_id = NEXT_C_SOURCE_ID.fetch_add(1, Ordering::Relaxed);
+    let c_path = env::temp_dir().join(format!(
+        "ostrin_codegen_{}_{}.c",
+        std::process::id(),
+        c_source_id
+    ));
+    if let Err(e) = fs::write(&c_path, &source) {
+        eprintln!("error: could not write temporary C source: {e}");
+        return ExitCode::FAILURE;
+    }
+    let status = std::process::Command::new(&compiler)
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&output_path)
+        .args(&arguments)
+        .status();
     let _ = fs::remove_file(&c_path);
     match status {
         Ok(status) if status.success() => {
+            if let Some(entry) = &stored {
+                entry.store(output);
+            }
             println!("compiled: {output_path}");
             ExitCode::SUCCESS
         }
@@ -1259,6 +1278,7 @@ fn print_help() {
         "  --emit-c      Transpile to C (a supported subset only; see docs) instead of running"
     );
     println!("  --compile     Transpile to C and compile it to a native executable or WASI module");
+    println!("                (native programs are kept: $OSTRIN_CACHE_DIR sets where, $OSTRIN_NO_CACHE=1 turns it off)");
     println!("  --target NAME Select native (default) or wasm32-wasi for --emit-c/--compile");
     println!("  --project DIR Compile the entry declared by DIR/ostrin.toml");
     println!("  --fetch       Explicitly clone/update Git dependencies for this project");

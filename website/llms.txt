@@ -12,7 +12,7 @@ ostrinc --check --json file.ostrin    one JSON object per error: code, message, 
 ostrinc --run file.ostrin             check and run
 ostrinc --test file.ostrin            run every test_* function
 ostrinc --fmt --write file.ostrin     format in place
-ostrinc --compile file.ostrin --out program.exe
+ostrinc --compile file.ostrin --out program.exe    native program; repeating it unchanged takes about 0.1 s
 ostrinc --guide                       print this page
 ostrinc --mcp                         MCP server with tools to check, run, test and format
 ```

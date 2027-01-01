@@ -1,0 +1,3 @@
+# The tests build hundreds of programs: they always run the C compiler, and leave nothing in the cache of the user.
+[env]
+OSTRIN_NO_CACHE = "1"

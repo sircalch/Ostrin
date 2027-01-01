@@ -32744,3 +32744,62 @@ fn the_same_program_gives_the_same_c_every_time() {
         }
     }
 }
+
+#[test]
+fn a_program_that_was_built_is_not_built_again() {
+    let cache = std::env::temp_dir().join(format!("ostrin_build_cache_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&cache);
+    let exe = temp_artifact("build_cache.exe");
+    let build = |text: &str, setting: Option<(&str, &str)>| {
+        let source = format!("fn main() -> Void {{ print(\"{text}\") }}\n");
+        let file = temp_source("build_cache.ostrin", &source);
+        Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+            .args(["--compile", "--out", &exe, &file])
+            .env_remove("OSTRIN_NO_CACHE")
+            .env_remove("OSTRIN_CFLAGS")
+            .env("OSTRIN_CACHE_DIR", &cache)
+            .envs(setting)
+            .output()
+            .expect("run ostrinc")
+    };
+    let printed = || stdout(&Command::new(&exe).output().expect("run program"));
+    let stored = || -> Vec<std::path::PathBuf> {
+        let files = fs::read_dir(&cache).into_iter().flatten().flatten();
+        files.map(|file| file.path()).collect()
+    };
+
+    // Neither of these is stored.
+    let first = build("one", Some(("OSTRIN_NO_CACHE", "1")));
+    if skip_if_no_c_compiler(&first) {
+        return;
+    }
+    assert!(build("one", Some(("OSTRIN_CFLAGS", "-O1")))
+        .status
+        .success());
+    assert_eq!(stored().len(), 0);
+
+    assert!(build("one", None).status.success());
+    assert_eq!(printed().trim(), "one");
+    let one = stored();
+    assert_eq!(one.len(), 1);
+    assert!(build("two", None).status.success());
+    assert_eq!(printed().trim(), "two");
+    assert_eq!(stored().len(), 2);
+
+    // The stored program is the one that is given, over the one that was there, and it runs.
+    let again = build("one", None);
+    assert!(stdout(&again).contains("compiled: "), "{}", stderr(&again));
+    assert_eq!(printed().trim(), "one");
+    fs::write(&one[0], "as stored").unwrap();
+    assert!(build("one", None).status.success());
+    assert_eq!(fs::read(&exe).unwrap(), b"as stored");
+    // Another setting of the C compiler is another program.
+    assert!(build("one", Some(("LIBRARY_PATH", "elsewhere")))
+        .status
+        .success());
+    assert_eq!(printed().trim(), "one");
+    assert_eq!(stored().len(), 3);
+
+    let _ = fs::remove_file(&exe);
+    let _ = fs::remove_dir_all(&cache);
+}
