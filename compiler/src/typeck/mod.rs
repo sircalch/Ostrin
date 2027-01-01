@@ -489,12 +489,20 @@ impl Checker {
         self.validate_declared_type_names(items);
         for item in items {
             if let Item::Trait(trait_decl) = item {
+                self.current_source_file = trait_decl.source_file.clone();
+                self.current_span = Some(trait_decl.span);
                 self.validate_trait_decl(trait_decl);
+                self.current_span = None;
+                self.current_source_file = None;
             }
         }
         for item in items {
             if let Item::Impl(im) = item {
+                self.current_source_file = im.source_file.clone();
+                self.current_span = Some(im.span);
                 self.validate_impl(im);
+                self.current_span = None;
+                self.current_source_file = None;
             }
         }
         for item in items {
@@ -972,8 +980,9 @@ impl Checker {
             self.push(
                 "E1054",
                 format!(
-                    "Trait '{}' is not declared and is not a standard trait.",
-                    trait_name
+                    "Trait '{}' is not declared and is not a standard trait.{}",
+                    trait_name,
+                    crate::suggest::standard_trait(trait_name)
                 ),
             );
             return;
@@ -1070,8 +1079,11 @@ impl Checker {
                     self.push(
                         "E1054",
                         format!(
-                            "Unknown trait bound '{}' on generic parameter '{}' in {}.",
-                            bound, generic.name, owner
+                            "Unknown trait bound '{}' on generic parameter '{}' in {}.{}",
+                            bound,
+                            generic.name,
+                            owner,
+                            crate::suggest::standard_trait(bound)
                         ),
                     );
                 }
@@ -1095,8 +1107,10 @@ impl Checker {
                 self.push(
                     "E1054",
                     format!(
-                        "Trait '{}' extends unknown trait '{}'.",
-                        trait_decl.name, supertrait
+                        "Trait '{}' extends unknown trait '{}'.{}",
+                        trait_decl.name,
+                        supertrait,
+                        crate::suggest::standard_trait(supertrait)
                     ),
                 );
             }

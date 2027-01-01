@@ -28,6 +28,9 @@
 - An `impl` can give methods to `Int`, `Float`, `Bool`, `Char`, `String` and the narrow numbers, and those of `List`, `Map`,
   `Set`, `Option` and `Result` also work in native programs and for given elements (`impl Show for List<Int>`). They were
   accepted, but calls to them failed. A name that the type already has is now an error.
+- Native programs: a variant without fields can be used in the arm that matches it (`Leaf => Branch(Leaf, v, Leaf)`) with the
+  HIR emitter, and an `if` at the end of a function releases what it leaves unused with the AST emitter. Hints for
+  `if Some(x) = ...`, `&`, `|`, variant fields in braces, and traits with the name of another language (`Display`).
 - A range is a list outside a `for`, an index or `within`: `xs = 1 to 4`, `(1 to n).map(f)`, `total(0 until 5)`. Lists have
   `to_list` (a copy). Using a unit as a name says how to convert to it.
 - The default method of a trait can call the functions of the program; they were "undefined". In native programs it can also
@@ -430,7 +433,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 642-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 644-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

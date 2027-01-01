@@ -1810,6 +1810,15 @@ impl Parser {
                     .to_string(),
             );
         }
+        if matches!(here, Eq) && message.starts_with("expected '{'") {
+            return Some(
+                "An 'if' takes a condition, '==' compares, and a pattern goes in a 'match'."
+                    .to_string(),
+            );
+        }
+        if matches!(here, Amp | Pipe) {
+            return Some("Conditions are joined with 'and' and 'or'.".to_string());
+        }
         let twice =
             |sign: TokenKind| back(1) == Some(&sign) && (*here == sign || back(2) == Some(&sign));
         if twice(Plus) || twice(Minus) {
@@ -1850,6 +1859,11 @@ impl Parser {
             && *here != Eof
         {
             return Some("The arms of a 'match' are separated by commas.".to_string());
+        }
+        if *here == LBrace && owner == Some(&Enum) && message.starts_with("expected a name") {
+            return Some(
+                "The fields of a variant go in parentheses: 'Done(code: Int)'.".to_string(),
+            );
         }
         let closes = match token.kind {
             LParen => RParen,
