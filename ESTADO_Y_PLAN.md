@@ -1,5 +1,9 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2027-01-01 (16): los tipos de la biblioteca estándar (números exactos, complejos, polinomios, expresiones, JSON, fechas) se muestran como lo que son. Cuentas: 369 ejemplos, 653 pruebas de integración.*
+
+*Actualización 2027-01-01 (15): el `to_string` propio de un tipo se respeta en `print`, `${}` y dentro de las colecciones, en todos los motores. Cuentas: 369 ejemplos, 649 pruebas de integración.*
+
 *Actualización 2026-12-31 (14): dos fallos del código nativo encontrados con programas cotidianos (árbol de búsqueda, caché LRU) y más pistas de sintaxis. Cuentas: 369 ejemplos, 644 pruebas de integración.*
 
 *Actualización 2026-12-31 (13): un rango es una lista fuera de un `for`: `(1 to n).map(f).sum()`. Cuentas: 369 ejemplos, 642 pruebas de integración.*
@@ -740,7 +744,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 644 de integración + 43 unitarias
+    cargo test                                   # 6 diferenciales + 653 de integración + 43 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

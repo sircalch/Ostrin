@@ -350,9 +350,90 @@ pub(crate) struct TaskState {
     waiters: tasks::Waiters,
 }
 
+/// Who writes a value that is part of another one.
+trait Writer {
+    /// Whether it runs code of the program, which may change what is being written.
+    const RUNS_CODE: bool;
+    fn write(&mut self, f: &mut dyn fmt::Write, value: &Value) -> fmt::Result;
+}
+
+/// Writes every value as the language does.
+struct Plain;
+
+impl Writer for Plain {
+    const RUNS_CODE: bool = false;
+    fn write(&mut self, f: &mut dyn fmt::Write, value: &Value) -> fmt::Result {
+        write_value(f, value, self)
+    }
+}
+
+/// Writes the values of a type that has its own `to_string` with it.
+struct Own<'a> {
+    interpreter: &'a mut Interpreter,
+    env: &'a Env,
+    error: Option<RuntimeError>,
+}
+
+impl Writer for Own<'_> {
+    const RUNS_CODE: bool = true;
+    fn write(&mut self, f: &mut dyn fmt::Write, value: &Value) -> fmt::Result {
+        let own = match value {
+            Value::Record(..) | Value::EnumInstance(..) => {
+                self.interpreter.find_method_for_value(value, "to_string")
+            }
+            _ => None,
+        };
+        let Some(own) = own else {
+            return write_value(f, value, self);
+        };
+        match self
+            .interpreter
+            .call_user_function(&own, vec![value.clone()], self.env.clone())
+        {
+            Ok(text) => write!(f, "{text}"),
+            Err(error) => {
+                self.error = Some(error);
+                Err(fmt::Error)
+            }
+        }
+    }
+}
+
+/// What a collection holds while it is written: a copy when the code of the program runs in the middle.
+enum Held<'a, C> {
+    Shared(std::cell::Ref<'a, C>),
+    Copy(C),
+}
+
+impl<'a, C: Clone> Held<'a, C> {
+    fn of<W: Writer>(state: &'a RefCell<C>, _: &W) -> Self {
+        if W::RUNS_CODE {
+            Held::Copy(state.borrow().clone())
+        } else {
+            Held::Shared(state.borrow())
+        }
+    }
+}
+
+impl<C> std::ops::Deref for Held<'_, C> {
+    type Target = C;
+    fn deref(&self) -> &C {
+        match self {
+            Held::Shared(state) => state,
+            Held::Copy(state) => state,
+        }
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        write_value(f, self, &mut Plain)
+    }
+}
+
+fn write_value<W: Writer>(f: &mut dyn fmt::Write, value: &Value, writer: &mut W) -> fmt::Result {
+    {
+        match value {
             Value::Int(n) => write!(f, "{n}"),
             Value::Sized(n, _) => write!(f, "{n}"),
             Value::F32(n) => write!(f, "{n}"),
@@ -367,22 +448,23 @@ impl fmt::Display for Value {
             Value::TemperaturePoint(v, unit) => write!(f, "{v} {unit} (absolute)"),
             Value::List(state) => {
                 write!(f, "[")?;
-                for (i, item) in state.borrow().iter().enumerate() {
+                for (i, item) in Held::of(state, writer).iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{item}")?;
+                    writer.write(f, item)?;
                 }
                 write!(f, "]")
             }
             Value::Closure(..) => write!(f, "<function>"),
             Value::Record(name, data) => {
-                write!(f, "{name} {{ ")?;
-                for (i, (k, v)) in data.borrow().iter().enumerate() {
+                write!(f, "{} {{ ", crate::ast::own_name(name))?;
+                for (i, (k, v)) in Held::of(data, writer).iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{k}: {v}")?;
+                    write!(f, "{k}: ")?;
+                    writer.write(f, v)?;
                 }
                 write!(f, " }}")
             }
@@ -395,7 +477,7 @@ impl fmt::Display for Value {
                         if i > 0 {
                             write!(f, ", ")?;
                         }
-                        write!(f, "{v}")?;
+                        writer.write(f, v)?;
                     }
                     write!(f, ")")
                 } else {
@@ -406,9 +488,10 @@ impl fmt::Display for Value {
                         }
                         // A field without a name is stored under its position, which is not shown.
                         if k.parse::<usize>().is_ok() {
-                            write!(f, "{v}")?;
+                            writer.write(f, v)?;
                         } else {
-                            write!(f, "{k}: {v}")?;
+                            write!(f, "{k}: ")?;
+                            writer.write(f, v)?;
                         }
                     }
                     write!(f, ")")
@@ -417,7 +500,13 @@ impl fmt::Display for Value {
             Value::Task(task) => {
                 let state = task.borrow();
                 match (&state.status, &state.result) {
-                    (TaskStatus::Completed, Some(Ok(value))) => write!(f, "Task({value})"),
+                    (TaskStatus::Completed, Some(Ok(value))) => {
+                        let value = value.clone();
+                        drop(state);
+                        write!(f, "Task(")?;
+                        writer.write(f, &value)?;
+                        write!(f, ")")
+                    }
                     (TaskStatus::Failed, Some(Err(error))) => write!(f, "Task(error: {error})"),
                     (TaskStatus::Running, _) => write!(f, "Task(running)"),
                     (TaskStatus::Cancelled, _) => write!(f, "Task(cancelled)"),
@@ -425,24 +514,26 @@ impl fmt::Display for Value {
                 }
             }
             Value::Channel(state) => write!(f, "Channel({} pending)", state.borrow().queue.len()),
-            Value::Weak(_, name) => write!(f, "Weak<{name}>"),
+            Value::Weak(_, name) => write!(f, "Weak<{}>", crate::ast::own_name(name)),
             Value::Map(state) => {
                 write!(f, "[")?;
-                for (i, (k, v)) in state.borrow().iter().enumerate() {
+                for (i, (k, v)) in Held::of(state, writer).iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{k}: {v}")?;
+                    writer.write(f, k)?;
+                    write!(f, ": ")?;
+                    writer.write(f, v)?;
                 }
                 write!(f, "]")
             }
             Value::Set(state) => {
                 write!(f, "{{")?;
-                for (i, v) in state.borrow().iter().enumerate() {
+                for (i, v) in Held::of(state, writer).iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{v}")?;
+                    writer.write(f, v)?;
                 }
                 write!(f, "}}")
             }
@@ -826,6 +917,8 @@ pub struct Interpreter {
     impls: NameMap<String, Vec<RuntimeImpl>>,
     /// The type that each method written in an `impl` belongs to, by the address of the method; `None` for a generic one.
     owners: HashMap<usize, Option<String>, fast::PointerHash>,
+    /// Whether a type of the program has its own `to_string`.
+    own_text: bool,
     /// The methods that each trait implements itself, made once: the register machine knows a loop by its address.
     default_methods: HashMap<String, Vec<Rc<FunctionDecl>>>,
     derives: HashMap<String, Vec<String>>,
@@ -1016,7 +1109,13 @@ impl Interpreter {
                 .or_insert_with(|| owner.to_string());
         }
         let movable_types = crate::ownership::movable_types(items);
+        let own_text = items.iter().any(|item| match item {
+            Item::Impl(im) => im.methods.iter().any(|method| method.name == "to_string"),
+            Item::Trait(t) => t.methods.iter().any(|method| method.name == "to_string"),
+            _ => false,
+        });
         Interpreter {
+            own_text,
             functions,
             records,
             enums,
@@ -1644,6 +1743,24 @@ impl Interpreter {
         self.call_user_function(&f, values, env.clone())
     }
 
+    /// The text of a value, as `to_string`, `print` and `${}` give it.
+    fn text_of(&mut self, value: &Value, env: &Env) -> Result<String, RuntimeError> {
+        if !self.own_text {
+            return Ok(value.to_string());
+        }
+        let mut text = String::new();
+        let mut own = Own {
+            interpreter: self,
+            env,
+            error: None,
+        };
+        let written = own.write(&mut text, value);
+        match (written, own.error) {
+            (Err(_), Some(error)) => Err(error),
+            _ => Ok(text),
+        }
+    }
+
     fn find_method_for_value(&self, receiver: &Value, method: &str) -> Option<Rc<FunctionDecl>> {
         let implementations = self.impls.get(type_name_of(receiver))?;
         let type_args = self.runtime_type_args(receiver);
@@ -1946,6 +2063,7 @@ impl Interpreter {
                     impls: &self.impls,
                     owners: &self.owners,
                     default_methods: &self.default_methods,
+                    own_text: self.own_text,
                 },
             )
     }
@@ -1970,6 +2088,7 @@ impl Interpreter {
                 impls: &self.impls,
                 owners: &self.owners,
                 default_methods: &self.default_methods,
+                own_text: self.own_text,
             },
             unmoved,
         )
@@ -3298,7 +3417,10 @@ impl Interpreter {
             }
             match name.as_str() {
                 "print" => {
-                    let v = self.eval_arg(&args[0], env)?;
+                    let mut v = self.eval_arg(&args[0], env)?;
+                    if self.own_text {
+                        v = Value::String(self.text_of(&v, env)?);
+                    }
                     match &mut self.debugger {
                         Some(dbg) => dbg.send_output(&format!("{v}\n")),
                         None => {
@@ -3696,7 +3818,7 @@ impl Interpreter {
         if let Expr::FieldAccess(obj, method) = callee.unlocated() {
             let receiver = self.eval_expr(obj, env)?;
             if method == "to_string" {
-                return Ok(Value::String(receiver.to_string()));
+                return Ok(Value::String(self.text_of(&receiver, env)?));
             }
             if let Value::Quantity(v, dimension, unit) = &receiver {
                 if args.is_empty() && method == "value" {

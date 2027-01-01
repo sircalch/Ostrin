@@ -417,3 +417,8 @@ impl Expr {
         }
     }
 }
+
+/// The name that a type has in its module: `Shape` for `geometry::Shape`.
+pub fn own_name(name: &str) -> &str {
+    name.rsplit_once("::").map_or(name, |(_, own)| own)
+}

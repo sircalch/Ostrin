@@ -32,6 +32,7 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - `Int` and `Float` do not mix on their own: write `n as Float`. `as` converts everything to its left, so use
   parentheses after another operand: `1.0 + (n as Float)`. Integer overflow stops the program.
 - Text joins with text only: use `"${value}"` or `value.to_string()`.
+  `impl Point { fn to_string(self) -> String { ... } }` gives a type its own text, which `print` and collections use too.
 - Operands and arguments are evaluated from left to right. `and`, `or`, `unwrap_or` and `ok_or` evaluate their right side
   only when they need it.
 - A `for` loop visits the elements that the list had when the loop started, even if its body changes the list. It goes

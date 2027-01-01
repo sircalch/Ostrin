@@ -286,6 +286,11 @@ pub fn to_string(a: BigInt) -> String {
     text
 }
 
+impl BigInt {
+    /// `print` and `${}` show the number in base ten.
+    fn to_string(self) -> String { to_string(self) }
+}
+
 /// Parse an optional sign followed by decimal digits.
 pub fn parse(text: String) -> Result<BigInt, String> {
     negative = text.starts_with("-")
@@ -778,6 +783,11 @@ pub fn fraction_to_string(r: Rational) -> String {
         return to_string(r.numerator)
     }
     to_string(r.numerator) + "/" + to_string(r.denominator)
+}
+
+impl Rational {
+    /// `print` and `${}` show `n/d`, or `n` when it is whole.
+    fn to_string(self) -> String { fraction_to_string(self) }
 }
 
 pub fn fraction_to_float(r: Rational) -> Float {

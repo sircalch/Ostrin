@@ -427,6 +427,8 @@ pub struct World<'a> {
     pub records: &'a NameMap<String, Rc<RecordDecl>>,
     pub enums: &'a NameMap<String, Rc<EnumDecl>>,
     pub impls: &'a NameMap<String, Vec<RuntimeImpl>>,
+    /// Whether a type of the program has its own `to_string`.
+    pub own_text: bool,
     pub owners: &'a HashMap<usize, Option<String>, PointerHash>,
     pub default_methods: &'a HashMap<String, Vec<Rc<FunctionDecl>>>,
 }
@@ -2156,6 +2158,10 @@ impl<'a> Translator<'a> {
         let base = self.alloc_any()?;
         let (ty, a) = self.expr(object, Some(base))?;
         if method == "to_string" && args.is_empty() {
+            // The method of the program may be for a value inside this one.
+            if self.world.own_text && ty.is_object() && ty != Ty::Str {
+                return None;
+            }
             let elem = type_elem(ty)?;
             let to = self.target_object(want, mark)?;
             self.emit(if ty.is_object() {

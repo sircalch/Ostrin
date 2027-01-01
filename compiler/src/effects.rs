@@ -1330,6 +1330,7 @@ fn walk_expr(expr: &Expr, function: &str, file: Option<&str>, report: &mut Effec
                 }
             }
             note_comparisons(callee, args, function, report);
+            note_text(callee, args, function, report);
             walk_expr(callee, function, file, report);
             for arg in args {
                 match arg {
@@ -2782,6 +2783,14 @@ fn expression_path(expr: &Expr) -> Option<String> {
 }
 
 /// The implementations of `method` that comparing or adding values of type `ty` can run, also those of their parts.
+/// The methods called `method` of every type: any of them can run where the type is not known.
+fn every_own<'a>(method: &'a str, report: &'a EffectReport) -> impl Iterator<Item = String> + 'a {
+    let types = report.impl_methods_by_type.values();
+    types
+        .filter_map(move |methods| methods.get(method))
+        .cloned()
+}
+
 fn collect_operator_targets(
     ty: &Ty,
     method: &str,
@@ -2808,7 +2817,12 @@ fn collect_operator_targets(
                     .get(&(bound.clone(), method.to_string()));
                 targets.extend(found.into_iter().flatten().cloned());
             }
+            if method == "to_string" {
+                targets.extend(every_own(method, report));
+            }
         }
+        // The value inside, or something that it holds, can have a text of its own.
+        Ty::Dyn(_) if method == "to_string" => targets.extend(every_own(method, report)),
         Ty::Named(name) | Ty::Applied(name, _) => {
             let own = report
                 .impl_methods_by_type
@@ -2869,6 +2883,18 @@ fn note_operator(op: BinOp, left: &Expr, right: &Expr, function: &str, report: &
     // `2.0 * v` runs the reflected method of `v`.
     if let Some(ty) = expression_type(right, report).cloned() {
         note_operator_on(&ty, &format!("r{method}"), function, report);
+    }
+}
+
+/// `print(x)` and `x.to_string()` run the `to_string` of the program for the types that have their own.
+fn note_text(callee: &Expr, args: &[Arg], function: &str, report: &mut EffectReport) {
+    let shown = match (callee.unlocated(), args) {
+        (Expr::Ident(name), [Arg::Positional(value)]) if name == "print" => value,
+        (Expr::FieldAccess(receiver, method), []) if method == "to_string" => receiver.as_ref(),
+        _ => return,
+    };
+    if let Some(ty) = expression_type(shown, report).cloned() {
+        note_operator_on(&ty, "to_string", function, report);
     }
 }
 
@@ -3276,6 +3302,13 @@ fn is_known_effect_free_call(callee: &Expr, report: &EffectReport) -> bool {
             !report.free_function_names.contains(name)
                 && !is_function_value(callee, report)
                 && is_known_effect_free_global(name)
+        }
+        // `note_text` has the methods that this one may run.
+        Expr::FieldAccess(receiver, method)
+            if method == "to_string"
+                && matches!(expression_type(receiver, report), Some(Ty::Generic(_))) =>
+        {
+            true
         }
         Expr::FieldAccess(receiver, method) => {
             report
