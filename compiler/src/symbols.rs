@@ -493,7 +493,42 @@ fn core_members() -> Vec<MemberSymbol> {
                 source_file: None,
             },
         )
+        .chain(shared_methods())
         .collect()
+}
+
+/// The methods of `methods.ostrin`.
+fn shared_methods() -> Vec<MemberSymbol> {
+    let mut members = Vec::new();
+    for owner in crate::methods::TYPES {
+        for name in crate::methods::names(owner) {
+            let Some(f) = crate::methods::of_type(owner, &name) else {
+                continue;
+            };
+            let owner_generics: Vec<String> = match f.params.first().map(|param| &param.ty) {
+                Some(Type::Named(_, args)) => args.iter().map(type_to_string).collect(),
+                _ => Vec::new(),
+            };
+            let generics: Vec<GenericParam> = f
+                .generics
+                .iter()
+                .filter(|generic| !owner_generics.contains(&generic.name))
+                .cloned()
+                .collect();
+            let signature = method_signature(&name, &generics, &f.params[1..], &f.return_type);
+            members.push(MemberSymbol {
+                owner: owner.to_string(),
+                owner_generics,
+                kind: "method",
+                detail: signature.trim_start_matches("fn ").to_string(),
+                name,
+                result_type: Some(type_to_string(&f.return_type)),
+                span: None,
+                source_file: None,
+            });
+        }
+    }
+    members
 }
 
 fn function_symbol(function: &FunctionDecl, kind: &'static str, name: &str) -> Symbol {

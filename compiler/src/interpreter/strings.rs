@@ -26,7 +26,7 @@ fn list_of(items: Vec<String>) -> Value {
     )))
 }
 
-fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
 }
 

@@ -183,10 +183,27 @@ Lists, methods that change the list (it must be `mut`): `push`, `set(index, valu
 `first`, `last`, `max`, `min` (each an `Option`), `contains(value)`, `index_of(value)` (an `Option<Int>`),
 `slice(start, end)`, `concat(other)`, `reversed`, `sorted`, `sorted_by(fn(x) { key })`, `sum`, `map`, `filter`, `fold`,
 `find`, `any`, `all`, `join`. There is no `sort` in place: write `xs = xs.sorted()`. `contains` needs elements with
-`Eq`, and `sorted`, `max` and `min` need `Ord`; `enum Level: Eq, Ord {` orders the variants as they are declared. Maps: `m[key]` (stops the program if the key is missing), `m[key] = value`, `set`, `get` (an `Option`),
-`remove`, `contains_key`, `keys`, `values`, `count`. Sets: `add`, `contains`, `remove`, `count`, `to_list`. Strings:
-`length`, `is_empty`, `slice`, `char_at`, `trim`, `split`, `lines`, `chars`, `contains`, `starts_with`, `ends_with`,
-`replace`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`).
+`Eq`, and `sorted`, `max` and `min` need `Ord`; `enum Level: Eq, Ord {` orders the variants as they are declared.
+Also `take(n)`, `skip(n)`, `chunks(size)`, `flatten`, `flat_map(f)`, `position(test)` (an `Option<Int>`), `reduce(f)`,
+`max_by(key)`, `min_by(key)` (each an `Option`), `unique`, `to_set`, `group_by(key)` (a `Map<K, List<T>>`) and, with `mut`,
+`extend(other)`.
+
+Maps: `m[key]` (stops the program if the key is missing), `m[key] = value`, `set`, `get` (an `Option`),
+`get_or(key, default)`, `remove`, `contains_key`, `keys`, `values`, `length` (or `count`), `is_empty`, `merge(other)` (a new
+map where `other` wins), `filter(fn(k, v) { ... })`, `map_values(f)`, `clear`. To count: `m.set(w, m.get_or(w, 0) + 1)`.
+Sets: `add`, `contains`, `remove`, `length` (or `count`), `is_empty`, `to_list`, `union`, `intersection`, `difference`,
+`is_subset`, `clear`.
+
+Strings: `length`, `is_empty`, `slice(start, end)`, `char_at`, `trim`, `trim_start`, `trim_end`, `split`, `lines`, `words`,
+`chars`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `index_of`, `last_index_of` (the last four
+return an `Option`), `count(part)`, `replace`, `repeat(n)`, `reversed`, `pad_left(width, fill)`, `pad_right(width, fill)`,
+`to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`). Chars: `is_digit`, `is_ascii_letter`,
+`is_whitespace`, `codepoint`. Numbers: `abs`, `min(other)`, `max(other)`, `clamp(low, high)`; `n.pow(k)` of an `Int`,
+`x.is_nan()` of a `Float`.
+
+Options: `is_some`, `is_none`, `unwrap`, `unwrap_or(value)`, `unwrap_or_else(f)`, `expect(message)`, `map`, `and_then`,
+`or_else(f)`, `filter`, `ok_or(error)`. Results: `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `unwrap_or_else(f)`,
+`expect(message)`, `map`, `map_err`, `and_then`, `ok`, `err` (the last two return an `Option`).
 
 ## Tasks and channels
 

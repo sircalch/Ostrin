@@ -70,7 +70,7 @@ pub fn set_c_identifier_escape(enabled: bool) {
 
 /// The C name of an identifier. With the escape enabled, a C-reserved name or a name that already starts with `K_` gets the
 /// prefix `K_`. The map is injective: prefixed names never collide with names that are kept as they are.
-fn c_identifier(text: String) -> String {
+pub fn c_identifier(text: String) -> String {
     if C_IDENTIFIER_ESCAPE.load(Ordering::SeqCst)
         && (C_RESERVED.contains(&text.as_str()) || text.starts_with("K_"))
     {

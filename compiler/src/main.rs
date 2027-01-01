@@ -16,6 +16,7 @@ mod ir_c;
 mod lexer;
 mod lsp;
 mod mcp;
+mod methods;
 mod modules;
 mod native_forms;
 mod order;

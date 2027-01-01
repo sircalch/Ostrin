@@ -1,0 +1,519 @@
+// Methods of the built-in types, written once for both engines: `m.length()` runs `ostrin_map_length(m)`. The name says the
+// type, the first parameter is the receiver, and the checker takes the types from here (see `methods.rs`).
+// The bodies use only what every emitter has: no `m[key]`, no `loop`, no `for` over a set, and other functions of this
+// file by their name.
+
+fn ostrin_map_length<K: Hash + Eq, V>(map: Map<K, V>) -> Int {
+    map.count()
+}
+
+fn ostrin_map_is_empty<K: Hash + Eq, V>(map: Map<K, V>) -> Bool {
+    map.count() == 0
+}
+
+fn ostrin_map_get_or<K: Hash + Eq, V>(map: Map<K, V>, key: K, default: V) -> V {
+    map.get(key).unwrap_or(default)
+}
+
+// The values of `other` win.
+fn ostrin_map_merge<K: Hash + Eq, V>(map: Map<K, V>, other: Map<K, V>) -> Map<K, V> {
+    mut out = Map<K, V>()
+    for key in map.keys() {
+        out.set(key, map.get(key).unwrap())
+    }
+    for key in other.keys() {
+        out.set(key, other.get(key).unwrap())
+    }
+    out
+}
+
+fn ostrin_map_filter<K: Hash + Eq, V>(map: Map<K, V>, keep: fn(K, V) -> Bool) -> Map<K, V> {
+    mut out = Map<K, V>()
+    keys = map.keys()
+    values = map.values()
+    mut i = 0
+    while i < keys.length() {
+        if keep(keys[i], values[i]) {
+            out.set(keys[i], values[i])
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_map_map_values<K: Hash + Eq, V, U>(map: Map<K, V>, transform: fn(V) -> U) -> Map<K, U> {
+    mut out = Map<K, U>()
+    keys = map.keys()
+    values = map.values()
+    mut i = 0
+    while i < keys.length() {
+        out.set(keys[i], transform(values[i]))
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_map_clear<K: Hash + Eq, V>(map: Map<K, V>) -> Void {
+    mut target = map
+    for key in map.keys() {
+        target.remove(key)
+    }
+}
+
+fn ostrin_set_length<T: Hash + Eq>(set: Set<T>) -> Int {
+    set.count()
+}
+
+fn ostrin_set_is_empty<T: Hash + Eq>(set: Set<T>) -> Bool {
+    set.count() == 0
+}
+
+fn ostrin_set_union<T: Hash + Eq>(set: Set<T>, other: Set<T>) -> Set<T> {
+    mut out = Set<T>()
+    for item in set.to_list() {
+        out.add(item)
+    }
+    for item in other.to_list() {
+        out.add(item)
+    }
+    out
+}
+
+fn ostrin_set_intersection<T: Hash + Eq>(set: Set<T>, other: Set<T>) -> Set<T> {
+    mut out = Set<T>()
+    for item in set.to_list() {
+        if other.contains(item) {
+            out.add(item)
+        }
+    }
+    out
+}
+
+fn ostrin_set_difference<T: Hash + Eq>(set: Set<T>, other: Set<T>) -> Set<T> {
+    mut out = Set<T>()
+    for item in set.to_list() {
+        if not other.contains(item) {
+            out.add(item)
+        }
+    }
+    out
+}
+
+fn ostrin_set_is_subset<T: Hash + Eq>(set: Set<T>, other: Set<T>) -> Bool {
+    for item in set.to_list() {
+        if not other.contains(item) {
+            return false
+        }
+    }
+    true
+}
+
+fn ostrin_set_clear<T: Hash + Eq>(set: Set<T>) -> Void {
+    mut target = set
+    for item in set.to_list() {
+        target.remove(item)
+    }
+}
+
+fn ostrin_list_take<T>(items: List<T>, count: Int) -> List<T> {
+    mut out = List<T>()
+    mut i = 0
+    while i < count and i < items.length() {
+        out.push(items[i])
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_list_skip<T>(items: List<T>, count: Int) -> List<T> {
+    mut out = List<T>()
+    mut i = count
+    if i < 0 {
+        i = 0
+    }
+    while i < items.length() {
+        out.push(items[i])
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_list_chunks<T>(items: List<T>, size: Int) -> List<List<T>> {
+    if size < 1 {
+        panic("'chunks' needs a size of at least 1, got " + size.to_string())
+    }
+    mut out = List<List<T>>()
+    mut i = 0
+    while i < items.length() {
+        mut chunk = List<T>()
+        while chunk.length() < size and i < items.length() {
+            chunk.push(items[i])
+            i = i + 1
+        }
+        out.push(chunk)
+    }
+    out
+}
+
+fn ostrin_list_flatten<T>(items: List<List<T>>) -> List<T> {
+    mut out = List<T>()
+    for part in items {
+        for item in part {
+            out.push(item)
+        }
+    }
+    out
+}
+
+fn ostrin_list_flat_map<T, U>(items: List<T>, transform: fn(T) -> List<U>) -> List<U> {
+    mut out = List<U>()
+    for item in items {
+        for made in transform(item) {
+            out.push(made)
+        }
+    }
+    out
+}
+
+fn ostrin_list_position<T>(items: List<T>, test: fn(T) -> Bool) -> Option<Int> {
+    mut i = 0
+    while i < items.length() {
+        if test(items[i]) {
+            return Some(i)
+        }
+        i = i + 1
+    }
+    None
+}
+
+fn ostrin_list_reduce<T>(items: List<T>, combine: fn(T, T) -> T) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    mut total = items[0]
+    mut i = 1
+    while i < items.length() {
+        total = combine(total, items[i])
+        i = i + 1
+    }
+    Some(total)
+}
+
+// The first of those with the greatest key.
+fn ostrin_list_max_by<T, K: Ord>(items: List<T>, key: fn(T) -> K) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    mut best = items[0]
+    mut best_key = key(best)
+    mut i = 1
+    while i < items.length() {
+        item = items[i]
+        item_key = key(item)
+        if item_key > best_key {
+            best = item
+            best_key = item_key
+        }
+        i = i + 1
+    }
+    Some(best)
+}
+
+fn ostrin_list_min_by<T, K: Ord>(items: List<T>, key: fn(T) -> K) -> Option<T> {
+    if items.length() == 0 {
+        return None
+    }
+    mut best = items[0]
+    mut best_key = key(best)
+    mut i = 1
+    while i < items.length() {
+        item = items[i]
+        item_key = key(item)
+        if best_key > item_key {
+            best = item
+            best_key = item_key
+        }
+        i = i + 1
+    }
+    Some(best)
+}
+
+fn ostrin_list_unique<T: Hash + Eq>(items: List<T>) -> List<T> {
+    mut seen = Set<T>()
+    mut out = List<T>()
+    for item in items {
+        if not seen.contains(item) {
+            seen.add(item)
+            out.push(item)
+        }
+    }
+    out
+}
+
+fn ostrin_list_to_set<T: Hash + Eq>(items: List<T>) -> Set<T> {
+    mut out = Set<T>()
+    for item in items {
+        out.add(item)
+    }
+    out
+}
+
+fn ostrin_list_group_by<T, K: Hash + Eq>(items: List<T>, key: fn(T) -> K) -> Map<K, List<T>> {
+    mut out = Map<K, List<T>>()
+    for item in items {
+        item_key = key(item)
+        found = out.get(item_key)
+        if found.is_some() {
+            mut group = found.unwrap()
+            group.push(item)
+        } else {
+            mut group = List<T>()
+            group.push(item)
+            out.set(item_key, group)
+        }
+    }
+    out
+}
+
+fn ostrin_list_extend<T>(items: List<T>, other: List<T>) -> Void {
+    mut target = items
+    count = other.length()
+    mut i = 0
+    while i < count {
+        target.push(other[i])
+        i = i + 1
+    }
+}
+
+fn ostrin_option_and_then<T, U>(value: Option<T>, next: fn(T) -> Option<U>) -> Option<U> {
+    if value.is_none() {
+        return None
+    }
+    next(value.unwrap())
+}
+
+fn ostrin_option_or_else<T>(value: Option<T>, other: fn() -> Option<T>) -> Option<T> {
+    if value.is_some() {
+        return value
+    }
+    other()
+}
+
+fn ostrin_option_unwrap_or_else<T>(value: Option<T>, other: fn() -> T) -> T {
+    if value.is_some() {
+        return value.unwrap()
+    }
+    other()
+}
+
+fn ostrin_option_filter<T>(value: Option<T>, keep: fn(T) -> Bool) -> Option<T> {
+    if value.is_none() {
+        return None
+    }
+    if keep(value.unwrap()) {
+        return value
+    }
+    None
+}
+
+fn ostrin_option_expect<T>(value: Option<T>, message: String) -> T {
+    if value.is_none() {
+        panic(message)
+    }
+    value.unwrap()
+}
+
+fn ostrin_result_and_then<T, U, E>(value: Result<T, E>, next: fn(T) -> Result<U, E>) -> Result<U, E> {
+    match value {
+        Ok(found) => next(found),
+        Err(error) => Err(error),
+    }
+}
+
+fn ostrin_result_unwrap_or_else<T, E>(value: Result<T, E>, other: fn(E) -> T) -> T {
+    match value {
+        Ok(found) => found,
+        Err(error) => other(error),
+    }
+}
+
+fn ostrin_result_err<T, E>(value: Result<T, E>) -> Option<E> {
+    match value {
+        Ok(_) => None,
+        Err(error) => Some(error),
+    }
+}
+
+fn ostrin_result_expect<T, E>(value: Result<T, E>, message: String) -> T {
+    if value.is_err() {
+        panic(message)
+    }
+    value.unwrap()
+}
+
+fn ostrin_string_index_of(text: String, part: String) -> Option<Int> {
+    if part.is_empty() {
+        return Some(0)
+    }
+    pieces = text.split(part)
+    if pieces.length() == 1 {
+        return None
+    }
+    Some(pieces[0].length())
+}
+
+fn ostrin_string_last_index_of(text: String, part: String) -> Option<Int> {
+    if part.is_empty() {
+        return Some(text.length())
+    }
+    // The pieces of the text read backwards, since `part` can overlap with itself.
+    pieces = ostrin_string_reversed(text).split(ostrin_string_reversed(part))
+    if pieces.length() == 1 {
+        return None
+    }
+    Some(text.length() - pieces[0].length() - part.length())
+}
+
+// How many times `part` is in the text, without overlaps.
+fn ostrin_string_count(text: String, part: String) -> Int {
+    text.split(part).length() - 1
+}
+
+fn ostrin_string_repeat(text: String, count: Int) -> String {
+    mut pieces = List<String>()
+    mut i = 0
+    while i < count {
+        pieces.push(text)
+        i = i + 1
+    }
+    pieces.join("")
+}
+
+fn ostrin_string_reversed(text: String) -> String {
+    letters = text.chars()
+    mut pieces = List<String>()
+    mut i = letters.length() - 1
+    while i >= 0 {
+        pieces.push(letters[i].to_string())
+        i = i - 1
+    }
+    pieces.join("")
+}
+
+fn ostrin_string_fill(missing: Int, fill: String) -> String {
+    if missing < 1 {
+        return ""
+    }
+    if fill.is_empty() {
+        panic("a text cannot be filled with an empty one")
+    }
+    ostrin_string_repeat(fill, missing / fill.length() + 1).slice(0, missing)
+}
+
+fn ostrin_string_pad_left(text: String, width: Int, fill: String) -> String {
+    ostrin_string_fill(width - text.length(), fill) + text
+}
+
+fn ostrin_string_pad_right(text: String, width: Int, fill: String) -> String {
+    text + ostrin_string_fill(width - text.length(), fill)
+}
+
+fn ostrin_string_trim_start(text: String) -> String {
+    // The mark keeps the spaces at the end.
+    marked = (text + "|").trim()
+    marked.slice(0, marked.length() - 1)
+}
+
+fn ostrin_string_trim_end(text: String) -> String {
+    marked = ("|" + text).trim()
+    marked.slice(1, marked.length())
+}
+
+fn ostrin_string_strip_prefix(text: String, prefix: String) -> Option<String> {
+    if not text.starts_with(prefix) {
+        return None
+    }
+    Some(text.slice(prefix.length(), text.length()))
+}
+
+fn ostrin_string_strip_suffix(text: String, suffix: String) -> Option<String> {
+    if not text.ends_with(suffix) {
+        return None
+    }
+    Some(text.slice(0, text.length() - suffix.length()))
+}
+
+fn ostrin_string_words(text: String) -> List<String> {
+    mut words = List<String>()
+    for piece in text.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") {
+        if not piece.is_empty() {
+            words.push(piece)
+        }
+    }
+    words
+}
+
+fn ostrin_char_codepoint(letter: Char) -> Int {
+    letter.to_string().codepoint().unwrap()
+}
+
+fn ostrin_char_is_digit(letter: Char) -> Bool {
+    letter >= '0' and letter <= '9'
+}
+
+fn ostrin_char_is_ascii_letter(letter: Char) -> Bool {
+    letter >= 'a' and letter <= 'z' or letter >= 'A' and letter <= 'Z'
+}
+
+fn ostrin_char_is_whitespace(letter: Char) -> Bool {
+    letter.to_string().trim().is_empty()
+}
+
+fn ostrin_int_abs(number: Int) -> Int {
+    if number < 0 { 0 - number } else { number }
+}
+
+fn ostrin_int_min(number: Int, other: Int) -> Int {
+    if other < number { other } else { number }
+}
+
+fn ostrin_int_max(number: Int, other: Int) -> Int {
+    if other > number { other } else { number }
+}
+
+fn ostrin_int_clamp(number: Int, low: Int, high: Int) -> Int {
+    if number < low { low } else { if number > high { high } else { number } }
+}
+
+fn ostrin_int_pow(number: Int, exponent: Int) -> Int {
+    if exponent < 0 {
+        panic("'pow' of an Int needs an exponent of at least 0, got " + exponent.to_string())
+    }
+    mut result = 1
+    mut i = 0
+    while i < exponent {
+        result = result * number
+        i = i + 1
+    }
+    result
+}
+
+fn ostrin_float_abs(number: Float) -> Float {
+    if number < 0.0 { 0.0 - number } else { number + 0.0 }
+}
+
+fn ostrin_float_min(number: Float, other: Float) -> Float {
+    if other < number { other } else { number }
+}
+
+fn ostrin_float_max(number: Float, other: Float) -> Float {
+    if other > number { other } else { number }
+}
+
+fn ostrin_float_clamp(number: Float, low: Float, high: Float) -> Float {
+    if number < low { low } else { if number > high { high } else { number } }
+}
+
+fn ostrin_float_is_nan(number: Float) -> Bool {
+    number != number
+}
