@@ -9972,6 +9972,13 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// The name of a type as the program writes it, without its module or its arguments.
+    fn shown_name(&self, ty: &CType) -> String {
+        let name = mangle_ctype(ty);
+        let base = self.instance_info.get(&name).map(|(base, _)| base);
+        crate::ast::own_name(base.unwrap_or(&name)).to_string()
+    }
+
     /// A C expression (`const char*`) rendering `code` the way `print` does.
     /// Records and enums go through a generated `ostrin_show_<Name>`.
     fn show_expr(&mut self, code: &str, ty: &CType) -> Result<String, String> {
@@ -9987,7 +9994,7 @@ impl<'a> Codegen<'a> {
             // A literal: releasing it is a no-op, as for the text of a Bool.
             CType::Weak(target) => Ok(format!(
                 "((void)({code}), \"Weak<{}>\")",
-                mangle_ctype(target)
+                self.shown_name(target)
             )),
             CType::Quantity(_) => Ok(format!("ostrin_qty_to_string({code})")),
             CType::Array(e) if matches!(**e, CType::Quantity(_)) => {
@@ -10128,11 +10135,7 @@ impl<'a> Codegen<'a> {
                 out.push_str("    return \"?\";\n");
             }
             CType::Record(name) => {
-                let base = self
-                    .instance_info
-                    .get(name)
-                    .map(|(b, _)| b.clone())
-                    .unwrap_or_else(|| name.clone());
+                let base = self.shown_name(ty);
                 out.push_str(&format!(
                     "    const char* s = {};\n",
                     c_string_literal(&format!("{base} {{ "))
@@ -10720,7 +10723,7 @@ impl<'a> Codegen<'a> {
                 format!(
                     "((void)({}), \"Weak<{}>\")",
                     arg_codes[0],
-                    mangle_ctype(target)
+                    self.shown_name(target)
                 ),
             ),
             CType::Channel(_) | CType::Task(_) | CType::Rng => {

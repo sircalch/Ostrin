@@ -464,6 +464,11 @@ pub fn mpoly_to_text(p: MPoly) -> String {
     text
 }
 
+impl MPoly {
+    /// `print` and `${}` show the polynomial.
+    fn to_string(self) -> String { mpoly_to_text(self) }
+}
+
 // ---------------------------------------------------------------- interchange lines
 
 /// The polynomial of interchange lines "coefficient|e1,e2,..." (see std.symbolic.expression_term_lines). The coefficients

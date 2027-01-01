@@ -205,6 +205,11 @@ pub fn poly_to_string(p: Poly) -> String {
     text + "]"
 }
 
+impl Poly {
+    /// `print` and `${}` show the polynomial.
+    fn to_string(self) -> String { poly_to_string(self) }
+}
+
 // ---------------------------------------------------------------- arithmetic
 
 /// a + b

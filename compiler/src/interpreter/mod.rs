@@ -458,7 +458,7 @@ fn write_value<W: Writer>(f: &mut dyn fmt::Write, value: &Value, writer: &mut W)
             }
             Value::Closure(..) => write!(f, "<function>"),
             Value::Record(name, data) => {
-                write!(f, "{name} {{ ")?;
+                write!(f, "{} {{ ", crate::ast::own_name(name))?;
                 for (i, (k, v)) in Held::of(data, writer).iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -514,7 +514,7 @@ fn write_value<W: Writer>(f: &mut dyn fmt::Write, value: &Value, writer: &mut W)
                 }
             }
             Value::Channel(state) => write!(f, "Channel({} pending)", state.borrow().queue.len()),
-            Value::Weak(_, name) => write!(f, "Weak<{name}>"),
+            Value::Weak(_, name) => write!(f, "Weak<{}>", crate::ast::own_name(name)),
             Value::Map(state) => {
                 write!(f, "[")?;
                 for (i, (k, v)) in Held::of(state, writer).iter().enumerate() {

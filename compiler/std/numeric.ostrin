@@ -1433,6 +1433,11 @@ pub record Complex {
 }
 
 impl Complex {
+    /// `print` and `${}` show `1.5 - 2i`.
+    fn to_string(self) -> String {
+        if self.im < 0.0 { "${self.re} - ${-self.im}i" } else { "${self.re} + ${self.im + 0.0}i" }
+    }
+
     /// The real component.
     fn real(self) -> Float { self.re }
 

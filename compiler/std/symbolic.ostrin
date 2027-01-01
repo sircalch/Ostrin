@@ -1023,6 +1023,11 @@ pub fn show(a: Expr) -> String {
     show_ids(a.store, a.id)
 }
 
+impl Expr {
+    /// `print` and `${}` show the expression.
+    fn to_string(self) -> String { show(self) }
+}
+
 /// Distribute products over sums and expand small integer powers of sums.
 pub fn expand(a: Expr) -> Expr {
     wrap(a.store, expand_ids(a.store, a.id))

@@ -9170,7 +9170,7 @@ fn json_standard_library_matches_between_backends_and_is_leak_free() {
     assert!(
         stdout(&report)
             .lines()
-            .any(|line| line == "native-source: <ostrin-std>/json.ostrin ir=33 hir=3 ast=0"),
+            .any(|line| line == "native-source: <ostrin-std>/json.ostrin ir=33 hir=4 ast=0"),
         "JSON parser should lower string escapes and numeric parsing through IR: {}",
         stdout(&report)
     );
@@ -9871,7 +9871,7 @@ fn main() -> Void {
     let report = run(&["--native-type-report", &file]);
     assert!(report.status.success(), "{}", stderr(&report));
     assert!(
-        stdout(&report).contains("hir-generated: 6")
+        stdout(&report).contains("hir-generated: 7")
             && stdout(&report).contains("ast-fallback: 0")
             && stdout(&report).contains("divergences: 0"),
         "regression must exercise HIR without AST fallback: {}",
@@ -19198,7 +19198,7 @@ fn std_numeric_cholesky_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=87")
+        numeric_source.contains("ir=88")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric linear algebra regression in native lowering: {numeric_source}"
@@ -20186,7 +20186,7 @@ fn std_numeric_svd_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=87")
+        numeric_source.contains("ir=88")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric SVD lowering report changed unexpectedly: {numeric_source}"
@@ -20218,7 +20218,7 @@ fn std_numeric_eigen_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=87")
+        numeric_source.contains("ir=88")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric eigen lowering report changed unexpectedly: {numeric_source}"
@@ -20250,7 +20250,7 @@ fn std_numeric_complex_linear_algebra_matches_interpreter_and_native() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=87")
+        numeric_source.contains("ir=88")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "numeric complex lowering report changed unexpectedly: {numeric_source}"
@@ -20324,7 +20324,7 @@ fn std_numeric_quantity_arrays_use_the_ir_boundary() {
         .find(|line| line.starts_with("native-source: <ostrin-std>/numeric.ostrin "))
         .unwrap_or_else(|| panic!("missing std.numeric source report: {report_text}"));
     assert!(
-        numeric_source.contains("ir=91")
+        numeric_source.contains("ir=92")
             && numeric_source.contains("hir=0")
             && numeric_source.contains("ast=0"),
         "quantity-array IR coverage regressed: {numeric_source}"
@@ -21160,7 +21160,7 @@ fn std_symbolic_validation_agrees_with_independent_oracles_in_both_backends() {
         // the repeated-name check and the negative-exponent refusal; 164 after rat_quotient, the promoting division the
         // closed forms and the cancellation rule use); the guarded property is that no node falls back to the slower HIR
         // or AST lowering.
-        symbolic_source.contains("ir=164")
+        symbolic_source.contains("ir=165")
             && symbolic_source.contains("hir=0")
             && symbolic_source.contains("ast=0"),
         "symbolic lowering regressed: {symbolic_source}"
@@ -22420,7 +22420,7 @@ fn std_bigint_validation_matches_an_independent_oracle_in_both_backends() {
         .unwrap_or_else(|| panic!("missing std.bigint source report: {report_text}"));
     assert!(
         // One function more than before: ratio_float, the Float quotient that no longer turns two out-of-range integers into NaN.
-        source.contains("ir=75") && source.contains("hir=0") && source.contains("ast=0"),
+        source.contains("ir=77") && source.contains("hir=0") && source.contains("ast=0"),
         "bigint lowering regressed: {source}"
     );
 }
@@ -33383,4 +33383,105 @@ fn the_effects_of_an_own_text_are_those_of_who_shows_the_value() {
         report.contains("functions without known effects: 1 "),
         "{report}"
     );
+}
+
+#[test]
+fn the_types_of_the_library_show_what_they_are() {
+    assert_every_emitter_agrees(
+        "the_types_of_the_library_show_what_they_are",
+        r##"import std.bigint
+import std.json
+import std.mpolynomial
+import std.numeric
+import std.polynomial
+import std.symbolic
+import std.time
+fn main() -> Void {
+    a = bigint.from_int(123456789012)
+    print(a * a)
+    print([a, a + a])
+    print(bigint.fraction_from_ints(6, 4))
+    print(bigint.fraction_from_ints(1, 0))
+    print(Complex { re: 1.5, im: -2.0 })
+    print("${Complex { re: 0.0, im: 1.0 }}")
+    print(time.date(2027, 1, 1))
+    print(json.parse("{\"a\": [1, null, \"x\"]}"))
+    print(time.date(2027, 2, 30))
+    print(Complex { re: 1.0, im: -0.0 })
+    p = polynomial.poly_from_ints([1, 0, -3])
+    print(p)
+    st = symbolic.store()
+    x = symbolic.symbol(st, "x")
+    print(x * x + x)
+    print([symbolic.diff(x * x, x)])
+    print(polynomial.poly_divmod(p, polynomial.poly_from_ints([1, 1])))
+}
+"##,
+        r##"15241578753153483936144
+[123456789012, 246913578024]
+Ok(3/2)
+Err(rational with a zero denominator)
+1.5 - 2i
+0 + 1i
+2027-01-01
+Ok({"a":[1,null,"x"]})
+invalid date 2027-2-30
+1 + 0i
+[1, 0, -3]
+x + x^2
+[Ok(2*x)]
+Ok(Division { quotient: [3, -3], remainder: [-2] })
+"##,
+    );
+}
+
+#[test]
+fn a_type_of_a_module_shows_its_own_name() {
+    let module = temp_source(
+        "geo_shown.ostrin",
+        r#"pub record Shape {
+    n: Int
+}
+pub enum Kind {
+    Round
+    Flat(Shape)
+}
+pub record Gen<T> {
+    it: T
+}
+pub fn make() -> Shape { Shape { n: 1 } }
+pub fn kind() -> Kind { Flat(make()) }
+pub fn gen() -> Gen<Shape> { Gen { it: make() } }
+"#,
+    );
+    let module = std::path::Path::new(&module).file_stem().unwrap();
+    let main = r#"import geo_shown as geo
+record My__Own {
+    a: Int
+}
+fn main() -> Void {
+    print(geo.make())
+    print([geo.kind(), Round])
+    print(geo.gen())
+    print(My__Own { a: 1 })
+    print(Weak(geo.make()))
+    w = Weak(My__Own { a: 2 })
+    print(w)
+}
+"#
+    .replace("geo_shown", module.to_str().unwrap());
+    let file = temp_source("geo_shown_main.ostrin", &main);
+    let expected = "Shape { n: 1 }\n[Flat(Shape { n: 1 }), Round]\nGen { it: Shape { n: 1 } }\nMy__Own { a: 1 }\nWeak<Shape>\nWeak<My__Own>\n";
+    let out = run(&["--run", &file]);
+    assert_eq!(
+        stdout(&out).replace("\r\n", "\n"),
+        expected,
+        "{}",
+        stderr(&out)
+    );
+    let program = file.replace(".ostrin", ".exe");
+    let built = run(&["--compile", "--out", &program, &file]);
+    assert!(built.status.success(), "{}", stderr(&built));
+    let out = Command::new(&program).output().expect("the program runs");
+    assert_eq!(stdout(&out).replace("\r\n", "\n"), expected);
 }

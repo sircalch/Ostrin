@@ -9,7 +9,7 @@ globalThis.OSTRIN_SITE_FACTS = Object.freeze({
   "designDocs": "35",
   "examples": "369",
   "experimentBundles": "30",
-  "integrationTests": "649",
+  "integrationTests": "651",
   "differentialTests": "6",
   "unitTests": "43"
 });

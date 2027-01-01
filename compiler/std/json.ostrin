@@ -516,3 +516,8 @@ fn render(value: Value) -> String {
 pub fn stringify(value: Value) -> String {
     render(value)
 }
+
+impl Value {
+    /// `print` and `${}` show the JSON text.
+    fn to_string(self) -> String { stringify(self) }
+}

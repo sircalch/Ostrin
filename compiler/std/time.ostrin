@@ -96,6 +96,13 @@ pub fn iso(value: Date) -> String {
     out + day_padded
 }
 
+impl Date {
+    /// `print` and `${}` show the ISO date.
+    fn to_string(self) -> String {
+        if is_valid(self) { iso(self) } else { "invalid date ${self.year}-${self.month}-${self.day}" }
+    }
+}
+
 pub fn parse_iso(text: String) -> Result<Date, String> {
     parts = text.split("-")
     if parts.length() != 3 or parts[0].length() != 4 or parts[1].length() != 2 or parts[2].length() != 2 {

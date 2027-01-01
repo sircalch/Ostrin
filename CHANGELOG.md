@@ -28,6 +28,9 @@
 - An `impl` can give methods to `Int`, `Float`, `Bool`, `Char`, `String` and the narrow numbers, and those of `List`, `Map`,
   `Set`, `Option` and `Result` also work in native programs and for given elements (`impl Show for List<Int>`). They were
   accepted, but calls to them failed. A name that the type already has is now an error.
+- `print` and `${}` show `BigInt`, `Rational`, `Complex`, `Poly`, `MPoly`, symbolic `Expr`, `json.Value` and `Date` as what
+  they are (`3/2`, `1.5 - 2i`, `x + x^2`, `2027-01-01`) and not as their fields. A type of a module shows its own name,
+  the same in the interpreter and in native programs: `Shape { n: 1 }`, not `geo::Shape` or `geo__Shape`.
 - A type can say what its text is: `impl Point { fn to_string(self) -> String { ... } }` is what `print`, `"${p}"` and the
   collections that hold it show. It was ignored before, even when called. `"${x}"` works for any `x: T`.
 - Native programs: a variant without fields can be used in the arm that matches it (`Leaf => Branch(Leaf, v, Leaf)`) with the
@@ -435,7 +438,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 649-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 651-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 
