@@ -12367,11 +12367,11 @@ fn generate_impl(
                     let drop_sig = format!("static void {name}_drop(void* raw)");
                     let drop_body = format!(
                         "    {name}* s = ({name}*)raw;\n    if (!s) return;\n{}    if (s->items) ostrin_free(s->items);\n{}",
-                        if is_reference_type(t) {
-                            "    for (int64_t i = 0; i < s->length; i++) ostrin_release((void*)s->items[i]);\n"
-                        } else {
-                            ""
-                        },
+                        release_list_item("s->items[i]", t)
+                            .map(|release| format!(
+                                "    for (int64_t i = 0; i < s->length; i++) {{ {release}; }}\n"
+                            ))
+                            .unwrap_or_default(),
                         if hashable.is_some() {
                             "    if (s->buckets) ostrin_free(s->buckets);\n"
                         } else {

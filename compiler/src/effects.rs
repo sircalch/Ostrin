@@ -3339,10 +3339,10 @@ fn is_known_local_mutation_call(callee: &Expr, report: &EffectReport) -> bool {
         "@Array" => method == "set",
         "@List" => matches!(
             method.as_str(),
-            "push" | "remove_at" | "set" | "insert" | "pop" | "clear"
+            "push" | "remove_at" | "set" | "insert" | "pop" | "clear" | "extend"
         ),
-        "@Map" => matches!(method.as_str(), "set" | "remove"),
-        "@Set" => matches!(method.as_str(), "add" | "remove"),
+        "@Map" => matches!(method.as_str(), "set" | "remove" | "clear"),
+        "@Set" => matches!(method.as_str(), "add" | "remove" | "clear"),
         _ => false,
     }
 }

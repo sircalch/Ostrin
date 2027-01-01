@@ -6519,6 +6519,15 @@ impl Checker {
         if builtin_type_satisfies_trait(actual_ty, trait_name) {
             return true;
         }
+        // Lists, maps, sets, options and results have `Eq` and `Hash` when what they hold does.
+        let holds_others = match actual_ty {
+            Ty::List(_) | Ty::Set(_) | Ty::Map(..) => true,
+            Ty::Applied(name, _) => name == "Option" || name == "Result",
+            _ => false,
+        };
+        if holds_others && matches!(trait_name, "Eq" | "Hash") {
+            return self.collection_trait_satisfied(actual_ty, trait_name, &mut HashSet::new());
+        }
         // `record P: Eq, Ord, Hash` has those traits without an `impl`.
         if self.is_concrete_user_type(actual_ty) {
             let derived = match trait_name {

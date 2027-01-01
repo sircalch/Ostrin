@@ -31487,9 +31487,19 @@ fn effects_go_through_the_functions_given_to_built_in_methods() {
 }
 fn loud(xs: List<Int>) -> Option<Int> { xs.reduce(fn(a, b) { show(a) + b }) }
 fn quiet(xs: List<Int>) -> List<Int> { xs.take(2).unique() }
+fn change() -> Int {
+    mut xs = [1]
+    xs.extend([2])
+    mut m = ["a": 1]
+    m.clear()
+    mut s = xs.to_set()
+    s.clear()
+    xs.length() + m.length() + s.length()
+}
 fn main() -> Void {
     print(loud([1, 2]))
     print(quiet([1, 1, 2]))
+    print(change())
 }
 "#,
     );
@@ -31499,4 +31509,38 @@ fn main() -> Void {
     assert!(text.contains("loud -> xs.reduce (io)"), "{text}");
     assert!(!text.contains("quiet ->"), "{text}");
     assert!(text.contains("unresolved call sites: 0"), "{text}");
+    assert!(text.contains("effect closure: closed"), "{text}");
+}
+
+/// Lists, maps and options can be the elements of a set, which releases them.
+#[test]
+fn sets_hold_and_release_values_that_hold_others() {
+    assert_every_emitter_agrees(
+        "sets_hold_and_release_values_that_hold_others",
+        r#"enum Tag: Eq, Hash {
+    A
+    B(List<Int>)
+}
+fn same<T: Eq>(a: T, b: T) -> Bool { a == b }
+fn main() -> Void {
+    print([[1], [1], [2]].unique())
+    print([[1], [2], [1]].to_set().length())
+    print([Some("a" + "b"), None, Some("ab")].unique())
+    print([["a": 1], ["a": 1]].unique().length())
+    print(["ab", "cd", "a"].group_by(fn(s) { s.chars().take(1) }).length())
+    print(same([1, 2], [1, 2]))
+    print(same(Some([1]), None))
+    print([B([1]), A, B([1])].unique().length())
+}
+"#,
+        r#"[[1], [2]]
+2
+[Some(ab), None]
+1
+2
+true
+false
+2
+"#,
+    );
 }
