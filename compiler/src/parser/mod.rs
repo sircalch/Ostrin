@@ -728,7 +728,7 @@ impl Parser {
     fn parse_statement(&mut self) -> PResult<LocatedStmt> {
         let span = self.current_span();
         if self.eat(&TokenKind::Return) {
-            let value = if self.check(&TokenKind::RBrace) {
+            let value = if self.check(&TokenKind::RBrace) || self.check(&TokenKind::Comma) {
                 None
             } else {
                 Some(self.parse_expr()?)
@@ -736,7 +736,7 @@ impl Parser {
             return Ok(self.located(Stmt::Return(value), span));
         }
         if self.eat(&TokenKind::Break) {
-            let value = if self.check(&TokenKind::RBrace) {
+            let value = if self.check(&TokenKind::RBrace) || self.check(&TokenKind::Comma) {
                 None
             } else {
                 Some(self.parse_expr()?)
@@ -1484,10 +1484,17 @@ impl Parser {
             let body = if self.check(&TokenKind::LBrace) {
                 self.parse_block()?
             } else {
-                let e = self.parse_expr()?;
-                Block {
-                    stmts: vec![],
-                    tail: Some(Box::new(e)),
+                // `None => break` and `Add => total += n` are arms too.
+                let statement = self.parse_statement()?;
+                match statement.stmt {
+                    Stmt::Expr(e) => Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(e)),
+                    },
+                    _ => Block {
+                        stmts: vec![statement],
+                        tail: None,
+                    },
                 }
             };
             arms.push(MatchArm {
@@ -1803,6 +1810,15 @@ impl Parser {
                 "A parameter is not 'mut'. To change it, write 'mut other = name' in the body: a list, map or record changes for the caller too."
                     .to_string(),
             );
+        }
+        let word = &self.peek().lexeme;
+        if message.starts_with("expected a name")
+            && *here != Mut
+            && crate::lexer::keyword_from_str(word).is_some()
+        {
+            return Some(format!(
+                "'{word}' is a word of the language: use another name."
+            ));
         }
         if message.starts_with("expected a name") && *here == LParen && back(1) == Some(&For) {
             return Some(

@@ -25,7 +25,11 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - No `let`, `var` or `const`: write `x = 1`. Write `mut x = 1` to be able to change it. `x += 1` works; `x++` does not exist.
 - No semicolons. Record fields go one per line, without commas.
 - The last expression of a block is its value; `return` is only needed to leave early.
-- `if` and `match` are expressions. Conditions must be `Bool`; use `and`, `or`, `not`.
+- A branch that leaves needs no value: `n = match read { Ok(n) => n, Err(e) => return 0 }`, and the same with `break`,
+  `continue` and `panic("why")`. An arm can also be a statement: `Add(n) => total += n,`.
+- `if` and `match` are expressions, and their branches give one type. Conditions must be `Bool`; use `and`, `or`, `not`.
+- `to`, `step`, `until`, `in` and the other words of the language are not names, not even of a field.
+- A `self` that the method changes is `mut self`, in the trait and in the `impl`.
 - There is no `null` and there are no exceptions: use `Option<T>` and `Result<T, E>`. `try` passes an error on.
 - `0 until n` leaves out `n`; `0 to n` includes it; `0 to n step 2` skips. Outside a `for` a range is a `List<Int>`:
   `(1 to n).map(fn(x) { x * x }).sum()`.
@@ -281,6 +285,9 @@ Output:
 4
 7 is odd
 ```
+
+`text.to_int()` and `text.to_float()` give a `Result`; `first`, `get` and `pop` give an `Option`. Files need no import:
+`read_file(path)` gives `Result<String, String>`, `write_file(path, text)` gives a `Result` too, and `file_exists(path)` a `Bool`.
 
 ## Units
 

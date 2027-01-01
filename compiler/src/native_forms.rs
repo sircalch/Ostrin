@@ -7,7 +7,9 @@
 //! - `xs.sorted()` and the other methods of `lists.ostrin` become calls to the functions of that file;
 //! - `m.length()` and the other methods of `methods.ostrin` become calls to the functions of that file;
 //! - a value that turns into a `dyn Trait` inside `Some(…)`, in a `return` or at the end of a branch goes through a
-//!   generated function that takes and returns `dyn Trait`, because every emitter converts arguments.
+//!   generated function that takes and returns `dyn Trait`, because every emitter converts arguments;
+//! - a branch that never ends, as in `None => panic("no")`, gets a value of the type of the others after it. The program
+//!   never reaches that value.
 //!
 //! The interpreter runs the program as it was written.
 
@@ -15,14 +17,23 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
 use crate::ast::{
-    Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, Param, Span, Stmt, Type, UnaryOp,
+    Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, MatchArm, Param, SourceRange, Span, Stmt,
+    Type, UnaryOp,
 };
 use crate::rewrite::Rewrite;
-use crate::typeck::{is_open_type, resolve_type_with_type_subst, type_from_ty, TypedProgram};
+use crate::typeck::{
+    block_always_returns, is_open_type, never_ends, resolve_type_with_type_subst, type_from_ty,
+    TypedProgram,
+};
 use crate::types::{ty_contains_unknown, Ty};
+
+/// The first line of the expressions that this pass adds, after those of any file.
+const PLACED_LINES: usize = 1 << 24;
 
 struct Pass<'a> {
     typed: &'a TypedProgram,
+    /// Whether `panic` is the built-in one.
+    panics: bool,
     changed: Cell<bool>,
     count: Cell<usize>,
     /// The variable, and its type, that keeps the value of each loop around the current statement, innermost last. A loop without a
@@ -42,6 +53,9 @@ struct Pass<'a> {
 pub fn rewrite(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
     let pass = Pass {
         typed,
+        panics: !items
+            .iter()
+            .any(|item| matches!(item, Item::Function(f) if f.name == "panic")),
         changed: Cell::new(false),
         count: Cell::new(0),
         results: RefCell::new(Vec::new()),
@@ -349,6 +363,69 @@ impl Pass<'_> {
         Some((stmts, value))
     }
 
+    /// `block`, which never ends, followed by a value of type `ty`.
+    fn with_value(&self, block: Block, ty: Type) -> Block {
+        self.change();
+        self.count.set(self.count.get() + 1);
+        let name = format!("ostrin_never_{}", self.count.get());
+        // In a generic function the types are found by position, so each new expression needs one that nothing else has.
+        let placed = |e: Expr, column: usize| {
+            let at = Span {
+                line: PLACED_LINES + self.count.get(),
+                col: column,
+            };
+            Expr::Located(Box::new(e), SourceRange { start: at, end: at })
+        };
+        let Block { mut stmts, tail } = block;
+        stmts.extend(tail.map(|tail| located(Stmt::Expr(*tail))));
+        stmts.push(located(Stmt::Binding {
+            mut_: false,
+            name: name.clone(),
+            ty: Some(Type::Named("Option".to_string(), vec![ty])),
+            value: placed(ident("None"), 1),
+        }));
+        let value = method(placed(ident(&name), 2), "unwrap", Vec::new());
+        Block {
+            stmts,
+            tail: Some(Box::new(placed(value, 3))),
+        }
+    }
+
+    /// The `if` or `match` called `e`, when it gives a value and some of its `branches` never end: these get one too.
+    fn with_all_values(&self, e: &Expr, branches: &[&Block]) -> Option<Expr> {
+        let never = |block: &Block| never_ends(block, self.panics);
+        if !branches.iter().any(|block| never(block)) {
+            return None;
+        }
+        let site = |block: &&Block| {
+            let tail = block.tail.as_deref()?.unlocated() as *const Expr as usize;
+            self.typed.dyn_sites.get(&tail)
+        };
+        let ty = branches.iter().find_map(site).or_else(|| self.ty(e))?;
+        if *ty == Ty::Void || ty_contains_unknown(ty) {
+            return None;
+        }
+        let ty = type_from_ty(ty);
+        let fill = |block: &Block| match never(block) {
+            true => self.with_value(self.block(block), ty.clone()),
+            false => self.block(block),
+        };
+        Some(match e {
+            Expr::If(cond, yes, Some(no)) => Expr::If(self.boxed(cond), fill(yes), Some(fill(no))),
+            Expr::Match(scrutinee, arms) => Expr::Match(
+                self.boxed(scrutinee),
+                arms.iter()
+                    .map(|arm| MatchArm {
+                        pattern: arm.pattern.clone(),
+                        guard: arm.guard.as_ref().map(|guard| self.expr(guard)),
+                        body: fill(&arm.body),
+                    })
+                    .collect(),
+            ),
+            _ => return None,
+        })
+    }
+
     /// `f` as a function literal, when it is the name of a function.
     fn literal_of(&self, f: &Expr) -> Option<Expr> {
         let Expr::Ident(name) = f.unlocated() else {
@@ -421,6 +498,35 @@ impl Pass<'_> {
 
     fn form(&self, e: &Expr) -> Option<Expr> {
         match e {
+            Expr::If(_, yes, Some(no)) => self.with_all_values(e, &[yes, no]),
+            // A `match` that is there for what it does may have arms with a value, which nobody takes.
+            Expr::Match(scrutinee, arms) if self.ty(e) == Some(&Ty::Void) => {
+                let gives = |arm: &MatchArm| {
+                    let ty = arm.body.tail.as_deref().and_then(|tail| self.ty(tail));
+                    ty.is_some_and(|ty| *ty != Ty::Void)
+                };
+                if !arms.iter().any(gives) {
+                    return None;
+                }
+                self.change();
+                let arms = arms.iter().map(|arm| {
+                    let mut body = self.block(&arm.body);
+                    if gives(arm) {
+                        let value = body.tail.take().map(|value| located(Stmt::Expr(*value)));
+                        body.stmts.extend(value);
+                    }
+                    MatchArm {
+                        pattern: arm.pattern.clone(),
+                        guard: arm.guard.as_ref().map(|guard| self.expr(guard)),
+                        body,
+                    }
+                });
+                Some(Expr::Match(self.boxed(scrutinee), arms.collect()))
+            }
+            Expr::Match(_, arms) => {
+                let branches: Vec<&Block> = arms.iter().map(|arm| &arm.body).collect();
+                self.with_all_values(e, &branches)
+            }
             Expr::Loop(_) => {
                 let (stmts, value) = self.lower_loop(e)?;
                 Some(Expr::Block(Block {
@@ -517,6 +623,19 @@ impl Pass<'_> {
 }
 
 impl Rewrite for Pass<'_> {
+    fn function(&self, f: &FunctionDecl) -> FunctionDecl {
+        let body = self.block(&f.body);
+        let gives = !matches!(&f.return_type, Type::Named(name, _) if name == "Void");
+        let lacks = never_ends(&f.body, self.panics) && !block_always_returns(&f.body);
+        FunctionDecl {
+            body: match gives && lacks {
+                true => self.with_value(body, f.return_type.clone()),
+                false => body,
+            },
+            ..f.clone()
+        }
+    }
+
     fn expr(&self, e: &Expr) -> Expr {
         if let Expr::Located(inner, range) = e {
             return Expr::Located(self.boxed(inner), *range);

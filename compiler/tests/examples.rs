@@ -33485,3 +33485,241 @@ fn main() -> Void {
     let out = Command::new(&program).output().expect("the program runs");
     assert_eq!(stdout(&out).replace("\r\n", "\n"), expected);
 }
+
+#[test]
+fn a_branch_that_never_ends_gives_no_value() {
+    assert_every_emitter_agrees(
+        "a_branch_that_never_ends_gives_no_value",
+        r#"trait Shape {
+    fn area(self) -> Int
+}
+record A { n: Int }
+record B { n: Int }
+impl Shape for A { fn area(self) -> Int { self.n } }
+impl Shape for B { fn area(self) -> Int { self.n * 2 } }
+fn make(k: Int) -> dyn Shape {
+    match k {
+        1 => A { n: 3 },
+        2 => B { n: 3 },
+        _ => panic("no"),
+    }
+}
+fn need<T>(x: Option<T>, why: String) -> T {
+    match x {
+        None => panic(why),
+        Some(v) => v,
+    }
+}
+fn add(x: Result<List<Int>, String>) -> List<Int> {
+    xs = match x {
+        Err(e) => panic("bad ${e}"),
+        Ok(v) => v,
+    }
+    xs.map(fn(a) { a + 1 })
+}
+fn sign(x: Int) -> String {
+    v = if x > 0 { "p${x}" } else { return "neg" }
+    w = if x > 5 { return "big" } else { "q" }
+    v + w
+}
+fn pick(x: Int) -> Int {
+    if x > 0 { return 1 } else { panic("neg") }
+}
+fn main() -> Void {
+    print(make(1).area() + make(2).area())
+    print(need(Some("a"), "q") + need(Some("b"), "q"))
+    print(need(Some([1, 2]), "q"))
+    print(add(Ok([1, 2])))
+    print(sign(1) + sign(0) + sign(9))
+    print(pick(3))
+    mut out: List<String> = []
+    for i in 0 until 6 {
+        t = if i == 1 { continue } else { "t${i}" }
+        u = match i { 4 => break, _ => t + "!" }
+        out.push(u)
+    }
+    print(out)
+    seven: Int32 = 7
+    print(match 2 { 1 => 0, _ => seven })
+    match 1 { 1 => out.pop(), _ => print("no") }
+    print(out.length())
+    s: dyn Shape = match 2 { 1 => A { n: 1 }, _ => B { n: 5 } }
+    print(s.area())
+}
+"#,
+        "9\nab\n[1, 2]\n[2, 3]\np1qnegbig\n1\n[t0!, t2!, t3!]\n7\n2\n10\n",
+    );
+}
+
+#[test]
+fn an_arm_can_be_a_statement() {
+    assert_every_emitter_agrees(
+        "an_arm_can_be_a_statement",
+        r#"enum Op {
+    Add(Int)
+    Reset
+    Stop
+}
+record R {
+    mut n: Int
+}
+fn run(ops: List<Op>) -> Int {
+    mut total = 0
+    mut r = R { n: 0 }
+    for op in ops {
+        match op {
+            Add(n) => total += n,
+            Reset => total = 0,
+            Stop => break,
+        }
+        match op { Reset => continue, _ => r.n += 1 }
+    }
+    total * 10 + r.n
+}
+fn nothing(x: Int) -> Void {
+    match x { 1 => return, _ => print("x") }
+}
+fn main() -> Void {
+    print(run([Add(1), Reset, Add(5), Add(2), Stop, Add(100)]))
+    nothing(1)
+    nothing(2)
+}
+"#,
+        "73\nx\n",
+    );
+}
+
+#[test]
+fn a_call_takes_its_types_from_where_its_result_goes() {
+    assert_every_emitter_agrees(
+        "a_call_takes_its_types_from_where_its_result_goes",
+        r#"record Stack<T> {
+    items: List<T>
+}
+enum Opt<T> {
+    Nope
+    Yes(T)
+}
+fn new_stack<T>() -> Stack<T> { Stack { items: [] } }
+fn none<T>() -> List<T> { [] }
+fn nope<T>() -> Opt<T> { Nope }
+fn given() -> Stack<Int> { new_stack() }
+fn early() -> Stack<Int> { return new_stack() }
+fn size(s: Stack<Int>) -> Int { s.items.length() }
+fn main() -> Void {
+    mut s: Stack<String> = new_stack()
+    s.items.push("a")
+    print(s)
+    xs: List<Int> = none()
+    y: Opt<Int> = nope()
+    print("${xs} ${y} ${given()} ${early()}")
+    print(size(Stack { items: [] }))
+}
+"#,
+        "Stack { items: [a] }\n[] Nope Stack { items: [] } Stack { items: [] }\n0\n",
+    );
+}
+
+#[test]
+fn mistakes_in_a_match_or_an_impl_say_what_to_write() {
+    for (name, source, expected) in [
+        (
+            "arms",
+            "fn main() -> Void {\n    x = match 3 { 1 => \"a\", _ => 3 }\n    print(x)\n}\n",
+            "The arms of a 'match' must give one type, but these give 'String' and 'Int'.",
+        ),
+        (
+            "result",
+            "fn main() -> Void {\n    match \"3\".to_int() {\n        Some(n) => print(n),\n        None => print(\"no\"),\n    }\n}\n",
+            "Its cases are 'Ok(value)' and 'Err(error)'.",
+        ),
+        (
+            "word",
+            "record Edge {\n    to: Int\n}\nfn main() -> Void { }\n",
+            "'to' is a word of the language: use another name.",
+        ),
+        (
+            "impl",
+            "trait T {\n    fn f(self, n: Int) -> String\n}\nrecord R {\n    n: Int\n}\nimpl T for R {\n    fn f(mut self, n: Int) -> String { \"\" }\n}\nfn main() -> Void { }\n",
+            "declared by trait 'T': 'fn f(self, n: Int) -> String'.",
+        ),
+    ] {
+        let file = temp_source(&format!("says_{name}.ostrin"), source);
+        let out = run(&["--check", &file]);
+        let text = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{name}");
+        assert!(text.contains(expected), "{name}: {text}");
+        assert!(!text.contains("Non-exhaustive"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn what_cannot_be_compared_or_called_is_reported_by_the_checker() {
+    for (name, body, expected) in [
+        (
+            "option",
+            "print(Some(1) == 1)",
+            "Cannot compare 'Option<Int>' with 'Int'",
+        ),
+        (
+            "length",
+            "print([1] > 3)",
+            "Cannot compare 'List<Int>' with 'Int'",
+        ),
+        (
+            "lists",
+            "print([1] < [2])",
+            "Values of type 'List<Int>' cannot be compared with '<'.",
+        ),
+        (
+            "records",
+            "print([P { n: 1 }] == [P { n: 1 }])",
+            "declare it as 'P: Eq'",
+        ),
+        (
+            "assert",
+            "assert_eq(1, \"a\")",
+            "Cannot compare a number with a String",
+        ),
+        ("not", "print(not 3)", "'not' expects 'Bool', got 'Int'."),
+        (
+            "minus",
+            "print(-\"a\")",
+            "'-' needs a number, got 'String'.",
+        ),
+        (
+            "guard",
+            "print(match 1 { n if 3 => n, _ => 0 })",
+            "expects 'Bool', got 'Int'.",
+        ),
+        (
+            "call",
+            "x = 1\n    print(x(1))",
+            "A value of type 'Int' is not a function.",
+        ),
+        (
+            "fold",
+            "print([1, 2].fold(0, fn(a, b) { b > 1 }))",
+            "'fold' starts with a 'Int', but its function gives a 'Bool'.",
+        ),
+    ] {
+        let source = format!("record P {{\n    n: Int\n}}\nfn main() -> Void {{\n    {body}\n}}\n");
+        let file = temp_source(&format!("unfit_{name}.ostrin"), &source);
+        let out = run(&["--check", &file]);
+        let text = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{name}");
+        assert!(text.contains(expected), "{name}: {text}");
+    }
+    assert_every_emitter_agrees(
+        "what_can_be_compared_still_is",
+        r#"fn main() -> Void {
+    small: List<Int32> = [1]
+    print(small == [1])
+    assert_eq(small, [1])
+    print(Some(1) == None)
+    print([3, 1, 2].fold(None, fn(best, x) { if x > 1 { Some(x) } else { best } }))
+}
+"#,
+        "true\nfalse\nSome(2)\n",
+    );
+}
