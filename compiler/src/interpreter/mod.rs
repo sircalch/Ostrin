@@ -1621,7 +1621,10 @@ impl Interpreter {
         env: &Env,
     ) -> EvalResult {
         let type_name = value_type_name(&receiver);
-        let Some(f) = self.find_method_for_value(&receiver, method) else {
+        let Some(f) = self
+            .find_method_for_value(&receiver, method)
+            .or_else(|| self.built_in_method(&receiver, method))
+        else {
             return Err(RuntimeError::Error(format!(
                 "no method '{method}' for type '{type_name}'"
             )));
@@ -1635,6 +1638,48 @@ impl Interpreter {
         let implementations = self.impls.get(type_name_of(receiver))?;
         let type_args = self.runtime_type_args(receiver);
         find_method(implementations, &self.default_methods, &type_args, method)
+    }
+
+    /// The methods of `methods.ostrin` that programs call once per letter or per word, without the cost of a call.
+    fn simple_method(
+        &mut self,
+        receiver: &Value,
+        method: &str,
+        args: &[Arg],
+        env: &Env,
+    ) -> Result<Option<Value>, RuntimeError> {
+        Ok(Some(match (receiver, method, args) {
+            (Value::Char(letter), "is_digit", []) => Value::Bool(letter.is_ascii_digit()),
+            (Value::Char(letter), "is_ascii_letter", []) => {
+                Value::Bool(letter.is_ascii_alphabetic())
+            }
+            (Value::Char(letter), "is_whitespace", []) => Value::Bool(strings::is_space(*letter)),
+            (Value::Char(letter), "codepoint", []) => Value::Int(*letter as i64),
+            (Value::Map(map), "length", []) => Value::Int(map.borrow().entries.len() as i64),
+            (Value::Map(map), "is_empty", []) => Value::Bool(map.borrow().entries.is_empty()),
+            (Value::Map(map), "get_or", [Arg::Positional(key), Arg::Positional(default)]) => {
+                let key = self.eval_expr(key, env)?;
+                let default = self.eval_expr(default, env)?;
+                match self.map_find(map, &key, env)? {
+                    Some(index) => map.borrow().entries[index].1.clone(),
+                    None => default,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The function of `methods.ostrin` for a method of a built-in type. It joins those of the program the first time,
+    /// with the functions that it calls.
+    fn built_in_method(&mut self, receiver: &Value, method: &str) -> Option<Rc<FunctionDecl>> {
+        let name = &crate::methods::of_type(type_name_of(receiver), method)?.name;
+        if !self.functions.contains_key(name) {
+            let needed = std::collections::BTreeSet::from([name.clone()]);
+            for f in crate::methods::with_their_calls(&needed) {
+                self.functions.insert(f.name.clone(), Rc::clone(f));
+            }
+        }
+        self.functions.get(name).cloned()
     }
 
     fn runtime_type_args(&self, value: &Value) -> Vec<Type> {
@@ -4060,7 +4105,13 @@ impl Interpreter {
                     _ => {}
                 }
             }
-            if let Some(f) = self.find_method_for_value(&receiver, method) {
+            let declared = self.find_method_for_value(&receiver, method);
+            if declared.is_none() {
+                if let Some(value) = self.simple_method(&receiver, method, args, env)? {
+                    return Ok(value);
+                }
+            }
+            if let Some(f) = declared.or_else(|| self.built_in_method(&receiver, method)) {
                 if args.iter().any(|a| matches!(a, Arg::Named(..)))
                     || args.len() + 1 < f.params.len()
                 {

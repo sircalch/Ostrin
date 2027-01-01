@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (5): los textos, mapas, conjuntos, listas, opciones y resultados tienen unos 70 métodos más, los habituales en otros lenguajes (`get_or`, `merge`, `group_by`, `flat_map`, `index_of`, `repeat`, `and_then`…). Se escriben una sola vez, en `compiler/src/methods.ostrin`, para el intérprete y los programas nativos. Un registro con `Eq`, `Ord` o `Hash` declarados sirve en funciones que los piden. Cuentas: 369 ejemplos, 625 pruebas de integración.*
+
 *Actualización 2026-12-31 (4): los programas nativos guardan hasta 4096 pilas de tareas para usarlas otra vez. Cincuenta oleadas de 1000 tareas en pausa tardan un tercio en Windows y una sexta parte en Linux. Cuentas: 369 ejemplos, 618 pruebas de integración.*
 
 *Actualización 2026-12-31 (3): una función guardada en una variable, una lista o un mapa ya no necesita tipos en los programas nativos: se deducen de cómo se usa. Antes se tomaban por `Int` y programas corrientes no compilaban. Cuentas: 369 ejemplos, 617 pruebas de integración.*
@@ -720,7 +722,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 618 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 625 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

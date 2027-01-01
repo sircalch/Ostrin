@@ -5,19 +5,20 @@
 //! - `for x in set` goes through `set.to_list()`;
 //! - `xs.map(f)`, with `f` a name, becomes `xs.map(fn(x) { f(x) })`;
 //! - `xs.sorted()` and the other methods of `lists.ostrin` become calls to the functions of that file;
+//! - `m.length()` and the other methods of `methods.ostrin` become calls to the functions of that file;
 //! - a value that turns into a `dyn Trait` inside `Some(…)`, in a `return` or at the end of a branch goes through a
 //!   generated function that takes and returns `dyn Trait`, because every emitter converts arguments.
 //!
 //! The interpreter runs the program as it was written.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::ast::{
     Arg, Block, Expr, FunctionDecl, Item, LocatedStmt, Param, Span, Stmt, Type, UnaryOp,
 };
 use crate::rewrite::Rewrite;
-use crate::typeck::{is_open_type, type_from_ty, TypedProgram};
+use crate::typeck::{is_open_type, resolve_type_with_type_subst, type_from_ty, TypedProgram};
 use crate::types::{ty_contains_unknown, Ty};
 
 struct Pass<'a> {
@@ -31,6 +32,8 @@ struct Pass<'a> {
     lookups: RefCell<Vec<(Ty, Ty)>>,
     /// The functions of `lists.ostrin` that the program needs.
     lists: RefCell<BTreeSet<String>>,
+    /// The functions of `methods.ostrin` that the program needs.
+    methods: RefCell<BTreeSet<String>>,
     /// The `dyn Trait` types that have a function to turn a value into one.
     boxes: RefCell<Vec<Ty>>,
 }
@@ -44,6 +47,7 @@ pub fn rewrite(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
         results: RefCell::new(Vec::new()),
         lookups: RefCell::new(Vec::new()),
         lists: RefCell::new(BTreeSet::new()),
+        methods: RefCell::new(BTreeSet::new()),
         boxes: RefCell::new(Vec::new()),
     };
     let mut items = pass.items(items);
@@ -61,6 +65,12 @@ pub fn rewrite(items: &[Item], typed: &TypedProgram) -> Option<Vec<Item>> {
         };
         items.push(Item::Function(function(box_name(index), params, ty, body)));
     }
+    let functions = crate::methods::with_their_calls(&pass.methods.borrow());
+    items.extend(
+        functions
+            .into_iter()
+            .map(|f| Item::Function(f.as_ref().clone())),
+    );
     let needed = pass.lists.into_inner();
     if !needed.is_empty() {
         items.extend(list_functions(&needed));
@@ -252,6 +262,28 @@ fn with_kind(e: Expr, number: &Ty) -> Expr {
     }
 }
 
+/// `e` with its untyped numbers given the types that they have in a value of type `ty`.
+fn with_numbers_of(e: Expr, ty: &Ty) -> Expr {
+    match (e, ty) {
+        (Expr::Located(inner, range), _) => {
+            Expr::Located(Box::new(with_numbers_of(*inner, ty)), range)
+        }
+        (Expr::ListLiteral(items), Ty::List(element)) => Expr::ListLiteral(
+            items
+                .into_iter()
+                .map(|item| with_numbers_of(item, element))
+                .collect(),
+        ),
+        (Expr::MapLiteral(entries), Ty::Map(key, value)) => Expr::MapLiteral(
+            entries
+                .into_iter()
+                .map(|(k, v)| (with_numbers_of(k, key), with_numbers_of(v, value)))
+                .collect(),
+        ),
+        (e, _) => with_kind(e, ty),
+    }
+}
+
 /// The number of `item` in `known`, where it is added if it is new.
 fn number_of<T: PartialEq>(known: &RefCell<Vec<T>>, item: T) -> usize {
     let mut known = known.borrow_mut();
@@ -336,6 +368,57 @@ impl Pass<'_> {
         Some(Expr::Lambda(names, body))
     }
 
+    /// A call to a method of `methods.ostrin` as a call to its function.
+    fn built_in_method(&self, callee: &Expr, explicit: &[Type], args: &[Arg]) -> Option<Expr> {
+        let Expr::FieldAccess(object, name) = callee.unlocated() else {
+            return None;
+        };
+        let address = callee.unlocated() as *const Expr as usize;
+        if !self.typed.built_in_methods.contains(&address) {
+            return None;
+        }
+        let receiver = self.ty(object)?;
+        let f = crate::methods::of_receiver(receiver, name)?;
+        let types = crate::methods::receiver_types(f, receiver)?;
+        self.methods.borrow_mut().insert(f.name.clone());
+        self.change();
+        let mut all = vec![Arg::Positional(self.expr(object))];
+        for (index, (arg, new)) in args.iter().zip(self.args(args)).enumerate() {
+            let (Arg::Positional(value) | Arg::Named(_, value)) = arg;
+            let (Arg::Positional(new) | Arg::Named(_, new)) = new;
+            let new = self.literal_of(value).unwrap_or(new);
+            let declared = match arg {
+                Arg::Positional(_) => f.params.get(index + 1),
+                Arg::Named(name, _) => f.params.iter().find(|param| param.name == *name),
+            };
+            let new = match declared.map(|param| &param.ty) {
+                Some(Type::Fn(..)) | None => new,
+                Some(ty) => with_numbers_of(
+                    new,
+                    &resolve_type_with_type_subst(ty, &types, &HashMap::new()),
+                ),
+            };
+            all.push(match arg {
+                Arg::Positional(_) => Arg::Positional(new),
+                Arg::Named(name, _) => Arg::Named(name.clone(), new),
+            });
+        }
+        let function = Box::new(ident(&f.name));
+        if explicit.is_empty() {
+            return Some(Expr::Call(function, all));
+        }
+        let mut explicit = explicit.iter().cloned();
+        let all_types = f
+            .generics
+            .iter()
+            .map(|generic| match types.get(&generic.name) {
+                Some(ty) => Some(type_from_ty(ty)),
+                None => explicit.next(),
+            })
+            .collect::<Option<Vec<Type>>>()?;
+        Some(Expr::GenericCall(function, all_types, all))
+    }
+
     fn form(&self, e: &Expr) -> Option<Expr> {
         match e {
             Expr::Loop(_) => {
@@ -368,6 +451,7 @@ impl Pass<'_> {
                 }
                 _ => None,
             },
+            Expr::GenericCall(callee, types, args) => self.built_in_method(callee, types, args),
             Expr::Call(callee, args) => {
                 let Expr::FieldAccess(object, name) = callee.unlocated() else {
                     return None;
@@ -397,6 +481,9 @@ impl Pass<'_> {
                         });
                     }
                     return Some(Expr::Call(Box::new(ident(&function)), all));
+                }
+                if let Some(new) = self.built_in_method(callee, &[], args) {
+                    return Some(new);
                 }
                 let takes_function = matches!(
                     name.as_str(),

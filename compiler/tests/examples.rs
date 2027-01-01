@@ -31030,3 +31030,473 @@ fn main() -> Void {
         "1801\n1801\n1801\n300101\n1801\n",
     );
 }
+
+#[test]
+fn methods_of_maps_and_sets() {
+    assert_every_emitter_agrees(
+        "methods_of_maps_and_sets_m1",
+        r#"fn main() -> Void {
+    mut m = ["a": 1, "b": 2]
+    print(m.length())
+    print(m.is_empty())
+    print(m.get_or("z", 9))
+    print(m.merge(["b": 5, "c": 3]))
+    print(m.filter(fn(k, v) { v > 1 and k != "c" }))
+    print(m.map_values(fn(v) { v as Float * 1.5 }))
+    for w in "x y x".words() { m.set(w, m.get_or(w, 0) + 1) }
+    print(m)
+    m.clear()
+    print(m.is_empty())
+}
+"#,
+        r#"2
+false
+9
+[a: 1, b: 5, c: 3]
+[b: 2]
+[a: 1.5, b: 3]
+[a: 1, b: 2, x: 2, y: 1]
+true
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_maps_and_sets_m2",
+        r#"fn main() -> Void {
+    mut a = [3, 1, 3, 2].to_set()
+    b = [2, 9].to_set()
+    print(a.length())
+    print(a.union(b).to_list())
+    print(a.intersection(b).to_list())
+    print(a.difference(b).to_list())
+    print([2].to_set().is_subset(a))
+    print(b.is_subset(a))
+    print(a.is_empty())
+    a.clear()
+    print(a.is_empty())
+}
+"#,
+        r#"3
+[3, 1, 2, 9]
+[2]
+[3, 1]
+true
+false
+false
+true
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_maps_and_sets_m8",
+        r#"fn main() -> Void {
+    mut b = ["a": 200u8]
+    print(b.get_or("z", 7))
+    mut e = [1u8]
+    e.extend([2, 3])
+    print(e)
+    print(b.merge(["c": 9]).get_or("c", 0))
+    d = ["a": 2.0 m]
+    print(d.get_or("z", 1.0 m))
+}
+"#,
+        r#"7
+[1, 2, 3]
+9
+1 m
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_maps_and_sets_o2",
+        r#"fn main() -> Void {
+    m = ["a": 1]
+    print(m.get_or(key: "z", default: 3))
+    print(m.get_or(default: 4, key: "z"))
+    print([1, 2, 3].chunks(size: 2))
+    print([1, 2].flat_map<Int>(fn(x) { [x] }))
+}
+"#,
+        r#"3
+4
+[[1, 2], [3]]
+[1, 2]
+"#,
+    );
+}
+
+#[test]
+fn methods_of_lists_that_take_functions() {
+    assert_every_emitter_agrees(
+        "methods_of_lists_that_take_functions_m3",
+        r#"fn main() -> Void {
+    l = [4, 1, 3, 1]
+    print(l.take(2))
+    print(l.take(9))
+    print(l.skip(3))
+    print(l.skip(-1))
+    print(l.chunks(3))
+    print([[1], [], [2, 3]].flatten())
+    print(l.flat_map(fn(x) { [x, x * 10] }))
+    print(l.position(fn(x) { x == 1 }))
+    print(l.position(fn(x) { x == 7 }))
+    print(l.reduce(fn(a, b) { a * 2 + b }))
+    print(l.max_by(fn(x) { 0 - x }))
+    print(["bb", "a", "cc"].max_by(fn(s) { s.length() }))
+    print(["bb", "a", "cc"].min_by(fn(s) { s.length() }))
+    print(l.unique())
+    print(["one", "two", "three"].group_by(fn(s) { s.length() }))
+    mut e = ["a"]
+    e.extend(["b", "c"])
+    e.extend(e)
+    print(e)
+}
+"#,
+        r#"[4, 1]
+[4, 1, 3, 1]
+[1]
+[4, 1, 3, 1]
+[[4, 1, 3], [1]]
+[1, 2, 3]
+[4, 40, 1, 10, 3, 30, 1, 10]
+Some(1)
+None
+Some(43)
+Some(1)
+Some(bb)
+Some(a)
+[4, 1, 3]
+[3: [one, two], 5: [three]]
+[a, b, c, a, b, c]
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_lists_that_take_functions_m7",
+        r#"record P: Eq, Hash {
+    x: Int
+    s: String
+}
+enum Level: Ord {
+    Low
+    High
+}
+fn count_of<T, K: Hash + Eq>(items: List<T>, key: fn(T) -> K) -> Map<K, Int> { items.group_by(key).map_values(fn(g) { g.length() }) }
+fn first_two<T>(items: List<T>) -> List<T> { items.take(2) }
+fn main() -> Void {
+    p = P { x: 1, s: "a" }
+    q = P { x: 2, s: "b" }
+    l = [p, q, P { x: 1, s: "a" }]
+    print(l.unique())
+    print(l.group_by(fn(r) { r.x }).keys())
+    print(count_of(l, fn(r) { r.s }))
+    print(first_two(l))
+    print(first_two(["a", "b", "c"]))
+    print(l.max_by(fn(r) { r.x }))
+    levels = [Low, High]
+    print(levels.max_by(fn(v) { v }))
+    m = ["k": [p]]
+    print(m.get_or("z", [q]))
+    print(m.map_values(fn(v) { v.length() }).get_or("k", 0))
+}
+"#,
+        r#"[P { x: 1, s: a }, P { x: 2, s: b }]
+[1, 2]
+[a: 2, b: 1]
+[P { x: 1, s: a }, P { x: 2, s: b }]
+[a, b]
+Some(P { x: 2, s: b })
+Some(High)
+[P { x: 2, s: b }]
+1
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_lists_that_take_functions_o3",
+        r#"fn keep(n: Int) -> Bool { n > 1 }
+fn apply<K: Hash + Eq, V>(m: Map<K, List<V>>) -> Int { m.map_values(fn(v) { v.take(1).length() }).values().sum() }
+fn main() -> Void {
+    print([1, 2, 3].position(keep))
+    print(Some(1).filter(keep))
+    print(apply([1: ["a", "b"], 2: []]))
+    t = spawn { [3, 4].reduce(fn(a, b) { a + b }).unwrap_or(0) }
+    print(t.join())
+    k = 3
+    print([1, 2].map(fn(x) { [x, k].flat_map(fn(y) { [y].chunks(1) }).length() }))
+    print("a b".words().map(fn(w) { w.pad_left(3, ".") }).join("|"))
+}
+"#,
+        r#"Some(1)
+None
+1
+7
+[2, 2]
+..a|..b
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_lists_that_take_functions_q1",
+        r#"enum Shape {
+    Dot
+    Line(Int)
+}
+fn size(s: Shape) -> Option<Int> {
+    match s {
+        Line(_) => Some(3),
+        Dot => None,
+    }
+}
+fn main() -> Void {
+    l = [Dot, Line(3)]
+    print(l.take(1).length())
+    print(l.get(1).and_then(size))
+    print(l.get(0).and_then(fn(s) { size(s) }))
+    print([1, 2].flat_map<Int>(fn(x) { [x] }))
+    print(["a": 1].map_values<Float>(fn(x) { x as Float }))
+}
+"#,
+        r#"1
+Some(3)
+None
+[1, 2]
+[a: 1]
+"#,
+    );
+}
+
+#[test]
+fn methods_of_options_and_results() {
+    assert_every_emitter_agrees(
+        "methods_of_options_and_results_m4",
+        r#"fn half(n: Int) -> Option<Int> { if n % 2 == 0 { Some(n / 2) } else { None } }
+fn read(t: String) -> Result<Int, String> { if t == "" { Err("empty") } else { Ok(t.length()) } }
+fn main() -> Void {
+    print(Some(8).and_then(half))
+    print(Some(8).and_then(half).and_then(fn(n) { half(n) }).and_then(half).and_then(half))
+    none = half(3)
+    print(none.or_else(fn() { Some(5) }))
+    print(none.unwrap_or_else(fn() { 6 }))
+    print(Some(3).filter(fn(v) { v > 5 }))
+    print(Some("a" + "b").filter(fn(v) { v.length() == 2 }))
+    print(Some(3).expect("gone"))
+    print(read("abc").and_then(fn(n) { read("x".repeat(n + 1)) }))
+    print(read("").and_then(fn(n) { read("x") }))
+    print(read("").unwrap_or_else(fn(e) { e.length() }))
+    print(read("").err())
+    print(read("a").err())
+    print(read("a").expect("no"))
+}
+"#,
+        r#"Some(4)
+None
+Some(5)
+6
+None
+Some(ab)
+3
+Ok(4)
+Err(empty)
+5
+Some(empty)
+None
+1
+"#,
+    );
+}
+
+#[test]
+fn methods_of_texts_letters_and_numbers() {
+    assert_every_emitter_agrees(
+        "methods_of_texts_letters_and_numbers_m5",
+        r#"fn main() -> Void {
+    s = "añb,c añ"
+    print(s.index_of("b"))
+    print(s.index_of("añ"))
+    print(s.last_index_of("añ"))
+    print("aaa".last_index_of("aa"))
+    print(s.index_of("z"))
+    print(s.last_index_of("z"))
+    print(s.count("añ"))
+    print("ab".repeat(3) + "|" + "ab".repeat(0) + "|")
+    print(s.reversed())
+    print("7".pad_left(3, "0") + "7".pad_right(4, "ab") + "|" + "12345".pad_left(3, "0"))
+    print("<" + "  a b ".trim_start() + "><" + "  a b ".trim_end() + ">")
+    print("v1.2".strip_prefix("v"))
+    print("v1.2".strip_prefix("x"))
+    print("a.txt".strip_suffix(".txt"))
+    print(" a  b\tc\n".words())
+}
+"#,
+        r#"Some(2)
+Some(0)
+Some(6)
+Some(1)
+None
+None
+2
+ababab||
+ña c,bña
+0077aba|12345
+<a b ><  a b>
+Some(1.2)
+None
+Some(a)
+[a, b, c]
+"#,
+    );
+    assert_every_emitter_agrees(
+        "methods_of_texts_letters_and_numbers_m6",
+        r#"fn main() -> Void {
+    for c in "a7 Z\nñ".chars() { print(c.is_digit().to_string() + c.is_ascii_letter().to_string() + c.is_whitespace().to_string() + c.codepoint().to_string()) }
+    n = 0 - 7
+    print(n.abs())
+    print(n.min(3))
+    print(n.max(3))
+    print(n.clamp(-5, 5))
+    print(3.pow(4))
+    print(2.pow(0))
+    x = 2.5
+    print(x.clamp(0.0, 1.0))
+    print(x.max(7.5))
+    print((0.0 - x).abs())
+    print(x.is_nan())
+}
+"#,
+        r#"falsetruefalse97
+truefalsefalse55
+falsefalsetrue32
+falsetruefalse90
+falsefalsetrue10
+falsefalsefalse241
+7
+-7
+3
+-5
+81
+1
+1
+7.5
+2.5
+false
+"#,
+    );
+}
+
+#[test]
+fn declared_traits_satisfy_the_bounds_of_functions() {
+    assert_every_emitter_agrees(
+        "declared_traits_satisfy_the_bounds_of_functions_n1",
+        r#"fn total(m: Map<String, UInt8>) -> UInt8 { m.get("a").unwrap() }
+fn main() -> Void { print(total(["a": 7])) }
+"#,
+        r#"7
+"#,
+    );
+    assert_every_emitter_agrees(
+        "declared_traits_satisfy_the_bounds_of_functions_n2",
+        r#"record P: Eq, Ord, Hash {
+    x: Int
+    s: String
+}
+fn same<T: Eq>(a: T, b: T) -> Bool { a == b }
+fn big<T: Ord>(a: T, b: T) -> T { if a > b { a } else { b } }
+fn uniq<T: Hash + Eq>(l: List<T>) -> Int {
+    mut s = Set<T>()
+    for x in l { s.add(x) }
+    s.count()
+}
+fn main() -> Void {
+    p = P { x: 1, s: "a" }
+    q = P { x: 2, s: "b" }
+    print(same(p, q))
+    print(big(p, q))
+    print(uniq([p, q, p]))
+}
+"#,
+        r#"false
+P { x: 2, s: b }
+2
+"#,
+    );
+    assert_every_emitter_agrees(
+        "declared_traits_satisfy_the_bounds_of_functions_n3",
+        r#"record B: Eq, Hash { v: Int }
+record A<T>: Eq, Hash { v: T }
+fn same<T: Eq>(a: T, b: T) -> Bool { a == b }
+fn main() -> Void {
+    print(same(A { v: B { v: 1 } }, A { v: B { v: 1 } }))
+    print([A { v: 1 }, A { v: 1 }].unique().length())
+}
+"#,
+        r#"true
+1
+"#,
+    );
+    assert_every_emitter_agrees(
+        "declared_traits_satisfy_the_bounds_of_functions_n4",
+        r#"enum Level: Ord, Eq, Hash {
+    Low
+    High
+}
+fn big<T: Ord>(a: T, b: T) -> T { if a > b { a } else { b } }
+fn main() -> Void {
+    print(big(Low, High))
+    print([Low, High, Low].unique())
+    print([Low, High, Low].group_by(fn(l) { l }).keys())
+}
+"#,
+        r#"High
+[Low, High]
+[Low, High]
+"#,
+    );
+}
+
+#[test]
+fn methods_of_built_in_types_are_checked() {
+    let file = temp_source(
+        "methods_of_built_in_types_are_checked.ostrin",
+        r#"fn main() -> Void {
+    m = ["a": 1]
+    m.clear()
+    print(m.get_or(1, 2))
+    print(m.get_or("a"))
+    print([1].tak(1))
+    print("a".repeet(2))
+    print('a'.is_letter())
+}
+"#,
+    );
+    let out = run(&["--check", &file]);
+    let message = format!("{}{}", stdout(&out), stderr(&out));
+    for expected in [
+        "Cannot call 'clear' (requires 'mut self') on immutable binding 'm'",
+        "Argument 'key' expects 'String', got 'Int'",
+        "Missing required argument 'default'",
+        "Did you mean 'take'?",
+        "Did you mean 'repeat'?",
+        "Did you mean 'is_ascii_letter'?",
+    ] {
+        assert!(message.contains(expected), "no {expected:?} in {message}");
+    }
+}
+
+#[test]
+fn effects_go_through_the_functions_given_to_built_in_methods() {
+    let file = temp_source(
+        "effects_go_through_the_functions_given_to_built_in_methods.ostrin",
+        r#"fn show(n: Int) -> Int {
+    print(n)
+    n
+}
+fn loud(xs: List<Int>) -> Option<Int> { xs.reduce(fn(a, b) { show(a) + b }) }
+fn quiet(xs: List<Int>) -> List<Int> { xs.take(2).unique() }
+fn main() -> Void {
+    print(loud([1, 2]))
+    print(quiet([1, 1, 2]))
+}
+"#,
+    );
+    let out = run(&["--effect-report", &file]);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(text.contains("loud -> xs.reduce (io)"), "{text}");
+    assert!(!text.contains("quiet ->"), "{text}");
+    assert!(text.contains("unresolved call sites: 0"), "{text}");
+}

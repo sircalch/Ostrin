@@ -2165,7 +2165,7 @@ impl<'a> Translator<'a> {
             });
             return Some((Some(Ty::Str), to));
         }
-        let index = match ty {
+        let type_name = match ty {
             Ty::List(_) if method == "length" && args.is_empty() => {
                 let to = self.target(want, mark)?;
                 self.emit(Op::ListLen(to, a));
@@ -2175,12 +2175,15 @@ impl<'a> Translator<'a> {
                 let (ty, to) = self.list_method((elem, a), method, args, want, mark)?;
                 return Some((Some(ty), to));
             }
-            Ty::Rec(index) | Ty::Enum(index) => index,
+            Ty::Rec(index) | Ty::Enum(index) => self.shape(index).0,
+            Ty::Int => Name::of("Int"),
+            Ty::Float => Name::of("Float"),
             _ => return None,
         };
-        let (name, _) = self.shape(index);
-        let implementations = self.world.impls.get(name.as_str())?;
-        let decl = find_method(implementations, self.world.default_methods, &[], method)?;
+        let declared = self.world.impls.get(type_name.as_str());
+        let decl = declared
+            .and_then(|impls| find_method(impls, self.world.default_methods, &[], method))
+            .or_else(|| crate::methods::of_type(type_name.as_str(), method).cloned())?;
         let args = args
             .iter()
             .map(|arg| match arg {
@@ -2188,8 +2191,9 @@ impl<'a> Translator<'a> {
                 Arg::Named(..) => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        if a != base.object {
-            self.move_to(ty, base.object, a);
+        let first = base.of(ty);
+        if a != first {
+            self.move_to(ty, first, a);
         }
         self.keep(mark, base, ty);
         self.function_call(&decl, Some((ty, base, mark)), &args)

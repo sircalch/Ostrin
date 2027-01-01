@@ -2631,6 +2631,15 @@ fn is_callback_alias(expr: &Expr, scopes: &[CallbackScope]) -> bool {
         .any(|scope| scope.aliases.contains_key(name))
 }
 
+/// The function of `methods.ostrin` that `receiver.method` runs.
+fn built_in_method(
+    receiver: &Expr,
+    method: &str,
+    report: &EffectReport,
+) -> Option<&'static std::rc::Rc<FunctionDecl>> {
+    crate::methods::of_receiver(expression_type(receiver, report)?, method)
+}
+
 /// Collection/result combinators are compiler-known higher-order operations.
 /// Their callback positions are fixed by the typed receiver and native
 /// lowering contract; user-defined methods win because they resolve first.
@@ -2638,6 +2647,27 @@ fn builtin_callback_target(callee: &Expr, report: &mut EffectReport) -> Option<S
     let Expr::FieldAccess(receiver, method) = callee.unlocated() else {
         return None;
     };
+    if let Some(f) = built_in_method(receiver, method, report) {
+        let callbacks: BTreeSet<String> = f
+            .params
+            .iter()
+            .filter(|param| matches!(param.ty, Type::Fn(..)))
+            .map(|param| param.name.clone())
+            .collect();
+        if callbacks.is_empty() {
+            return None;
+        }
+        let target = format!("@builtin.{}", f.name);
+        report
+            .function_parameters
+            .entry(target.clone())
+            .or_insert_with(|| f.params.iter().map(|param| param.name.clone()).collect());
+        report
+            .callback_parameters
+            .entry(target.clone())
+            .or_insert(callbacks);
+        return Some(target);
+    }
     let receiver_node = receiver.as_ref() as *const Expr as usize;
     let receiver_unlocated = receiver.unlocated() as *const Expr as usize;
     let list_receiver = report.list_receiver_nodes.contains(&receiver_node)
@@ -2847,6 +2877,34 @@ fn note_comparisons(callee: &Expr, args: &[Arg], function: &str, report: &mut Ef
     let Expr::FieldAccess(receiver, method) = callee.unlocated() else {
         return;
     };
+    if let Some(f) = built_in_method(receiver, method, report) {
+        let receiver_ty = expression_type(receiver, report).cloned();
+        let mut types = receiver_ty
+            .and_then(|ty| crate::methods::receiver_types(f, &ty))
+            .unwrap_or_default();
+        // The type of a key that a function gives: `K` in `key: fn(T) -> K`.
+        for (param, arg) in f.params[1..].iter().zip(args) {
+            let (Arg::Positional(value) | Arg::Named(_, value)) = arg;
+            if let (Type::Fn(_, result), Some(Ty::Fn(_, ty))) =
+                (&param.ty, expression_type(value, report))
+            {
+                if let Type::Named(name, _) = result.as_ref() {
+                    types.entry(name.clone()).or_insert(ty.as_ref().clone());
+                }
+            }
+        }
+        for generic in &f.generics {
+            let Some(ty) = types.get(&generic.name) else {
+                continue;
+            };
+            for (bound, operator) in [("Eq", "equals"), ("Ord", "compare")] {
+                if generic.bounds.iter().any(|given| given == bound) {
+                    note_operator_on(ty, operator, function, report);
+                }
+            }
+        }
+        return;
+    }
     let compared = match (expression_type(receiver, report), method.as_str()) {
         (Some(Ty::List(element)), "contains" | "index_of") => Some(("equals", element)),
         (Some(Ty::List(element)), "sorted" | "max" | "min") => Some(("compare", element)),
@@ -3219,10 +3277,19 @@ fn is_known_effect_free_call(callee: &Expr, report: &EffectReport) -> bool {
                 && !is_function_value(callee, report)
                 && is_known_effect_free_global(name)
         }
-        Expr::FieldAccess(receiver, method) => report
-            .receiver_types
-            .get(&(receiver.as_ref() as *const Expr as usize))
-            .is_some_and(|owner| is_known_effect_free_method(owner, method)),
+        Expr::FieldAccess(receiver, method) => {
+            report
+                .receiver_types
+                .get(&(receiver.as_ref() as *const Expr as usize))
+                .is_some_and(|owner| is_known_effect_free_method(owner, method))
+                || built_in_method(receiver, method, report).is_some_and(|f| {
+                    let takes_function = f
+                        .params
+                        .iter()
+                        .any(|param| matches!(param.ty, Type::Fn(..)));
+                    !takes_function && !crate::methods::changes_receiver(&f.name)
+                })
+        }
         _ => false,
     }
 }

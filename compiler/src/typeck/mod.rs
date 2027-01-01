@@ -76,6 +76,8 @@ pub struct TypedProgram {
     pub expected_types_by_node: HashMap<usize, Ty>,
     /// The expressions of a concrete type that stand where a `dyn Trait` is expected, with that type, by address.
     pub dyn_sites: HashMap<usize, Ty>,
+    /// The callees `value.method` that run a function of `methods.ostrin`, by address.
+    pub built_in_methods: HashSet<usize>,
 }
 
 /// A loop, for the checker.
@@ -154,6 +156,8 @@ pub struct Checker {
     checked_copies: Vec<FunctionDecl>,
     call_key_stack: Vec<ExprKey>,
     collection_bound_diagnostics: HashSet<String>,
+    /// The callees `value.method` that run a function of `methods.ostrin`, by address.
+    built_in_methods: HashSet<usize>,
     errors: Vec<TypeError>,
     /// The variables in scope that hold a function literal, with the address of its body.
     literal_functions: HashMap<String, usize>,
@@ -297,6 +301,7 @@ impl Checker {
             checked_copies: Vec::new(),
             call_key_stack: Vec::new(),
             collection_bound_diagnostics: HashSet::new(),
+            built_in_methods: HashSet::new(),
             errors: Vec::new(),
             literal_functions: HashMap::new(),
             literal_groups: HashMap::new(),
@@ -323,7 +328,7 @@ impl Checker {
         self,
         items: &[Item],
     ) -> (Vec<TypeError>, Vec<EditorBinding>, Vec<EditorExpression>) {
-        let (errors, bindings, expressions, _, _, _, _, _, _, _) = self.check_all(items);
+        let (errors, bindings, expressions, _, _, _, _, _, _, _, _) = self.check_all(items);
         (errors, bindings, expressions)
     }
 
@@ -340,6 +345,7 @@ impl Checker {
             call_substs_by_node,
             expected_types_by_node,
             dyn_sites,
+            built_in_methods,
         ) = self.check_all(items);
         TypedProgram {
             errors,
@@ -350,6 +356,7 @@ impl Checker {
             call_substs_by_node,
             expected_types_by_node,
             dyn_sites,
+            built_in_methods,
         }
     }
 
@@ -367,6 +374,7 @@ impl Checker {
         HashMap<usize, CallSubst>,
         HashMap<usize, Ty>,
         HashMap<usize, Ty>,
+        HashSet<usize>,
     ) {
         for item in items {
             match item {
@@ -557,6 +565,7 @@ impl Checker {
             self.call_substs_by_node,
             self.expected_types_by_node,
             self.dyn_sites,
+            self.built_in_methods,
         )
     }
 
@@ -1917,10 +1926,7 @@ impl Checker {
                     format!("String has no method '{other}'."),
                     Place::Member,
                     other,
-                    STRING_METHOD_NAMES
-                        .iter()
-                        .map(|name| name.to_string())
-                        .collect(),
+                    self.known_methods(&Ty::String),
                 );
                 return Ty::Unknown;
             }
@@ -2420,6 +2426,28 @@ impl Checker {
                 let mut all = true;
                 for item in items {
                     all &= self.adapt_literals(item, want, &Ty::Int);
+                }
+                if all {
+                    if let Expr::Located(_, range) = expr {
+                        let key = ExprKey {
+                            file: self.current_source_file.clone(),
+                            start: range.start,
+                            end: range.end,
+                        };
+                        self.expr_types.insert(key, expected.clone());
+                    }
+                    self.set_node_type_layers(expr, expected);
+                }
+                all
+            }
+            (Ty::Map(want_key, want), Ty::Map(have_key, have)) => {
+                let Expr::MapLiteral(entries) = expr.unlocated() else {
+                    return false;
+                };
+                let mut all = true;
+                for (key, value) in entries {
+                    all &= want_key == have_key || self.adapt_literals(key, want_key, have_key);
+                    all &= want == have || self.adapt_literals(value, want, have);
                 }
                 if all {
                     if let Expr::Located(_, range) = expr {
@@ -4684,6 +4712,7 @@ impl Checker {
         explicit: Option<&[Type]>,
         (args, known): (&[Arg], &[Ty]),
         index: usize,
+        mut found: HashMap<String, Ty>,
     ) -> Option<Ty> {
         let param_of = |index: usize| match &args[index] {
             Arg::Positional(_) => params.get(index),
@@ -4698,8 +4727,10 @@ impl Checker {
         let names = |of: &[&GenericParam]| -> HashSet<String> {
             of.iter().map(|generic| generic.name.clone()).collect()
         };
-        let (dimensions, types) = (names(&dimensions), names(&types));
-        let (mut found, mut found_dimensions) = (HashMap::new(), HashMap::new());
+        let (dimensions, mut types) = (names(&dimensions), names(&types));
+        types.extend(found.keys().cloned());
+        let has_types = !types.is_empty() || !dimensions.is_empty();
+        let mut found_dimensions = HashMap::new();
         for (generic, ty) in generics.iter().zip(explicit.unwrap_or_default()) {
             if types.contains(&generic.name) {
                 found.insert(generic.name.clone(), self.resolve_type_in_context(ty));
@@ -4721,7 +4752,7 @@ impl Checker {
         let resolved = |ty: &Type| {
             if type_mentions(ty, &open) {
                 Ty::Unknown
-            } else if generics.is_empty() {
+            } else if !has_types {
                 self.resolve_type_in_context(ty)
             } else {
                 resolve_type_with_type_subst(ty, &found, &found_dimensions)
@@ -4772,7 +4803,18 @@ impl Checker {
                 .or_else(|| {
                     let known = (args, arg_types.as_slice());
                     if let Some((receiver_ty, method)) = &member_receiver {
-                        let mut found = self.concrete_method_candidate(receiver_ty, method)?;
+                        let Some(mut found) = self.concrete_method_candidate(receiver_ty, method)
+                        else {
+                            let (sig, given) = built_in_signature(receiver_ty, method)?;
+                            return self.expected_function(
+                                &sig.params,
+                                &sig.generics,
+                                explicit_type_args,
+                                known,
+                                index,
+                                given,
+                            );
+                        };
                         for param in &mut found.params {
                             replace_self_type(&mut param.ty, &found.owner);
                             substitute_impl_type_parameters(
@@ -4787,6 +4829,7 @@ impl Checker {
                             explicit_type_args,
                             known,
                             index,
+                            HashMap::new(),
                         );
                     }
                     let Expr::Ident(name) = callee.unlocated() else {
@@ -4806,6 +4849,7 @@ impl Checker {
                                 explicit_type_args,
                                 known,
                                 index,
+                                HashMap::new(),
                             )
                         }
                     }
@@ -4964,6 +5008,18 @@ impl Checker {
             ) {
                 return return_type;
             }
+            if let Some((sig, given)) = built_in_signature(&receiver_ty, method) {
+                self.check_built_in_bounds(&receiver_ty, method);
+                self.built_in_methods
+                    .insert(callee.unlocated() as *const Expr as usize);
+                return self.check_call_with_types(
+                    &sig,
+                    args,
+                    &arg_types,
+                    explicit_type_args,
+                    given,
+                );
+            }
             if let Some(return_type) =
                 check_concurrency_method(&receiver_ty, method, &arg_types, &mut self.errors)
             {
@@ -5064,6 +5120,36 @@ impl Checker {
                 *ret
             }
             _ => Ty::Unknown,
+        }
+    }
+
+    /// Checks what a method of `methods.ostrin` asks of the types inside its receiver.
+    fn check_built_in_bounds(&mut self, receiver: &Ty, method: &str) {
+        let Some(f) = crate::methods::of_receiver(receiver, method) else {
+            return;
+        };
+        let types = crate::methods::receiver_types(f, receiver).unwrap_or_default();
+        for generic in &f.generics {
+            let Some(ty) = types.get(&generic.name) else {
+                continue;
+            };
+            // The type of a Map or a Set that exists was checked already.
+            if let (Ty::List(_), Some(bound)) = (
+                receiver,
+                generic
+                    .bounds
+                    .iter()
+                    .find(|bound| !self.type_satisfies_trait(ty, bound)),
+            ) {
+                self.push(
+                    "E1041",
+                    format!(
+                        "'{method}' needs elements with '{}', and those of type '{}' do not have '{bound}'.",
+                        generic.bounds.join(" + "),
+                        ty.describe()
+                    ),
+                );
+            }
         }
     }
 
@@ -5391,9 +5477,21 @@ impl Checker {
         arg_types: &[Ty],
         explicit_type_args: Option<&[Type]>,
     ) -> Ty {
+        self.check_call_with_types(sig, args, arg_types, explicit_type_args, HashMap::new())
+    }
+
+    /// Checks a call. `type_subst` has the types of the type parameters that are known beforehand.
+    fn check_call_with_types(
+        &mut self,
+        sig: &FnSig,
+        args: &[Arg],
+        arg_types: &[Ty],
+        explicit_type_args: Option<&[Type]>,
+        mut type_subst: HashMap<String, Ty>,
+    ) -> Ty {
         let bound_args = self.bind_function_arguments(sig, args, arg_types);
         let mut dim_subst: HashMap<String, Dimension> = HashMap::new();
-        let mut type_subst: HashMap<String, Ty> = HashMap::new();
+        let known_beforehand: HashSet<String> = type_subst.keys().cloned().collect();
 
         if let Some(explicit) = explicit_type_args {
             if sig.generics.is_empty() {
@@ -5473,7 +5571,7 @@ impl Checker {
             }
         }
 
-        if sig.generics.is_empty() {
+        if sig.generics.is_empty() && known_beforehand.is_empty() {
             for (index, (param, arg_ty)) in sig.params.iter().zip(bound_args.iter()).enumerate() {
                 let Some(arg_ty) = arg_ty else { continue };
                 let expected = resolve_type_with_subst(&param.ty, &dim_subst);
@@ -5509,11 +5607,27 @@ impl Checker {
             .filter(|g| !g.bounds.iter().any(|bound| bound == "Dimension"))
             .map(|g| g.name.clone())
             .collect();
-        for (param, arg_ty) in sig.params.iter().zip(bound_args.iter()) {
+        for (index, (param, arg_ty)) in sig.params.iter().zip(bound_args.iter()).enumerate() {
             let Some(arg_ty) = arg_ty else { continue };
-            if let Err(message) =
-                unify_generic_type(&param.ty, arg_ty, &generic_names, &mut type_subst)
-            {
+            if !known_beforehand.is_empty() && !type_mentions(&param.ty, &generic_names) {
+                let expected = resolve_type_with_type_subst(&param.ty, &type_subst, &dim_subst);
+                let adapted = arg_expr_for_param(sig, args, index)
+                    .is_some_and(|expr| self.adapt_literals(expr, &expected, arg_ty));
+                if !adapted && !compatible(&expected, arg_ty) {
+                    self.push(
+                        "E1041",
+                        format!(
+                            "Argument '{}' expects '{}', got '{}'.",
+                            param.name,
+                            expected.describe(),
+                            arg_ty.describe()
+                        ),
+                    );
+                }
+                continue;
+            }
+            let names = generic_names.union(&known_beforehand).cloned().collect();
+            if let Err(message) = unify_generic_type(&param.ty, arg_ty, &names, &mut type_subst) {
                 self.push("E1042", message);
             }
         }
@@ -6405,6 +6519,17 @@ impl Checker {
         if builtin_type_satisfies_trait(actual_ty, trait_name) {
             return true;
         }
+        // `record P: Eq, Ord, Hash` has those traits without an `impl`.
+        if self.is_concrete_user_type(actual_ty) {
+            let derived = match trait_name {
+                "Eq" | "Ord" => self.lacks_comparison(actual_ty, trait_name).is_none(),
+                "Hash" => self.collection_trait_satisfied(actual_ty, "Hash", &mut HashSet::new()),
+                _ => false,
+            };
+            if derived {
+                return true;
+            }
+        }
         self.implementations.iter().any(|implementation| {
             implementation.trait_name.as_deref() == Some(trait_name)
                 && implementation_type_substitutions(actual_ty, implementation).is_some_and(
@@ -6540,9 +6665,12 @@ impl Checker {
             Ty::Named(name) | Ty::Applied(name, _) => name.as_str(),
             _ => "",
         };
+        let type_name = type_parts_for_impl_matching(receiver)
+            .map_or_else(|| receiver.describe(), |(name, _)| name);
         built_in
             .iter()
             .map(|name| name.to_string())
+            .chain(crate::methods::names(&type_name))
             .chain(
                 self.implementations
                     .iter()
@@ -6597,7 +6725,7 @@ fn resolve_type_with_subst(ty: &Type, subst: &HashMap<String, Dimension>) -> Ty 
     resolve_type_with_type_subst(ty, &HashMap::new(), subst)
 }
 
-fn resolve_type_with_type_subst(
+pub(crate) fn resolve_type_with_type_subst(
     ty: &Type,
     type_subst: &HashMap<String, Ty>,
     dim_subst: &HashMap<String, Dimension>,
@@ -6938,14 +7066,32 @@ pub(crate) fn expr_always_returns(expr: &Expr) -> bool {
     }
 }
 
+/// The signature, without the receiver, of a method of `methods.ostrin`, and the types that the receiver gives to its
+/// type parameters. Those are not among the generics of the signature.
+fn built_in_signature(receiver: &Ty, method: &str) -> Option<(FnSig, HashMap<String, Ty>)> {
+    let f = crate::methods::of_receiver(receiver, method)?;
+    let types = crate::methods::receiver_types(f, receiver)?;
+    let sig = FnSig {
+        params: f.params[1..].to_vec(),
+        return_type: f.return_type.clone(),
+        generics: f
+            .generics
+            .iter()
+            .filter(|generic| !types.contains_key(&generic.name))
+            .cloned()
+            .collect(),
+    };
+    Some((sig, types))
+}
+
 fn collection_method_requires_mut(receiver_ty: &Ty, method: &str) -> bool {
     match receiver_ty {
         Ty::List(_) => matches!(
             method,
-            "push" | "remove_at" | "set" | "insert" | "pop" | "clear"
+            "push" | "remove_at" | "set" | "insert" | "pop" | "clear" | "extend"
         ),
-        Ty::Map(_, _) => matches!(method, "set" | "remove"),
-        Ty::Set(_) => matches!(method, "add" | "remove"),
+        Ty::Map(_, _) => matches!(method, "set" | "remove" | "clear"),
+        Ty::Set(_) => matches!(method, "add" | "remove" | "clear"),
         _ => false,
     }
 }
