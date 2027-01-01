@@ -23,6 +23,14 @@ fn is_numeric_type(name: &str) -> bool {
         || IntKind::from_name(name).is_some()
 }
 
+/// The value of type `Void`, which `()` writes: a block with nothing in it.
+fn nothing() -> Expr {
+    Expr::Block(Block {
+        stmts: vec![],
+        tail: None,
+    })
+}
+
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
         Parser {
@@ -1129,7 +1137,12 @@ impl Parser {
                     let end = self.current_span();
                     expr = Expr::Located(Box::new(expr), SourceRange { start, end });
                 }
-                let args = self.parse_call_args()?;
+                let mut args = self.parse_call_args()?;
+                // `Ok()` holds nothing, as `Ok(())` does: a function that only can fail returns it.
+                if args.is_empty() && matches!(expr.unlocated(), Expr::Ident(name) if name == "Ok")
+                {
+                    args.push(Arg::Positional(nothing()));
+                }
                 expr = Expr::Call(Box::new(expr), args);
             } else if self.check(&TokenKind::LBracket) && !self.newline_breaks_statement() {
                 self.advance();
@@ -1299,6 +1312,9 @@ impl Parser {
             }
             TokenKind::LParen => {
                 self.advance();
+                if self.eat(&TokenKind::RParen) {
+                    return Ok(nothing());
+                }
                 let inner = self.enclosed(Self::parse_expr)?;
                 self.expect(&TokenKind::RParen)?;
                 Ok(inner)

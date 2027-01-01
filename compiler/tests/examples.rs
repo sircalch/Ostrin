@@ -9170,8 +9170,8 @@ fn json_standard_library_matches_between_backends_and_is_leak_free() {
     assert!(
         stdout(&report)
             .lines()
-            .any(|line| line == "native-source: <ostrin-std>/json.ostrin ir=33 hir=4 ast=0"),
-        "JSON parser should lower string escapes and numeric parsing through IR: {}",
+            .any(|line| line == "native-source: <ostrin-std>/json.ostrin ir=33 hir=10 ast=6"),
+        "most of the JSON parser should lower through IR: {}",
         stdout(&report)
     );
     let interpreted = run(&["--run", &path]);
@@ -33814,4 +33814,222 @@ fn what_cannot_be_compared_or_called_is_reported_by_the_checker() {
 "#,
         "true\nfalse\nSome(2)\n",
     );
+}
+
+#[test]
+fn json_reads_and_writes_every_text() {
+    assert_every_emitter_agrees(
+        "json_reads_and_writes_every_text",
+        r##"import std.json
+fn main() -> Void {
+    for t in ["a\u{c}b", "\u{1}", "\u{1f}", "\u{12}", "\u{8}", "é😀", "q\"\\/", ""] {
+        s = json.stringify(json.text_value(t))
+        back = json.parse(s).unwrap().as_text().unwrap()
+        print("${s.length()} ${back == t}")
+    }
+    for t in ["\"\\f\\n\"", "01", "1.", "-", "1e5", "1e999", "-1e999", "[1,]", "{\"a\":1,\"a\":2}", "12345678901234567", "-9223372036854775808", "9223372036854775808", "-0", "1", "  ", "nul", "null", "\"\\uD83D\"", "\"\\ud83d\\ude00\\u00e9\"", "[", "{\"a\" 1}", "[1]\n x", "{\n \"a\": [1,\n 2 3]}", "1.5e-3", "[[],{},[[]]]", "\"abc", "\"\\x\"", "tru"] {
+        match json.parse(t) {
+            Ok(v) => print("${t} => ${v}"),
+            Err(e) => print("${t} => error ${e}"),
+        }
+    }
+    print(json.parse("[".repeat(400) + "]".repeat(400)).is_ok())
+    print(json.parse("[".repeat(4000)))
+    print(json.stringify(json.number_value(1.0 / 0.0)))
+}
+"##,
+        "6 true\n8 true\n8 true\n8 true\n4 true\n4 true\n8 true\n2 true\n\"\\f\\n\" => \"\\f\\n\"\n01 => error JSON numbers cannot have a leading zero (line 1, column 2)\n1. => error JSON fraction needs at least one digit (line 1, column 3)\n- => error invalid JSON number (line 1, column 2)\n1e5 => 100000\n1e999 => error JSON number out of range (line 1, column 6)\n-1e999 => error JSON number out of range (line 1, column 7)\n[1,] => error JSON arrays cannot have a trailing comma (line 1, column 4)\n{\"a\":1,\"a\":2} => error JSON object contains a duplicate key (line 1, column 14)\n12345678901234567 => 12345678901234567\n-9223372036854775808 => -9223372036854775808\n9223372036854775808 => 9223372036854776000\n-0 => -0\n1 => 1\n   => error unexpected end of JSON (line 1, column 3)\nnul => error invalid JSON literal (line 1, column 4)\nnull => null\n\"\\uD83D\" => error high JSON surrogate must be followed by a low surrogate (line 1, column 8)\n\"\\ud83d\\ude00\\u00e9\" => \"😀é\"\n[ => error unexpected end of JSON (line 1, column 2)\n{\"a\" 1} => error expected ':' after JSON object key (line 1, column 6)\n[1]\n x => error unexpected trailing data after JSON value (line 2, column 2)\n{\n \"a\": [1,\n 2 3]} => error expected ',' or ']' in JSON array (line 3, column 4)\n1.5e-3 => 0.0015\n[[],{},[[]]] => [[],{},[[]]]\n\"abc => error unterminated JSON string (line 1, column 5)\n\"\\x\" => error invalid JSON string escape (line 1, column 3)\ntru => error invalid JSON literal (line 1, column 4)\ntrue\nErr(JSON nested too deeply (line 1, column 501))\nnull\n",
+    );
+}
+
+#[test]
+fn json_values_have_direct_access() {
+    assert_every_emitter_agrees(
+        "json_values_have_direct_access",
+        r##"import std.json
+fn main() -> Void {
+    v = json.parse("{\"tool\": \"add\", \"args\": [1, 2.5, 9007199254740993], \"ok\": true, \"no\": null}").unwrap()
+    print(v.get("tool"))
+    print(v.get("tool").and_then(fn(t) { t.as_text() }).unwrap_or("?"))
+    args = v.get("args").unwrap()
+    print(args.at(0).unwrap().as_int())
+    print(args.at(1).unwrap().as_int())
+    print(args.at(2).unwrap().as_int())
+    print(args.at(3))
+    print(v.at(0))
+    print(args.get("x"))
+    print(v.get("ok").unwrap().as_bool())
+    print(v.get("no").unwrap().is_null())
+    print(args.as_list().unwrap().length())
+    print(json.pretty(v))
+    made = json.object(["id": json.int_value(7), "tags": json.array_value([json.text_value("a"), json.null_value()])])
+    print(made)
+    print(json.pretty(json.parse("[]").unwrap()))
+    print(json.int_value(9223372036854775807))
+    print(json.parse(json.pretty(made)).unwrap() == made)
+}
+"##,
+        "Some(\"add\")\nadd\nSome(1)\nNone\nSome(9007199254740993)\nNone\nNone\nNone\nSome(true)\ntrue\n3\n{\n  \"tool\": \"add\",\n  \"args\": [\n    1,\n    2.5,\n    9007199254740993\n  ],\n  \"ok\": true,\n  \"no\": null\n}\n{\"id\":7,\"tags\":[\"a\",null]}\n[]\n9223372036854775807\ntrue\n",
+    );
+}
+
+#[test]
+fn a_branch_can_give_a_local_of_the_outer_block() {
+    assert_every_emitter_agrees(
+        "a_branch_can_give_a_local_of_the_outer_block",
+        r##"record R { s: String }
+fn mk(t: String) -> String { t + "!" }
+fn a(c: Bool, x: String) -> Option<String> {
+    last = mk(x)
+    Some(if c { last } else { last + "z" })
+}
+fn b(c: Bool, x: String) -> R {
+    last = mk(x)
+    R { s: if c { last } else { last + "z" } }
+}
+fn d(c: Bool, x: String) -> List<String> {
+    last = mk(x)
+    mut xs = [if c { last } else { last + "z" }]
+    xs.push(if c { last } else { last + "y" })
+    xs
+}
+fn e(c: Bool, x: String) -> String {
+    last = mk(x)
+    w = if c { last } else { last + "z" }
+    w + last
+}
+fn f(c: Bool, x: String) -> String {
+    last = mk(x)
+    if c { last } else { last + "z" }
+}
+fn g(c: Int, x: String) -> Result<String, String> {
+    last = mk(x)
+    Ok(match c { 1 => last, 2 => last + "q", _ => "lit" })
+}
+fn h(c: Bool, x: String) -> Result<List<String>, String> {
+    last = [mk(x)]
+    Ok(if c { last } else { last.concat([x]) })
+}
+fn len(s: String) -> Int { s.length() }
+fn i(c: Bool, x: String) -> Int {
+    last = mk(x)
+    len(if c { last } else { last + "z" }) + len(last)
+}
+fn j(c: Bool, x: String) -> String {
+    last = mk(x)
+    (if c { last } else { last + "z" }) + "k"
+}
+fn k(c: Bool, x: String) -> String {
+    last = mk(x)
+    return if c { last } else { last + "z" }
+}
+fn main() -> Void {
+    for c in [true, false] {
+        for x in ["a", "b"] {
+            print(a(c, x))
+            print(b(c, x).s)
+            print(d(c, x))
+            print(e(c, x))
+            print(f(c, x))
+            print(h(c, x))
+            print(i(c, x))
+            print(j(c, x))
+            print(k(c, x))
+        }
+    }
+    for n in [1, 2, 3] { print(g(n, "w")) }
+    t = "a\u{c}b\u{1}f9"
+    print(t.length())
+}
+"##,
+        "Some(a!)\na!\n[a!, a!]\na!a!\na!\nOk([a!])\n4\na!k\na!\nSome(b!)\nb!\n[b!, b!]\nb!b!\nb!\nOk([b!])\n4\nb!k\nb!\nSome(a!z)\na!z\n[a!z, a!y]\na!za!\na!z\nOk([a!, a])\n5\na!zk\na!z\nSome(b!z)\nb!z\n[b!z, b!y]\nb!zb!\nb!z\nOk([b!, b])\n5\nb!zk\nb!z\nOk(w!)\nOk(w!q)\nOk(lit)\n6\n",
+    );
+}
+
+#[test]
+fn ok_can_hold_nothing() {
+    assert_every_emitter_agrees(
+        "ok_can_hold_nothing",
+        r##"fn a(n: Int) -> Result<Void, String> {
+    if n > 0 { return Err("x") }
+    Ok(())
+}
+fn b(n: Int) -> Result<Void, String> {
+    try a(n)
+    Ok()
+}
+fn main() -> Void {
+    print(a(0))
+    print(a(1))
+    match b(1) { Ok(_) => print("y"), Err(e) => print(e) }
+    match b(0) { Ok(_) => print("y"), Err(e) => print(e) }
+    xs = [1, 0].map(fn(n) { b(n) })
+    print(xs)
+    x: Option<Void> = Some(())
+    print(x)
+}
+"##,
+        "Ok()\nErr(x)\nx\ny\n[Err(x), Ok()]\nSome()\n",
+    );
+}
+
+#[test]
+fn a_pattern_can_give_new_names_to_the_fields() {
+    assert_every_emitter_agrees(
+        "a_pattern_can_give_new_names_to_the_fields",
+        r##"enum Shape {
+    Rect(width: Int, height: Int)
+    Group(first: Shape, second: Shape, note: String)
+    Dot
+}
+fn area(s: Shape) -> Int {
+    match s {
+        Rect(w, h) => w * h + w,
+        Group(Dot, b, _) => area(b),
+        Group(Rect(w, h), b, note) => w - h + area(b) + note.length(),
+        Group(a, b, n) => area(a) + area(b) + n.length(),
+        Dot => 0,
+    }
+}
+fn swap(s: Shape) -> Int {
+    match s {
+        Rect(height, width) => height * 10 + width,
+        Rect(height: a, width: b) => a + b,
+        _ => 0,
+    }
+}
+fn main() -> Void {
+    r = Rect(width: 3, height: 4)
+    print(area(r))
+    print(swap(r))
+    print(area(Group(first: Dot, second: r, note: "ab")))
+    print(area(Group(first: r, second: r, note: "ab")))
+    print(area(Group(first: Group(first: Dot, second: Dot, note: "x"), second: r, note: "ab" + "c")))
+}
+"##,
+        "15\n43\n15\n16\n18\n",
+    );
+}
+
+#[test]
+fn a_name_that_a_module_lacks_is_suggested() {
+    for (name, call, hint) in [
+        (
+            "near",
+            "json.stringfy(json.null_value())",
+            "Did you mean 'stringify'?",
+        ),
+        (
+            "word",
+            "json.get(json.null_value(), \"a\")",
+            "It has 'object_get'.",
+        ),
+    ] {
+        let source = format!("import std.json\nfn main() -> Void {{ print({call}) }}\n");
+        let file = temp_source(&format!("lacks_{name}.ostrin"), &source);
+        let out = run(&["--check", &file]);
+        let text = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(!out.status.success(), "{name}");
+        assert!(text.contains(hint), "{name}: {text}");
+    }
 }

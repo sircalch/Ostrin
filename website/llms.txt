@@ -27,6 +27,7 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - The last expression of a block is its value; `return` is only needed to leave early.
 - A branch that leaves needs no value: `n = match read { Ok(n) => n, Err(e) => return 0 }`, and the same with `break`,
   `continue` and `panic("why")`. An arm can also be a statement: `Add(n) => total += n,`.
+- A function that can only fail returns `Result<Void, String>`; it ends with `Ok(())`.
 - `if` and `match` are expressions, and their branches give one type. Conditions must be `Bool`; use `and`, `or`, `not`.
 - `to`, `step`, `until`, `in` and the other words of the language are not names, not even of a field.
 - A `self` that the method changes is `mut self`, in the trait and in the `impl`.
@@ -131,7 +132,8 @@ moved 1.5
 3
 ```
 
-`match` must cover every case. Use `_ => ...` for the rest. Literals and ranges work anywhere in a pattern:
+`match` must cover every case. Use `_ => ...` for the rest. In `Rect(w, h)` the names that are not fields take the fields
+in order. Literals and ranges work anywhere in a pattern:
 `Some(3)`, `-5 to -1`, `'a' to 'f'`.
 
 ## Lists, maps and sets
@@ -218,6 +220,38 @@ Options: `is_some`, `is_none`, `unwrap`, `unwrap_or(value)`, `unwrap_or_else(f)`
 A program can add methods to these types: `impl Show for Int { ... }`, `impl<T: Show> Show for List<T> { ... }` or
 `impl String { fn shout(self) -> String { self.to_upper() + "!" } }`. The name must be new for that type. A number or
 a text cannot be a `dyn Trait`: put it in a record.
+
+## JSON
+
+```ostrin
+import std.json
+
+fn main() -> Void {
+    text = "{\"tool\": \"add\", \"args\": [1, 2.5], \"ok\": true}"
+    match json.parse(text) {
+        Ok(call) => {
+            name = call.get("tool").and_then(fn(v) { v.as_text() }).unwrap_or("?")
+            args = call.get("args").and_then(fn(v) { v.as_list() }).unwrap_or([])
+            total = args.map(fn(v) { v.as_number().unwrap_or(0.0) }).sum()
+            reply = json.object(["tool": json.text_value(name), "total": json.number_value(total)])
+            print(reply)
+        },
+        Err(reason) => print(reason),
+    }
+    print(json.parse("[1, 2"))
+}
+```
+
+Output:
+
+```text
+{"tool":"add","total":3.5}
+Err(expected ',' or ']' in JSON array (line 1, column 6))
+```
+
+A `json.Value` has `get(key)`, `at(index)`, `as_text`, `as_number`, `as_int`, `as_bool` and `as_list`, which return an
+`Option`, and `is_null`. `print` and `${}` give its JSON text; `json.pretty(value)` gives one with lines. Build values with
+`json.object(map)`, `array_value(list)`, `text_value`, `number_value`, `int_value`, `bool_value` and `null_value()`.
 
 ## Tasks and channels
 

@@ -6304,6 +6304,10 @@ impl<'a> Codegen<'a> {
     }
 
     fn retained_value(&mut self, expr: &Expr, code: &str, ty: &CType) -> String {
+        if *ty == CType::Void {
+            // The struct has a field that stands for the value that `Void` does not have.
+            return format!("({{ {code}; 0; }})");
+        }
         match retain_managed_value("__payload", ty) {
             Some(retain) if borrowed_reference_expr(expr) => {
                 format!(
@@ -8427,7 +8431,11 @@ impl<'a> Codegen<'a> {
                     },
                     Some(expected_arg.clone()),
                 )?;
-                let value = self.coerce(&code, &arg_ty, &expected_arg)?;
+                let value = if expected_arg == CType::Void {
+                    format!("({{ {code}; 0; }})")
+                } else {
+                    self.coerce(&code, &arg_ty, &expected_arg)?
+                };
                 let lit = if name == "Ok" {
                     CType::OkLit(Box::new(expected_arg))
                 } else {
@@ -10003,6 +10011,7 @@ impl<'a> Codegen<'a> {
             CType::Float => Ok(format!("ostrin_float_to_string({code})")),
             CType::Bool => Ok(format!("(({code}) ? \"true\" : \"false\")")),
             CType::Str => Ok(code.to_string()),
+            CType::Void => Ok(format!("((void)({code}), \"\")")),
             // A literal: releasing it is a no-op, as for the text of a Bool.
             CType::Weak(target) => Ok(format!(
                 "((void)({code}), \"Weak<{}>\")",
@@ -10954,7 +10963,8 @@ pub(crate) fn c_string_literal(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            // Octal: a letter that follows would be read as one more digit of '\x0c'.
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\{:03o}", c as u32)),
             c => out.push(c),
         }
     }
@@ -13182,7 +13192,7 @@ fn generate_impl(
         match &wrapper {
             CType::Option(inner) if forward_declared => out.push_str(&format!(
                 "struct {name} {{ bool has; {} value; }};\n\n",
-                c_type_name(inner)
+                field_c_type(inner)
             )),
             CType::Result(ok, err) if forward_declared => out.push_str(&format!(
                 "struct {name} {{ bool ok; {} value; {} error; }};\n\n",
@@ -13191,7 +13201,7 @@ fn generate_impl(
             )),
             CType::Option(inner) => out.push_str(&format!(
                 "typedef struct {{ bool has; {} value; }} {name};\n\n",
-                c_type_name(inner)
+                field_c_type(inner)
             )),
             CType::Result(ok, err) => out.push_str(&format!(
                 "typedef struct {{ bool ok; {} value; {} error; }} {name};\n\n",

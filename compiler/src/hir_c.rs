@@ -1395,7 +1395,14 @@ impl Emitter<'_> {
             Some(t) => self.expr(t)?,
             None => "(void)0".to_string(),
         };
-        let transfer = tail_expr.and_then(|value| self.owned_local_expr(value));
+        // Only a local of this block is handed over: one of an outer block is released there, so its value is retained.
+        let transfer = tail_expr
+            .and_then(|value| self.owned_local_expr(value))
+            .filter(|local| {
+                self.owned_block_locals[frame]
+                    .iter()
+                    .any(|(name, _)| name == local)
+            });
         let tail_ty = tail_expr.map(|value| value.ty.clone()).unwrap_or(Ty::Void);
         self.scopes.pop();
         let result = if self.managed(&tail_ty) {
@@ -2078,7 +2085,10 @@ impl Emitter<'_> {
         {
             return Err(());
         }
-        let value = self.expr(&args[0].value)?;
+        let mut value = self.expr(&args[0].value)?;
+        if expected == Ty::Void {
+            value = format!("({{ {value}; 0; }})");
+        }
         if self.managed(&expected) && Self::borrowed_expr(&args[0].value) {
             let temp = self.next_temp();
             let retain = self

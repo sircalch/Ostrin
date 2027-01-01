@@ -110,6 +110,7 @@ pub fn load_project(
             cache: &cache,
             chars_as_code_points: false,
             record_defaults: None,
+            variant_fields: None,
             range_lists: &range_lists,
             without_modules: false,
         };
@@ -125,6 +126,7 @@ pub fn load_project(
     if range_lists.get() {
         merged.extend(range_functions());
     }
+    name_pattern_fields(&mut merged);
     fill_record_defaults(&mut merged).map_err(|e| vec![ModuleDiagnostic::message(e)])?;
     crate::enum_order::write_comparisons(&mut merged);
     Ok(merged)
@@ -141,6 +143,7 @@ pub fn lower_ranges(items: &mut Vec<Item>) {
         cache: &cache,
         chars_as_code_points: false,
         record_defaults: None,
+        variant_fields: None,
         range_lists: &range_lists,
         without_modules: true,
     };
@@ -150,6 +153,7 @@ pub fn lower_ranges(items: &mut Vec<Item>) {
     if range_lists.get() {
         items.extend(range_functions());
     }
+    name_pattern_fields(items);
 }
 
 /// The functions that make the list of a range.
@@ -165,6 +169,68 @@ fn range_functions() -> Vec<Item> {
         }
     }
     items
+}
+
+/// In `Node(l, x, r)` the names are new ones when `Node` has no such fields: each one takes the field in its place.
+/// This writes the name of that field, so that every stage finds it by name.
+fn name_pattern_fields(items: &mut [Item]) {
+    let mut known: HashMap<String, Vec<String>> = HashMap::new();
+    let mut repeated = HashSet::new();
+    for item in items.iter() {
+        let Item::Enum(declared) = item else { continue };
+        for variant in &declared.variants {
+            let names: Option<Vec<String>> =
+                variant.fields.iter().map(|f| f.name.clone()).collect();
+            let before = known.insert(variant.name.clone(), names.clone().unwrap_or_default());
+            if before.is_some_and(|before| Some(before) != names) {
+                repeated.insert(variant.name.clone());
+            }
+        }
+    }
+    known.retain(|name, fields| !fields.is_empty() && !repeated.contains(name));
+    if known.is_empty() {
+        return;
+    }
+    let (resolve_map, alias_map, cache) = (HashMap::new(), HashMap::new(), BTreeMap::new());
+    let _ = rewrite_merged(
+        items,
+        &RewriteCtx {
+            resolve_map: &resolve_map,
+            alias_map: &alias_map,
+            cache: &cache,
+            chars_as_code_points: false,
+            range_lists: &Cell::new(false),
+            without_modules: true,
+            record_defaults: None,
+            variant_fields: Some(&known),
+        },
+    );
+}
+
+fn name_fields(declared: &[String], fields: &mut [(String, Pattern)]) {
+    let taken: HashSet<String> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (label, _))| {
+            if label.starts_with('@') {
+                declared.get(at)
+            } else {
+                declared.iter().find(|name| *name == label)
+            }
+        })
+        .cloned()
+        .collect();
+    for (at, (label, pattern)) in fields.iter_mut().enumerate() {
+        // `wrong: pattern` names a field, so it stays as it is and the checker reports it.
+        let short =
+            matches!(&*pattern, Pattern::Ident(name) | Pattern::Variant(name, _) if name == label);
+        if !short || declared.contains(label) {
+            continue;
+        }
+        if let Some(name) = declared.get(at).filter(|name| !taken.contains(*name)) {
+            *label = name.clone();
+        }
+    }
 }
 
 /// Writes the default of every field a record literal leaves out into the literal, so the checker, the
@@ -196,6 +262,7 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
             chars_as_code_points: false,
             range_lists: &Cell::new(false),
             without_modules: false,
+            variant_fields: None,
             record_defaults: Some(&RecordDefaults {
                 fields: defaults,
                 filling: RefCell::new(Vec::new()),
@@ -546,8 +613,21 @@ fn resolve_export(
         Item::Impl(_) => false,
     });
     if !declared && !module.exported.contains(name) {
+        let names = || module.exported.iter().map(String::as_str);
+        // `json.get` is `json.object_get`: a name with the word in it helps more than one that is spelled alike.
+        let mut like: Vec<&str> = names()
+            .filter(|known| known.split('_').any(|word| word == name))
+            .collect();
+        like.sort_unstable();
+        let hint = match crate::suggest::closest(name, names()) {
+            Some(known) => format!(" Did you mean '{known}'?"),
+            None if !like.is_empty() && like.len() <= 6 => {
+                format!(" It has '{}'.", like.join("', '"))
+            }
+            None => String::new(),
+        };
         return Err(format!(
-            "Error OSTRIN-E1049\nModule '{}' has no '{name}'.",
+            "Error OSTRIN-E1049\nModule '{}' has no '{name}'.{hint}",
             target_path.join(".")
         ));
     }
@@ -655,6 +735,8 @@ struct RewriteCtx<'a> {
     chars_as_code_points: bool,
     /// Defaults to write into record literals (see [`fill_record_defaults`]).
     record_defaults: Option<&'a RecordDefaults>,
+    /// The field names of each enum variant (see [`name_pattern_fields`]).
+    variant_fields: Option<&'a HashMap<String, Vec<String>>>,
     /// Set when the program uses a range as a list.
     range_lists: &'a Cell<bool>,
     /// The source of an editor, without its modules: a name that they explain stays as it is.
@@ -674,6 +756,7 @@ pub fn chars_as_code_points(items: &[Item]) -> Result<Vec<Item>, String> {
         cache: &cache,
         chars_as_code_points: true,
         record_defaults: None,
+        variant_fields: None,
         range_lists: &Cell::new(false),
         without_modules: false,
     };
@@ -766,7 +849,10 @@ fn rewrite_pattern(pattern: &mut Pattern, ctx: &RewriteCtx) -> Result<(), String
             rewrite_expr(start, ctx, &HashSet::new())?;
             rewrite_expr(end, ctx, &HashSet::new())
         }
-        Pattern::Variant(_, fields) => {
+        Pattern::Variant(name, fields) => {
+            if let Some(declared) = ctx.variant_fields.and_then(|known| known.get(name)) {
+                name_fields(declared, fields);
+            }
             for (_, field) in fields {
                 rewrite_pattern(field, ctx)?;
             }
@@ -1164,7 +1250,7 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         Expr::Match(scrutinee, arms) => {
             rewrite_expr(scrutinee, ctx, bound)?;
             for arm in arms {
-                if ctx.chars_as_code_points {
+                if ctx.chars_as_code_points || ctx.variant_fields.is_some() {
                     rewrite_pattern(&mut arm.pattern, ctx)?;
                 }
                 let mut inner = bound.clone();
