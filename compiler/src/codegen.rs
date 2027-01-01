@@ -1925,29 +1925,49 @@ static const char* ostrin_float_to_string(double v) {\n\
 }\n\
 \n\
 /* A value halfway between two texts goes to the even one, as in the interpreter: C libraries differ there. Only a number\n\
- * with `digits + 1` exact decimals can be halfway, and its neighbour on the right side is rounded the same everywhere. */\n\
-static double ostrin_to_even(double v, int digits) {\n\
+ * with `digits + 1` exact decimals, the last a 5, can be halfway; its exact text is then rounded by hand in `out`, which\n\
+ * has room for one digit more. Returns whether it was. */\n\
+static bool ostrin_round_tie(double v, int digits, char* out, size_t room) {\n\
     double scaled = ldexp(v, digits + 1);\n\
-    if (!isfinite(scaled) || scaled != floor(scaled)) return v;\n\
-    char exact[512];\n\
-    int n = snprintf(exact, sizeof exact, \"%.*f\", digits + 1, v);\n\
-    if (n < 3 || n >= (int)sizeof exact || exact[n - 1] != '5') return v;\n\
-    char before = exact[n - 2] == '.' ? exact[n - 3] : exact[n - 2];\n\
-    if ((before - '0') % 2 == 0) return nextafter(v, 0.0);\n\
-    return nextafter(v, v < 0 ? -INFINITY : INFINITY);\n\
+    if (!isfinite(scaled) || scaled != floor(scaled)) return false;\n\
+    out[0] = '0';\n\
+    char* text = out + 1;\n\
+    int n = snprintf(text, room - 1, \"%.*f\", digits + 1, v);\n\
+    if (n < 3 || (size_t)n >= room - 1 || text[n - 1] != '5') return false;\n\
+    n -= digits == 0 ? 2 : 1;\n\
+    text[n] = 0;\n\
+    if ((text[n - 1] - '0') % 2 != 0) {\n\
+        int at = n - 1;\n\
+        while (at >= 0 && (text[at] == '9' || text[at] == '.')) {\n\
+            if (text[at] == '9') text[at] = '0';\n\
+            at--;\n\
+        }\n\
+        if (at >= 0 && text[at] != '-') {\n\
+            text[at]++;\n\
+        } else {\n\
+            /* 9.5 is 10: the new digit goes before the others, after the sign. */\n\
+            out[0] = at < 0 ? '1' : '-';\n\
+            if (at == 0) text[0] = '1';\n\
+            return true;\n\
+        }\n\
+    }\n\
+    memmove(out, text, (size_t)n + 1);\n\
+    return true;\n\
 }\n\
 \n\
 static const char* ostrin_float_format(double v, int64_t digits) {\n\
+    char tie[512];\n\
     if (isnan(v)) {\n\
-        char* nan_text = (char*)ostrin_alloc(4);\n\
-        strcpy(nan_text, \"NaN\");\n\
-        return nan_text;\n\
+        strcpy(tie, \"NaN\");\n\
+    } else if (!ostrin_round_tie(v, (int)digits, tie, sizeof tie)) {\n\
+        int needed = snprintf(NULL, 0, \"%.*f\", (int)digits, v);\n\
+        if (needed < 0) OSTRIN_FAIL(\"could not format float\");\n\
+        char* out = (char*)ostrin_alloc((size_t)needed + 1);\n\
+        snprintf(out, (size_t)needed + 1, \"%.*f\", (int)digits, v);\n\
+        return out;\n\
     }\n\
-    v = ostrin_to_even(v, (int)digits);\n\
-    int needed = snprintf(NULL, 0, \"%.*f\", (int)digits, v);\n\
-    if (needed < 0) OSTRIN_FAIL(\"could not format float\");\n\
-    char* out = (char*)ostrin_alloc((size_t)needed + 1);\n\
-    snprintf(out, (size_t)needed + 1, \"%.*f\", (int)digits, v);\n\
+    char* out = (char*)ostrin_alloc(strlen(tie) + 1);\n\
+    strcpy(out, tie);\n\
     return out;\n\
 }\n\
 \n\
