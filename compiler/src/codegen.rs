@@ -10022,6 +10022,82 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Whether showing a value of type `ty` runs a `to_string` of the program.
+    fn shows_with_code(&self, ty: &CType, visited: &mut HashSet<String>) -> bool {
+        match ty {
+            CType::List(part) | CType::Set(part) | CType::Option(part) => {
+                self.shows_with_code(part, visited)
+            }
+            CType::Map(one, other) | CType::Result(one, other) => {
+                self.shows_with_code(one, visited) || self.shows_with_code(other, visited)
+            }
+            CType::Record(name) | CType::Enum(name) => {
+                if !visited.insert(name.clone()) {
+                    return false;
+                }
+                let methods = self.methods.get(name);
+                if methods.is_some_and(|methods| methods.contains_key("to_string")) {
+                    return true;
+                }
+                let mut fields: Vec<CType> = Vec::new();
+                if let CType::Record(_) = ty {
+                    fields.extend(self.record_fields(name).iter().map(|(_, ty)| ty.clone()));
+                }
+                let instances = self.instance_variants.get(name).into_iter().flatten();
+                let plain = self.variants.values().filter(|v| &v.enum_name == name);
+                for variant in instances.chain(plain) {
+                    fields.extend(variant.fields.iter().map(|(_, ty)| ty.clone()));
+                }
+                fields.iter().any(|ty| self.shows_with_code(ty, visited))
+            }
+            _ => false,
+        }
+    }
+
+    /// The code that shows the elements of a collection, where `parts` are its arrays with the types of their elements. A
+    /// `to_string` of the program could change the collection, so then a copy is shown, as the interpreter does.
+    fn gen_show_elements(
+        &mut self,
+        ty: &CType,
+        parts: &[(&str, &CType)],
+        ends: (&str, &str),
+    ) -> Result<String, String> {
+        let copies = self.shows_with_code(ty, &mut HashSet::new());
+        let (open, close) = ends;
+        let mut out = format!("    const char* s = \"{open}\";\n    int64_t n = v->length;\n");
+        let mut show = String::new();
+        let mut end = String::new();
+        for (index, (array, part)) in parts.iter().enumerate() {
+            let held = if copies {
+                format!("held_{array}")
+            } else {
+                format!("v->{array}")
+            };
+            if copies {
+                let c_type = c_type_name(part);
+                let item = format!("{held}[i]");
+                let retain = retain_managed_value(&item, part).unwrap_or_default();
+                let release = release_managed_value(&item, part).unwrap_or_default();
+                out.push_str(&format!(
+                    "    {c_type}* {held} = ({c_type}*)malloc((size_t)(n > 0 ? n : 1) * sizeof({c_type}));\n    if (!{held}) {{ fprintf(stderr, \"ostrin: out of memory\\n\"); exit(1); }}\n    for (int64_t i = 0; i < n; i++) {{ {item} = v->{array}[i]; {retain}; }}\n"
+                ));
+                end.push_str(&format!(
+                    "    for (int64_t i = 0; i < n; i++) {{ {release}; }}\n    free({held});\n"
+                ));
+            }
+            if index > 0 {
+                show.push_str("        s = ostrin_show_cat(s, \": \");\n");
+            }
+            let cat = show_cat(part);
+            let shown = self.show_expr(&format!("{held}[i]"), part)?;
+            show.push_str(&format!("        s = {cat}(s, {shown});\n"));
+        }
+        out.push_str(&format!(
+            "    for (int64_t i = 0; i < n; i++) {{\n        if (i > 0) s = ostrin_show_cat(s, \", \");\n{show}    }}\n{end}    return ostrin_show_cat(s, \"{close}\");\n"
+        ));
+        Ok(out)
+    }
+
     /// Body of `ostrin_show_<name>`: `Circle(radius: 1.5)`, `Rect(2, 3)`,
     /// `P { x: 1, name: a }` — the interpreter's own display format.
     fn gen_show_body(&mut self, ty: &CType) -> Result<String, String> {
@@ -10044,32 +10120,14 @@ impl<'a> Codegen<'a> {
                 ));
             }
             CType::List(elem) => {
-                let cat = show_cat(elem);
-                let shown = self.show_expr("v->items[i]", elem)?;
-                out.push_str("    const char* s = \"[\";\n");
-                out.push_str(&format!(
-                    "    for (int64_t i = 0; i < v->length; i++) {{\n        if (i > 0) s = ostrin_show_cat(s, \", \");\n        s = {cat}(s, {shown});\n    }}\n"
-                ));
-                out.push_str("    return ostrin_show_cat(s, \"]\");\n");
+                out.push_str(&self.gen_show_elements(ty, &[("items", elem)], ("[", "]"))?);
             }
             CType::Set(elem) => {
-                let cat = show_cat(elem);
-                let shown = self.show_expr("v->items[i]", elem)?;
-                out.push_str("    const char* s = \"{\";\n");
-                out.push_str(&format!(
-                    "    for (int64_t i = 0; i < v->length; i++) {{\n        if (i > 0) s = ostrin_show_cat(s, \", \");\n        s = {cat}(s, {shown});\n    }}\n"
-                ));
-                out.push_str("    return ostrin_show_cat(s, \"}\");\n");
+                out.push_str(&self.gen_show_elements(ty, &[("items", elem)], ("{", "}"))?);
             }
             CType::Map(k, val) => {
-                let (key_cat, value_cat) = (show_cat(k), show_cat(val));
-                let ks = self.show_expr("v->keys[i]", k)?;
-                let vs = self.show_expr("v->vals[i]", val)?;
-                out.push_str("    const char* s = \"[\";\n");
-                out.push_str(&format!(
-                    "    for (int64_t i = 0; i < v->length; i++) {{\n        if (i > 0) s = ostrin_show_cat(s, \", \");\n        s = {key_cat}(s, {ks});\n        s = ostrin_show_cat(s, \": \");\n        s = {value_cat}(s, {vs});\n    }}\n"
-                ));
-                out.push_str("    return ostrin_show_cat(s, \"]\");\n");
+                let parts: [(&str, &CType); 2] = [("keys", k), ("vals", val)];
+                out.push_str(&self.gen_show_elements(ty, &parts, ("[", "]"))?);
             }
             CType::Result(ok, err) => {
                 let (ok_cat, err_cat) = (show_cat(ok), show_cat(err));
@@ -10140,9 +10198,23 @@ impl<'a> Codegen<'a> {
                     "    const char* s = {};\n",
                     c_string_literal(&format!("{base} {{ "))
                 ));
-                for (i, (field_name, field_ty)) in
-                    self.record_fields(name).to_vec().iter().enumerate()
-                {
+                let fields = self.record_fields(name).to_vec();
+                let copies = self.shows_with_code(ty, &mut HashSet::new());
+                let mut end = String::new();
+                if copies {
+                    for (i, (field_name, field_ty)) in fields.iter().enumerate() {
+                        let held = format!("held_{i}");
+                        let retain = retain_managed_value(&held, field_ty).unwrap_or_default();
+                        out.push_str(&format!(
+                            "    {} {held} = v->{field_name}; {retain};\n",
+                            c_type_name(field_ty)
+                        ));
+                        if let Some(release) = release_managed_value(&held, field_ty) {
+                            end.push_str(&format!("    {release};\n"));
+                        }
+                    }
+                }
+                for (i, (field_name, field_ty)) in fields.iter().enumerate() {
                     if i > 0 {
                         out.push_str("    s = ostrin_show_cat(s, \", \");\n");
                     }
@@ -10151,9 +10223,14 @@ impl<'a> Codegen<'a> {
                         c_string_literal(&format!("{field_name}: "))
                     ));
                     let cat = show_cat(field_ty);
-                    let shown = self.show_expr(&format!("v->{field_name}"), field_ty)?;
+                    let held = match copies {
+                        true => format!("held_{i}"),
+                        false => format!("v->{field_name}"),
+                    };
+                    let shown = self.show_expr(&held, field_ty)?;
                     out.push_str(&format!("    s = {cat}(s, {shown});\n"));
                 }
+                out.push_str(&end);
                 out.push_str("    return ostrin_show_cat(s, \" }\");\n");
             }
             _ => unreachable!("only records and enums are queued"),

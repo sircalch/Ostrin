@@ -33343,6 +33343,98 @@ a28 b38 a39
 }
 
 #[test]
+fn a_collection_is_shown_as_it_was_when_its_elements_change_it() {
+    assert_every_emitter_agrees(
+        "a_collection_is_shown_as_it_was_when_its_elements_change_it",
+        r#"record Node {
+    name: String
+    all: Weak<Bag>
+}
+record Bag {
+    mut nodes: List<Node>
+    mut named: Map<String, Node>
+    mut last: Option<Node>
+    grow: Bool
+}
+impl Node {
+    fn to_string(self) -> String {
+        match self.all.upgrade() {
+            Some(bag) => {
+                mut b = bag
+                if b.grow {
+                    b.nodes.push(Node { name: "new" + "er", all: self.all })
+                } else {
+                    b.nodes.clear()
+                }
+                b.named = Map<String, Node>()
+                b.last = None
+            },
+            None => { },
+        }
+        "<${self.name}>"
+    }
+}
+fn bag(grow: Bool) -> Bag {
+    mut b = Bag { nodes: [], named: Map<String, Node>(), last: None, grow: grow }
+    for i in 0 until 2 {
+        n = Node { name: "n${i}", all: Weak(b) }
+        b.nodes.push(n)
+        b.named["k${i}"] = Node { name: "m${i}", all: Weak(b) }
+    }
+    b.last = Some(Node { name: "z" + "z", all: Weak(b) })
+    b
+}
+fn main() -> Void {
+    for grow in [true, false] {
+        one = bag(grow)
+        print(one.nodes)
+        print(one.nodes.length())
+        two = bag(grow)
+        print(two.named)
+        print(two.named.count())
+        print(bag(grow).last)
+    }
+    three = bag(false)
+    print(three)
+}
+"#,
+        "[<n0>, <n1>]\n4\n[k0: <m0>, k1: <m1>]\n0\nSome(<zz>)\n[<n0>, <n1>]\n0\n[k0: <m0>, k1: <m1>]\n0\nSome(<zz>)\nBag { nodes: [<n0>, <n1>], named: [k0: <m0>, k1: <m1>], last: Some(<zz>), grow: false }\n",
+    );
+}
+
+#[test]
+fn showing_a_dyn_value_can_have_the_effects_of_any_own_text() {
+    let source = r#"trait Named {
+    fn name(self) -> String
+}
+record Noted {
+    n: Int
+}
+impl Named for Noted {
+    fn name(self) -> String { "n" }
+}
+impl Noted {
+    fn to_string(self) -> String {
+        match read_file("note.txt") {
+            Ok(text) => text,
+            Err(_) => "none",
+        }
+    }
+}
+fn display(x: dyn Named) -> Void { print(x) }
+fn main() -> Void { display(Noted { n: 1 }) }
+"#;
+    let file = temp_source("dyn_text_effects.ostrin", source);
+    let out = run(&["--effect-report", "--json", &file]);
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&out)).expect("effect report must be JSON");
+    assert_eq!(
+        report["function_effects"]["display"],
+        serde_json::json!(["filesystem", "io"])
+    );
+}
+
+#[test]
 fn an_own_text_can_wait_for_another_task() {
     assert_every_emitter_agrees(
         "an_own_text_can_wait_for_another_task",
