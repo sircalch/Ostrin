@@ -631,13 +631,36 @@ fn compiler_checks_unsaved_stdin_source_for_editor_integrations() {
             "--file",
             "C:/workspace/unsaved.ostrin",
         ],
-        "fn main() -> Void {\n    print(\"ok\")\n}\n",
+        "fn main() -> Void {\n    print((1 to 3).map(fn(x) { x * x }))\n    for i in 0 until 2 { print(i) }\n}\n",
     );
-    assert!(valid.status.success(), "stderr: {}", stderr(&valid));
+    assert!(valid.status.success(), "stdout: {}", stdout(&valid));
     assert!(
         stdout(&valid).is_empty(),
         "JSON success should be silent: {}",
         stdout(&valid)
+    );
+
+    // A type of a module, which is not loaded, doesn't change what a range is.
+    let imported = run_stdin(
+        &[
+            "--stdin",
+            "--check",
+            "--json",
+            "--file",
+            "C:/workspace/unsaved.ostrin",
+        ],
+        "import geo\nfn f(s: geo.Shape) -> List<Int> {\n    1 to 3\n}\nfn main() -> Void { }\n",
+    );
+    assert_eq!(
+        stdout(&imported).lines().count(),
+        1,
+        "{}",
+        stdout(&imported)
+    );
+    assert!(
+        stdout(&imported).contains("geo.Shape"),
+        "{}",
+        stdout(&imported)
     );
 }
 
