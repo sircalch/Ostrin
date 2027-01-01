@@ -9170,7 +9170,7 @@ fn json_standard_library_matches_between_backends_and_is_leak_free() {
     assert!(
         stdout(&report)
             .lines()
-            .any(|line| line == "native-source: <ostrin-std>/json.ostrin ir=33 hir=10 ast=6"),
+            .any(|line| line == "native-source: <ostrin-std>/json.ostrin ir=49 hir=0 ast=0"),
         "most of the JSON parser should lower through IR: {}",
         stdout(&report)
     );
@@ -9871,7 +9871,7 @@ fn main() -> Void {
     let report = run(&["--native-type-report", &file]);
     assert!(report.status.success(), "{}", stderr(&report));
     assert!(
-        stdout(&report).contains("hir-generated: 7")
+        stdout(&report).contains("hir-generated: 3")
             && stdout(&report).contains("ast-fallback: 0")
             && stdout(&report).contains("divergences: 0"),
         "regression must exercise HIR without AST fallback: {}",
@@ -34038,4 +34038,195 @@ fn a_name_that_a_module_lacks_is_suggested() {
         assert!(!out.status.success(), "{name}");
         assert!(text.contains(hint), "{name}: {text}");
     }
+}
+
+#[test]
+fn a_method_uses_lists_through_the_main_emitter() {
+    assert_every_emitter_agrees(
+        "a_method_uses_lists_through_the_main_emitter",
+        r##"record Node {
+    value: Int
+    mut next: Option<Node>
+    mut kids: List<Node>
+}
+impl Node {
+    fn depth(self) -> Int {
+        match self.next { Some(n) => 1 + n.depth(), None => 1 }
+    }
+    fn total(self) -> Int { self.value + self.kids.map(fn(k) { k.total() }).sum() }
+    fn last(self) -> Node { match self.next { Some(n) => n.last(), None => self } }
+    fn add(mut self, v: Int) -> Node {
+        kid = Node { value: v, next: None, kids: [] }
+        self.kids.push(kid)
+        kid
+    }
+    fn find(self, v: Int) -> Option<Node> {
+        if self.value == v { return Some(self) }
+        for k in self.kids {
+            match k.find(v) { Some(x) => return Some(x), None => {}, }
+        }
+        None
+    }
+    fn link(mut self, other: Node) -> Void { self.next = Some(other) }
+    fn biggest(self) -> Int { self.kids.map(fn(k) { k.biggest() }).concat([self.value]).max().unwrap() }
+    fn first_two(self) -> List<Node> { self.kids.slice(0, 2) }
+}
+fn main() -> Void {
+    mut a = Node { value: 1, next: None, kids: [] }
+    mut b = a.add(5)
+    b.add(7)
+    b.add(2)
+    a.add(3)
+    a.link(Node { value: 9, next: None, kids: [] })
+    print(a.depth())
+    print(a.total())
+    print(a.last().value)
+    print(a.find(7).unwrap().value)
+    print(a.find(70).is_some())
+    print(a.biggest())
+    print(a.first_two().map(fn(n) { n.value }))
+    print("${b}")
+}
+"##,
+        "2\n18\n9\n7\nfalse\n7\n[5, 3]\nNode { value: 5, next: None, kids: [Node { value: 7, next: None, kids: [] }, Node { value: 2, next: None, kids: [] }] }\n",
+    );
+}
+
+#[test]
+fn texts_of_every_value_agree() {
+    assert_every_emitter_agrees(
+        "texts_of_every_value_agree",
+        r##"record R { n: Int  s: String }
+enum E {
+    A(Int)
+    B(name: String)
+}
+record Own { s: String }
+impl Own { fn to_string(self) -> String { "<" + self.s + ">" } }
+fn a(r: String) -> String { r.to_string() }
+fn b(r: String) -> String { "${r}" }
+fn c(r: List<String>, m: Map<String, Int>) -> String { "x ${r} ${m}" }
+fn d(r: R, e: E, o: Own) -> String { "x ${r} ${e} ${o}" }
+fn e(r: Option<String>, q: Result<Int, String>) -> String { "x ${r} ${q}" }
+fn f(n: Int) -> String { "${"a" + n.to_string()}${[n, n + 1]}${Some("t${n}")}" }
+fn g(n: Int) -> String {
+    t = "k${n}"
+    u = "${t}"
+    w = t.to_string()
+    u + w + t
+}
+fn h(s: Set<Int>) -> String { "${s}${s.to_list()}" }
+fn main() -> Void {
+    for n in 1 to 2 {
+        s = "q" + n.to_string()
+        print(a(s) + b(s) + s)
+        print(c([s, s], [s: n]))
+        print(d(R { n: n, s: s }, B(name: s), Own { s: s }))
+        print(d(R { n: n, s: s }, A(n), Own { s: s }))
+        print(e(Some(s), Ok(n)))
+        print(e(None, Err(s)))
+        print(f(n))
+        print(g(n))
+        print(h({n, 7}))
+        print("${s}")
+    }
+}
+"##,
+        "q1q1q1\nx [q1, q1] [q1: 1]\nx R { n: 1, s: q1 } B(name: q1) <q1>\nx R { n: 1, s: q1 } A(1) <q1>\nx Some(q1) Ok(1)\nx None Err(q1)\na1[1, 2]Some(t1)\nk1k1k1\n{1, 7}[1, 7]\nq1\nq2q2q2\nx [q2, q2] [q2: 2]\nx R { n: 2, s: q2 } B(name: q2) <q2>\nx R { n: 2, s: q2 } A(2) <q2>\nx Some(q2) Ok(2)\nx None Err(q2)\na2[2, 3]Some(t2)\nk2k2k2\n{2, 7}[2, 7]\nq2\n",
+    );
+}
+
+#[test]
+fn a_function_literal_is_released_by_its_call() {
+    assert_every_emitter_agrees(
+        "a_function_literal_is_released_by_its_call",
+        r##"record Keep { mut f: fn(Int) -> Int }
+impl Keep {
+    fn set(mut self, f: fn(Int) -> Int) -> Void { self.f = f }
+    fn twice(self, n: Int) -> Int { apply(fn(x) { g = self.f
+        g(x) + n }, n) }
+}
+fn apply(f: fn(Int) -> Int, n: Int) -> Int { f(f(n)) }
+fn same(f: fn(Int) -> Int) -> fn(Int) -> Int { f }
+fn store(xs: List<fn(Int) -> Int>, f: fn(Int) -> Int) -> Void {
+    mut l = xs
+    l.push(f)
+}
+fn make(k: Int, name: String) -> fn(Int) -> Int {
+    same(fn(x) { x + k + name.length() })
+}
+fn main() -> Void {
+    t = "ab" + 1.to_string()
+    print(apply(fn(x) { x * t.length() }, 2))
+    g = make(3, t + "z")
+    print(g(1))
+    mut fs: List<fn(Int) -> Int> = []
+    store(fs, fn(x) { x - t.length() })
+    store(fs, g)
+    for f in fs { print(f(10)) }
+    mut k = Keep { f: g }
+    k.set(fn(x) { x + t.length() * 100 })
+    kf = k.f
+    print(kf(1))
+    print(k.twice(2))
+    print([3, 1, 2].sorted_by(fn(x) { t.length() - x }))
+    print([1, 2, 3].position(fn(x) { x == t.length() }))
+}
+"##,
+        "18\n8\n7\n17\n301\n606\n[3, 2, 1]\nSome(2)\n",
+    );
+}
+
+#[test]
+fn a_branch_of_a_task_can_give_what_it_captured() {
+    assert_every_emitter_agrees(
+        "a_branch_of_a_task_can_give_what_it_captured",
+        r##"fn main() -> Void {
+    word = "w${1}"
+    i = spawn { if word.length() > 1 { word } else { "z" } }
+    print(i.join())
+    x = "aaaa" + word.length().to_string()
+    print(word)
+}
+"##,
+        "w1\nw1\n",
+    );
+}
+
+#[test]
+fn captured_values_survive_every_branch_of_a_task() {
+    assert_every_emitter_agrees(
+        "captured_values_survive_every_branch_of_a_task",
+        r##"record R { s: String }
+fn run(p: String, n: Int) -> String {
+    t = spawn {
+        mut s = p
+        for i in 0 until n { s = if i % 2 == 0 { s + "." } else { p } }
+        s
+    }
+    u = spawn { match n { 1 => p, 2 => "two", _ => p + "!" } }
+    t.join() + u.join() + p
+}
+fn main() -> Void {
+    word = "w${1}"
+    rec = R { s: word }
+    list = [word]
+    for n in 0 to 3 {
+        print(run(word, n))
+        o = spawn { if n > 1 { Some(rec) } else { None } }
+        print(o.join())
+        l = spawn { if n > 1 { list } else { ["none"] } }
+        print(l.join())
+        k = spawn {
+            inner = spawn { if n > 2 { word } else { rec.s } }
+            x = inner.join()
+            if n > 1 { word } else { x }
+        }
+        print(k.join())
+    }
+    print("${word} ${rec} ${list}")
+}
+"##,
+        "w1w1!w1\nNone\n[none]\nw1\nw1.w1w1\nNone\n[none]\nw1\nw1twow1\nSome(R { s: w1 })\n[w1]\nw1\nw1.w1!w1\nSome(R { s: w1 })\n[w1]\nw1\nw1 R { s: w1 } [w1]\n",
+    );
 }

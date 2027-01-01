@@ -1,6 +1,6 @@
 # Ostrin — estado del proyecto y plan de avance
 
-*Actualización 2027-01-01 (18): `std.json` lee unas diez veces más rápido, da acceso directo (`v.get("a")`, `as_int`), dice la línea del fallo y escapa todos los caracteres de control; `Ok(())` vale para `Result<Void, E>`, y `Node(l, x, r)` da nombres nuevos a los campos en su orden. Cuentas: 369 ejemplos, 664 pruebas de integración.*
+*Actualización 2027-01-01 (18): `std.json` lee unas diez veces más rápido, da acceso directo (`v.get("a")`, `as_int`), dice la línea del fallo y escapa todos los caracteres de control; `Ok(())` vale para `Result<Void, E>`, y `Node(l, x, r)` da nombres nuevos a los campos en su orden. Cuentas: 369 ejemplos, 669 pruebas de integración.*
 
 *Actualización 2027-01-01 (17): las ramas de un `match` deben dar un solo tipo (antes se aceptaba y el programa nativo fallaba), una rama que termina con `panic`, `return` o `break` no necesita valor, y una llamada genérica toma sus tipos del lugar al que va; comparar o llamar lo que no se puede se avisa al comprobar. Cuentas: 369 ejemplos, 658 pruebas de integración.*
 
@@ -748,7 +748,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 664 de integración + 43 unitarias
+    cargo test                                   # 6 diferenciales + 669 de integración + 43 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

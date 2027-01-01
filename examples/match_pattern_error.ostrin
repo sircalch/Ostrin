@@ -5,7 +5,7 @@ enum Color {
 
 fn wrong_field(color: Color) -> Int {
     match color {
-        Red(other) => other,
+        Red(other: value) => value,
         _ => 0,
     }
 }

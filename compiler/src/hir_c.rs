@@ -581,6 +581,13 @@ impl Emitter<'_> {
         setup: &mut String,
         cleanup: &mut String,
     ) -> Bail<String> {
+        if matches!(value.kind, HirKind::Lambda(..)) {
+            // Who keeps the function takes a reference to what it captures, so the one of the literal ends here.
+            let temp = self.next_temp();
+            setup.push_str(&format!("OstrinClosure {temp} = {code}; "));
+            cleanup.push_str(&format!("ostrin_release((void*)({temp}).env); "));
+            return Ok(temp);
+        }
         if !self.owned_value(value) {
             return Ok(code);
         }

@@ -19,6 +19,10 @@
   their digits. Every control character is escaped (`\f` was mistaken for another one), and a number too large is an error.
 - `Ok(())` and `Ok()` are the value of a `Result<Void, E>`. In a pattern such as `Node(l, x, r)`, names that are not fields
   of `Node` take its fields in order. A name that a module does not have comes with the one it may be.
+- Native programs write every function with `${...}` and every method that calls a generic function (`self.items.slice(0, 2)`)
+  through the main emitter. They fell back to the oldest one, which checks less and gives slower code.
+- Fixed in native programs: a task whose branch gave a captured value (`spawn { if ready { word } else { "none" } }`)
+  released it one time too many, and the next read of `word` could give other text.
 - Fixed in native programs: a text with a control character before a letter from `a` to `f`, and, in functions that the
   second emitter writes, a branch that gives a local of an outer block (it was read after its release).
 - Native programs keep records that never leave a function in no memory at all, and put small functions about records in
@@ -455,7 +459,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 664-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 669-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

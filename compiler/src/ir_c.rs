@@ -3038,6 +3038,20 @@ fn emit_instruction(
                     }
                     format!("{}({})", own.ok_or(())?, call_args.join(", "))
                 }
+                // `"${name}"` asks a text for its text: it is the same one, with a reference for the result.
+                Ty::String if method == "to_string" && args.is_empty() && *ty == Ty::String => {
+                    format!(
+                        "({{ const char* __same = {receiver}; ostrin_retain((void*)__same); __same; }})"
+                    )
+                }
+                Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Named(_) | Ty::Applied(..)
+                    if method == "to_string"
+                        && args.is_empty()
+                        && *ty == Ty::String
+                        && supported(&receiver_ty, records) =>
+                {
+                    helper(HelperRequest::Show, &receiver, "", &receiver_ty).ok_or(())?
+                }
                 Ty::Quantity(dimension) => {
                     if method == "to_string" && args.is_empty() && *ty == Ty::String {
                         // Keep scalar quantity formatting on the same native
