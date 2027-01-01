@@ -2783,6 +2783,14 @@ fn expression_path(expr: &Expr) -> Option<String> {
 }
 
 /// The implementations of `method` that comparing or adding values of type `ty` can run, also those of their parts.
+/// The methods called `method` of every type: any of them can run where the type is not known.
+fn every_own<'a>(method: &'a str, report: &'a EffectReport) -> impl Iterator<Item = String> + 'a {
+    let types = report.impl_methods_by_type.values();
+    types
+        .filter_map(move |methods| methods.get(method))
+        .cloned()
+}
+
 fn collect_operator_targets(
     ty: &Ty,
     method: &str,
@@ -2809,12 +2817,12 @@ fn collect_operator_targets(
                     .get(&(bound.clone(), method.to_string()));
                 targets.extend(found.into_iter().flatten().cloned());
             }
-            // Any type can come here to be shown.
             if method == "to_string" {
-                let own = report.impl_methods_by_type.values();
-                targets.extend(own.filter_map(|methods| methods.get(method)).cloned());
+                targets.extend(every_own(method, report));
             }
         }
+        // The value inside, or something that it holds, can have a text of its own.
+        Ty::Dyn(_) if method == "to_string" => targets.extend(every_own(method, report)),
         Ty::Named(name) | Ty::Applied(name, _) => {
             let own = report
                 .impl_methods_by_type

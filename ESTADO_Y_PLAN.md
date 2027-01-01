@@ -1,8 +1,8 @@
 # Ostrin — estado del proyecto y plan de avance
 
-*Actualización 2027-01-01 (17): las ramas de un `match` deben dar un solo tipo (antes se aceptaba y el programa nativo fallaba), una rama que termina con `panic`, `return` o `break` no necesita valor, y una llamada genérica toma sus tipos del lugar al que va; comparar o llamar lo que no se puede se avisa al comprobar. Cuentas: 369 ejemplos, 656 pruebas de integración.*
+*Actualización 2027-01-01 (17): las ramas de un `match` deben dar un solo tipo (antes se aceptaba y el programa nativo fallaba), una rama que termina con `panic`, `return` o `break` no necesita valor, y una llamada genérica toma sus tipos del lugar al que va; comparar o llamar lo que no se puede se avisa al comprobar. Cuentas: 369 ejemplos, 658 pruebas de integración.*
 
-*Actualización 2027-01-01 (16): los tipos de la biblioteca estándar (números exactos, complejos, polinomios, expresiones, JSON, fechas) se muestran como lo que son. Cuentas: 369 ejemplos, 651 pruebas de integración.*
+*Actualización 2027-01-01 (16): los tipos de la biblioteca estándar (números exactos, complejos, polinomios, expresiones, JSON, fechas) se muestran como lo que son. Cuentas: 369 ejemplos, 653 pruebas de integración.*
 
 *Actualización 2027-01-01 (15): el `to_string` propio de un tipo se respeta en `print`, `${}` y dentro de las colecciones, en todos los motores. Cuentas: 369 ejemplos, 649 pruebas de integración.*
 
@@ -746,7 +746,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 656 de integración + 43 unitarias
+    cargo test                                   # 6 diferenciales + 658 de integración + 43 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
