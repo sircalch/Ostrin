@@ -53,6 +53,12 @@ fn ostrin_map_map_values<K: Hash + Eq, V, U>(map: Map<K, V>, transform: fn(V) ->
     out
 }
 
+// Puts under `key` what `change` makes of the value there, or of `default` when there is none.
+fn ostrin_map_update<K: Hash + Eq, V>(map: Map<K, V>, key: K, default: V, change: fn(V) -> V) -> Void {
+    mut target = map
+    target.set(key, change(map.get(key).unwrap_or(default)))
+}
+
 fn ostrin_map_clear<K: Hash + Eq, V>(map: Map<K, V>) -> Void {
     mut target = map
     for key in map.keys() {
@@ -285,6 +291,81 @@ fn ostrin_list_extend<T>(items: List<T>, other: List<T>) -> Void {
     }
 }
 
+fn ostrin_list_count_if<T>(items: List<T>, test: fn(T) -> Bool) -> Int {
+    mut found = 0
+    for item in items {
+        if test(item) {
+            found = found + 1
+        }
+    }
+    found
+}
+
+fn ostrin_list_map_indexed<T, U>(items: List<T>, transform: fn(Int, T) -> U) -> List<U> {
+    mut out = List<U>()
+    mut i = 0
+    while i < items.length() {
+        out.push(transform(i, items[i]))
+        i = i + 1
+    }
+    out
+}
+
+// As long as the shorter of the two lists.
+fn ostrin_list_zip_with<T, U, V>(items: List<T>, other: List<U>, combine: fn(T, U) -> V) -> List<V> {
+    mut out = List<V>()
+    mut i = 0
+    while i < items.length() and i < other.length() {
+        out.push(combine(items[i], other[i]))
+        i = i + 1
+    }
+    out
+}
+
+fn ostrin_list_windows<T>(items: List<T>, size: Int) -> List<List<T>> {
+    if size < 1 {
+        panic("'windows' needs a size of at least 1, got " + size.to_string())
+    }
+    mut out = List<List<T>>()
+    mut start = 0
+    while start <= items.length() - size {
+        mut window = List<T>()
+        mut i = start
+        while window.length() < size {
+            window.push(items[i])
+            i = i + 1
+        }
+        out.push(window)
+        start = start + 1
+    }
+    out
+}
+
+fn ostrin_list_take_while<T>(items: List<T>, test: fn(T) -> Bool) -> List<T> {
+    mut out = List<T>()
+    for item in items {
+        if not test(item) {
+            return out
+        }
+        out.push(item)
+    }
+    out
+}
+
+fn ostrin_list_skip_while<T>(items: List<T>, test: fn(T) -> Bool) -> List<T> {
+    mut out = List<T>()
+    mut skipping = true
+    for item in items {
+        if skipping {
+            skipping = test(item)
+        }
+        if not skipping {
+            out.push(item)
+        }
+    }
+    out
+}
+
 fn ostrin_option_and_then<T, U>(value: Option<T>, next: fn(T) -> Option<U>) -> Option<U> {
     if value.is_none() {
         return None
@@ -360,6 +441,22 @@ fn ostrin_string_index_of(text: String, part: String) -> Option<Int> {
         return None
     }
     Some(pieces[0].length())
+}
+
+// What comes before the first `part`.
+fn ostrin_string_before(text: String, part: String) -> Option<String> {
+    match ostrin_string_index_of(text, part) {
+        Some(at) => Some(text.slice(0, at)),
+        None => None,
+    }
+}
+
+// What comes after the first `part`.
+fn ostrin_string_after(text: String, part: String) -> Option<String> {
+    match ostrin_string_index_of(text, part) {
+        Some(at) => Some(text.slice(at + part.length(), text.length())),
+        None => None,
+    }
 }
 
 fn ostrin_string_last_index_of(text: String, part: String) -> Option<Int> {
@@ -472,6 +569,10 @@ fn ostrin_char_is_whitespace(letter: Char) -> Bool {
     letter.to_string().trim().is_empty()
 }
 
+fn ostrin_int_to_float(number: Int) -> Float {
+    number as Float
+}
+
 fn ostrin_int_abs(number: Int) -> Int {
     if number < 0 { 0 - number } else { number }
 }
@@ -499,6 +600,13 @@ fn ostrin_int_pow(number: Int, exponent: Int) -> Int {
         i = i + 1
     }
     result
+}
+
+fn ostrin_float_to_fixed(number: Float, decimals: Int) -> String {
+    if decimals < 0 or decimals > 18 {
+        panic("'to_fixed' needs from 0 to 18 decimals, got " + decimals.to_string())
+    }
+    format_float_value(number, decimals).unwrap_or("")
 }
 
 fn ostrin_float_abs(number: Float) -> Float {

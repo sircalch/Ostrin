@@ -1924,12 +1924,30 @@ static const char* ostrin_float_to_string(double v) {\n\
     return out;\n\
 }\n\
 \n\
+/* A value halfway between two texts goes to the even one, as in the interpreter: C libraries differ there. Only a number\n\
+ * with `digits + 1` exact decimals can be halfway, and its neighbour on the right side is rounded the same everywhere. */\n\
+static double ostrin_to_even(double v, int digits) {\n\
+    double scaled = ldexp(v, digits + 1);\n\
+    if (!isfinite(scaled) || scaled != floor(scaled)) return v;\n\
+    char exact[512];\n\
+    int n = snprintf(exact, sizeof exact, \"%.*f\", digits + 1, v);\n\
+    if (n < 3 || n >= (int)sizeof exact || exact[n - 1] != '5') return v;\n\
+    char before = exact[n - 2] == '.' ? exact[n - 3] : exact[n - 2];\n\
+    if ((before - '0') % 2 == 0) return nextafter(v, 0.0);\n\
+    return nextafter(v, v < 0 ? -INFINITY : INFINITY);\n\
+}\n\
+\n\
 static const char* ostrin_float_format(double v, int64_t digits) {\n\
+    if (isnan(v)) {\n\
+        char* nan_text = (char*)ostrin_alloc(4);\n\
+        strcpy(nan_text, \"NaN\");\n\
+        return nan_text;\n\
+    }\n\
+    v = ostrin_to_even(v, (int)digits);\n\
     int needed = snprintf(NULL, 0, \"%.*f\", (int)digits, v);\n\
     if (needed < 0) OSTRIN_FAIL(\"could not format float\");\n\
     char* out = (char*)ostrin_alloc((size_t)needed + 1);\n\
     snprintf(out, (size_t)needed + 1, \"%.*f\", (int)digits, v);\n\
-    if (strcmp(out, \"nan\") == 0 || strcmp(out, \"-nan\") == 0) strcpy(out, \"NaN\");\n\
     return out;\n\
 }\n\
 \n\
