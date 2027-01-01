@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -13,7 +13,7 @@ pub struct PackageManifest {
     /// de entrada siempre lo indica el usuario en la línea de comandos.
     #[allow(dead_code)]
     pub entry: String,
-    pub dependencies: HashMap<String, DependencySpec>,
+    pub dependencies: BTreeMap<String, DependencySpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -30,7 +30,7 @@ pub struct ResolvedDependency {
 
 #[derive(Debug, Default)]
 pub struct ResolvedDependencies {
-    pub dependencies: HashMap<String, ResolvedDependency>,
+    pub dependencies: BTreeMap<String, ResolvedDependency>,
 }
 
 impl ResolvedDependencies {
@@ -55,7 +55,7 @@ struct LockedDependency {
 
 #[derive(Debug, Clone, Default)]
 struct Lockfile {
-    dependencies: HashMap<String, LockedDependency>,
+    dependencies: BTreeMap<String, LockedDependency>,
 }
 
 pub fn load_manifest(manifest_path: &Path) -> Result<PackageManifest, String> {
@@ -91,7 +91,7 @@ pub fn load_manifest(manifest_path: &Path) -> Result<PackageManifest, String> {
         .unwrap_or("main.ostrin")
         .to_string();
 
-    let mut dependencies = HashMap::new();
+    let mut dependencies = BTreeMap::new();
     if let Some(deps) = table.get("dependencies").and_then(|v| v.as_table()) {
         let base = manifest_path.parent().unwrap_or_else(|| Path::new("."));
         for (dep_name, spec) in deps {
@@ -323,7 +323,7 @@ fn load_lockfile(manifest_dir: &Path) -> Result<Option<Lockfile>, String> {
         ));
     }
 
-    let mut dependencies = HashMap::new();
+    let mut dependencies = BTreeMap::new();
     if let Some(entries) = table.get("dependency").and_then(|value| value.as_array()) {
         for entry in entries {
             let Some(entry) = entry.as_table() else {

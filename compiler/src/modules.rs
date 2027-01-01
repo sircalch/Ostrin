@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ pub fn load_project(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-    let mut cache: HashMap<Vec<String>, Module> = HashMap::new();
+    let mut cache: BTreeMap<Vec<String>, Module> = BTreeMap::new();
     let mut in_progress: Vec<Vec<String>> = Vec::new();
     let mut errors: Vec<ModuleDiagnostic> = Vec::new();
     if let Err(e) = load_module_file(
@@ -143,7 +143,7 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
     if defaults.is_empty() {
         return Ok(());
     }
-    let (resolve_map, alias_map, cache) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (resolve_map, alias_map, cache) = (HashMap::new(), HashMap::new(), BTreeMap::new());
     rewrite_merged(
         items,
         &RewriteCtx {
@@ -327,7 +327,7 @@ fn load_module_file(
     root: &Path,
     deps: &HashMap<String, PathBuf>,
     overrides: &HashMap<PathBuf, String>,
-    cache: &mut HashMap<Vec<String>, Module>,
+    cache: &mut BTreeMap<Vec<String>, Module>,
     in_progress: &mut Vec<Vec<String>>,
     errors: &mut Vec<ModuleDiagnostic>,
 ) -> Result<(), ModuleDiagnostic> {
@@ -474,7 +474,7 @@ fn mangled(module_path: &[String], name: &str) -> String {
 fn resolve_export(
     target_path: &[String],
     name: &str,
-    cache: &HashMap<Vec<String>, Module>,
+    cache: &BTreeMap<Vec<String>, Module>,
 ) -> Result<String, String> {
     let Some(module) = cache.get(target_path) else {
         return Err(format!(
@@ -541,7 +541,7 @@ fn resolve_export(
 
 fn build_resolution_maps(
     module_path: &[String],
-    cache: &HashMap<Vec<String>, Module>,
+    cache: &BTreeMap<Vec<String>, Module>,
 ) -> Result<(HashMap<String, String>, HashMap<String, Vec<String>>), String> {
     let module = cache.get(module_path).unwrap();
     let mut resolve_map = HashMap::new();
@@ -605,7 +605,7 @@ fn build_resolution_maps(
 struct RewriteCtx<'a> {
     resolve_map: &'a HashMap<String, String>,
     alias_map: &'a HashMap<String, Vec<String>>,
-    cache: &'a HashMap<Vec<String>, Module>,
+    cache: &'a BTreeMap<Vec<String>, Module>,
     /// Turns every `Char` literal into its code point (see [`chars_as_code_points`]).
     chars_as_code_points: bool,
     /// Defaults to write into record literals (see [`fill_record_defaults`]).
@@ -618,7 +618,7 @@ struct RewriteCtx<'a> {
 pub fn chars_as_code_points(items: &[Item]) -> Result<Vec<Item>, String> {
     let resolve_map =
         HashMap::from([("Char".to_string(), crate::ast::CODE_POINT_TYPE.to_string())]);
-    let (alias_map, cache) = (HashMap::new(), HashMap::new());
+    let (alias_map, cache) = (HashMap::new(), BTreeMap::new());
     let ctx = RewriteCtx {
         resolve_map: &resolve_map,
         alias_map: &alias_map,

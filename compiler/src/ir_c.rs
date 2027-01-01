@@ -392,7 +392,7 @@ pub fn register_scalar_enum_markers(records: &mut RecordFields, variants: &Varia
     let names = variants
         .keys()
         .map(|(name, _)| name.clone())
-        .collect::<HashSet<_>>();
+        .collect::<std::collections::BTreeSet<_>>();
     for name in names {
         let ty = Ty::Named(name.clone());
         if enum_value_supported(&ty, variants, records, &mut HashSet::new()) {

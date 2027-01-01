@@ -44,10 +44,10 @@ pub struct World {
     pub c_name: fn(&str) -> String,
     /// Non-generic enums (tagged unions passed by value) and their variants by name.
     pub enums: HashSet<String>,
-    pub variants: HashMap<String, VariantView>,
+    pub variants: std::collections::BTreeMap<String, VariantView>,
     /// Generic variants need the concrete enum name in their key because
     /// `Just<Int>` and `Just<String>` share the source-level variant name.
-    pub applied_variants: HashMap<(String, String), VariantView>,
+    pub applied_variants: std::collections::BTreeMap<(String, String), VariantView>,
     /// C declarations produced while lowering HIR lambdas/function values.
     /// They are drained by `codegen.rs` after all HIR bodies have been visited.
     pub closure_protos: RefCell<Vec<String>>,

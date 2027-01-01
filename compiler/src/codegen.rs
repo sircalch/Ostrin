@@ -289,7 +289,7 @@ fn release_owned_managed_value(access: &str, ty: &CType) -> Option<String> {
 /// represent a record containing arrays and non-recursive managed fields, but
 /// recursive records need the established HIR/AST ownership path until their
 /// nested retain/release contract is explicit.
-fn recursive_record_names(records: &HashMap<String, Vec<(String, CType)>>) -> HashSet<String> {
+fn recursive_record_names(records: &BTreeMap<String, Vec<(String, CType)>>) -> HashSet<String> {
     fn children(ty: &CType, out: &mut Vec<String>) {
         match ty {
             CType::Record(name) => out.push(name.clone()),
@@ -318,7 +318,7 @@ fn recursive_record_names(records: &HashMap<String, Vec<(String, CType)>>) -> Ha
 
     fn visit(
         name: &str,
-        records: &HashMap<String, Vec<(String, CType)>>,
+        records: &BTreeMap<String, Vec<(String, CType)>>,
         visiting: &mut HashSet<String>,
         finished: &mut HashSet<String>,
         recursive: &mut HashSet<String>,
@@ -2228,13 +2228,13 @@ struct Codegen<'a> {
     /// instantiation discovered so far; doubles as the dedup key so calling
     /// the same generic function with the same types twice reuses one C
     /// function instead of emitting it again.
-    instantiations: HashMap<String, (Vec<CType>, CType)>,
+    instantiations: BTreeMap<String, (Vec<CType>, CType)>,
     pending: VecDeque<PendingInstance<'a>>,
     /// Record name -> its fields in declaration order. Every field type is
     /// itself already a resolved `CType` (including nested `Record(name)`
     /// references to other records — always valid as a pointer field even
     /// before that other record's own body has been emitted).
-    records: HashMap<String, Vec<(String, CType)>>,
+    records: BTreeMap<String, Vec<(String, CType)>>,
     /// Record/enum names whose declarations contain mutable state. Only
     /// these values receive the dynamic moved-after-send guard; immutable
     /// records remain safely shareable values.
@@ -2245,11 +2245,11 @@ struct Codegen<'a> {
     /// generic method, an `impl` for a type this backend doesn't compile)
     /// is simply absent, so calling it fails with "no method" rather than
     /// miscompiling.
-    methods: HashMap<String, HashMap<String, MethodInfo<'a>>>,
+    methods: BTreeMap<String, BTreeMap<String, MethodInfo<'a>>>,
     /// Variant name -> its info. A flat namespace, matching the interpreter's
     /// own `variant_to_enum` map: bare variant names are unique across the
     /// whole program, never qualified by their enum.
-    variants: HashMap<String, VariantInfo>,
+    variants: BTreeMap<String, VariantInfo>,
     /// Trait name -> method name -> its *abstract* signature (param types
     /// excluding the receiver, and return type — `Self` never resolved to
     /// anything concrete here, since a trait's own declaration doesn't know
@@ -2259,7 +2259,7 @@ struct Codegen<'a> {
     /// signature like `fn combine(self, other: Self) -> Self` is silently
     /// left out — the same "object safety" rule Rust enforces for `dyn
     /// Trait`, arrived at for free rather than checked explicitly.
-    trait_methods: HashMap<String, HashMap<String, (Vec<CType>, CType)>>,
+    trait_methods: BTreeMap<String, BTreeMap<String, (Vec<CType>, CType)>>,
     trait_names: HashSet<String>,
     /// (trait, record) pairs whose vtable has already been queued or
     /// emitted, so boxing the same record into the same `dyn Trait` twice
@@ -2290,8 +2290,8 @@ struct Codegen<'a> {
     closure_counter: usize,
     /// Generic records/enums (`Score<T>`, `Maybe<T>`): only their concrete
     /// instantiations, discovered on demand, are ever emitted.
-    generic_records: HashMap<String, &'a RecordDecl>,
-    generic_enums: HashMap<String, &'a EnumDecl>,
+    generic_records: BTreeMap<String, &'a RecordDecl>,
+    generic_enums: BTreeMap<String, &'a EnumDecl>,
     generic_arity: HashMap<String, (bool, usize)>,
     generic_impls: Vec<&'a ImplDecl>,
     /// Variant name -> the generic enum declaring it.
@@ -2299,7 +2299,7 @@ struct Codegen<'a> {
     seen_instances: RefCell<Vec<(String, Vec<CType>)>>,
     instances_done: HashSet<String>,
     /// Mangled instance name -> (generic base name, concrete type arguments).
-    instance_info: HashMap<String, (String, Vec<CType>)>,
+    instance_info: BTreeMap<String, (String, Vec<CType>)>,
     /// Instances in discovery order (arguments always precede the instance
     /// that contains them): (is_enum, mangled name).
     instance_order: Vec<(bool, String)>,
@@ -2336,7 +2336,7 @@ struct Codegen<'a> {
     /// the checker/HIR prepass.  They are kept separate from `methods`: the
     /// latter drives declaration-body emission, while these entries only make
     /// an already queued C function visible to HIR/IR dispatch.
-    generic_method_instances: HashMap<(String, String), (Vec<CType>, CType)>,
+    generic_method_instances: BTreeMap<(String, String), (Vec<CType>, CType)>,
     quantity_impls: Vec<&'a ImplDecl>,
     quantity_done: HashSet<String>,
     /// The `impl`s of the other built-in types, and the ones registered already for a concrete type, by their place here.
@@ -2513,7 +2513,7 @@ fn ctype_to_hir_ty(ty: &CType) -> Option<Ty> {
 /// alone would make field and variant lookup lose the generic arguments.
 fn ctype_to_hir_ty_with_instances(
     ty: &CType,
-    instances: &HashMap<String, (String, Vec<CType>)>,
+    instances: &BTreeMap<String, (String, Vec<CType>)>,
 ) -> Option<Ty> {
     Some(match ty {
         CType::Record(name) | CType::Enum(name) => match instances.get(name) {
@@ -11040,12 +11040,12 @@ fn generate_impl(
 
     // Generic records/enums never get a C type of their own: only their
     // concrete instantiations do (see `Codegen::register_instance`).
-    let generic_records: HashMap<String, &RecordDecl> = records
+    let generic_records: BTreeMap<String, &RecordDecl> = records
         .iter()
         .filter(|r| !r.generics.is_empty())
         .map(|r| (r.name.clone(), *r))
         .collect();
-    let generic_enums: HashMap<String, &EnumDecl> = enums
+    let generic_enums: BTreeMap<String, &EnumDecl> = enums
         .iter()
         .filter(|e| !e.generics.is_empty())
         .map(|e| (e.name.clone(), *e))
@@ -11151,13 +11151,13 @@ fn generate_impl(
     let mut codegen = Codegen {
         signatures: HashMap::new(),
         generic_functions: HashMap::new(),
-        instantiations: HashMap::new(),
+        instantiations: BTreeMap::new(),
         pending: VecDeque::new(),
-        records: HashMap::new(),
+        records: BTreeMap::new(),
         movable_records: crate::ownership::movable_types(items),
-        methods: HashMap::new(),
-        variants: HashMap::new(),
-        trait_methods: HashMap::new(),
+        methods: BTreeMap::new(),
+        variants: BTreeMap::new(),
+        trait_methods: BTreeMap::new(),
         trait_names,
         vtables_emitted: HashSet::new(),
         pending_vtables: VecDeque::new(),
@@ -11182,7 +11182,7 @@ fn generate_impl(
         generic_variant_owner,
         seen_instances: RefCell::new(Vec::new()),
         instances_done: HashSet::new(),
-        instance_info: HashMap::new(),
+        instance_info: BTreeMap::new(),
         instance_order: Vec::new(),
         instance_variants: HashMap::new(),
         expected: None,
@@ -11200,7 +11200,7 @@ fn generate_impl(
         compare_enabled: false,
         type_report: NativeTypeReport::default(),
         generic_methods: HashMap::new(),
-        generic_method_instances: HashMap::new(),
+        generic_method_instances: BTreeMap::new(),
         quantity_impls: impls
             .iter()
             .filter(|im| im.type_name == "Quantity")
@@ -11251,7 +11251,7 @@ fn generate_impl(
         if !t.generics.is_empty() {
             continue;
         }
-        let mut methods = HashMap::new();
+        let mut methods = BTreeMap::new();
         for method in &t.methods {
             if !method.generics.is_empty() {
                 continue;
@@ -11588,7 +11588,7 @@ fn generate_impl(
                 )
             })
             .collect(),
-        applied_variants: HashMap::new(),
+        applied_variants: BTreeMap::new(),
         closure_protos: std::cell::RefCell::new(Vec::new()),
         closure_bodies: std::cell::RefCell::new(Vec::new()),
         closure_counter: std::cell::Cell::new(0),
