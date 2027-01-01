@@ -1760,7 +1760,7 @@ impl Emitter<'_> {
                         "({{ {trait_name}_Dyn {temp} = {recv_code}; {call}; }})"
                     ));
                 }
-                if args.is_empty() && e.ty == Ty::String {
+                if method == "to_string" && args.is_empty() && e.ty == Ty::String {
                     let recv_code = self.expr(recv)?;
                     match &recv.ty {
                         Ty::Float32 => return Ok(format!("ostrin_single_to_string({recv_code})")),

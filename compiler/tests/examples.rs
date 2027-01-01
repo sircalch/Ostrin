@@ -31635,7 +31635,9 @@ impl Int {
     fn plus(self, n: Int, m: Int = 1) -> Int { self + n + m }
     fn same<U>(self, x: U) -> U { x }
 }
-impl UInt8 { fn up(self) -> UInt8 { self + 1u8 } }
+impl UInt8 { fn up(self) -> UInt8 { self + 1u8 }
+ fn tag(self) -> String { "u8" } }
+impl Float32 { fn tag(self) -> String { "f32" } }
 fn all<T: Loud>(xs: List<T>) -> String { xs.map(fn(x) { x.twice() }).join(" ") }
 fn main() -> Void {
     print("a".twice())
@@ -31651,6 +31653,9 @@ fn main() -> Void {
     print(3.plus(m: 1, n: 2))
     print(3.same("s" + "t"))
     print(200u8.up())
+    print(200u8.tag())
+    half: Float32 = 0.5
+    print(half.tag())
     mut t = 0
     for i in 0 until 1000 { t = t.plus(i) }
     print(t)
@@ -31668,6 +31673,8 @@ none
 6
 st
 201
+u8
+f32
 500500
 "#,
     );
