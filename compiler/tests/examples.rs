@@ -32607,3 +32607,106 @@ fn main() -> Void {
 "#,
     );
 }
+
+#[test]
+fn syntax_errors_say_where_and_what_to_write() {
+    let in_main = |body: &str| format!("fn main() -> Void {{\n    {body}\n}}\n");
+    let cases = [
+        (in_main("x = 1;"), "2:10", "A statement ends with its line."),
+        (in_main("if !true { }"), "2:8", "Write 'not x'."),
+        (
+            in_main("x = true ? 1 : 2"),
+            "2:14",
+            "Write 'if c { a } else { b }'",
+        ),
+        (
+            in_main("s = 'hello'"),
+            "2:11",
+            "A text goes in double quotes.",
+        ),
+        (
+            in_main("if true && false { }"),
+            "2:13",
+            "found '&'. Conditions are joined with 'and' and 'or'.",
+        ),
+        (in_main("mut x = 1\n    x++"), "3:7", "Write 'x += 1'"),
+        (
+            in_main("for i in 0..3 { }"),
+            "2:16",
+            "A range is 'a until b'",
+        ),
+        (
+            in_main("f = x => x + 1"),
+            "2:11",
+            "A function without a name is 'fn(x) { ... }'.",
+        ),
+        (
+            in_main("f = fn(x: Int) -> Int { x }"),
+            "2:13",
+            "have no types",
+        ),
+        (in_main("t = (1, 2)"), "2:11", "There are no tuples"),
+        (
+            in_main("fn g() -> Int { 1 }"),
+            "2:8",
+            "'name = fn(x) { ... }'",
+        ),
+        (
+            in_main("print(match 1 {\n        1 => \"a\"\n        _ => \"b\"\n    })"),
+            "4:9",
+            "separated by commas",
+        ),
+        (
+            in_main("print(match 1 {\n        1 | 2 => \"a\",\n    })"),
+            "3:11",
+            "Each pattern has its own arm.",
+        ),
+        (
+            in_main("print((1 + 2)\n    print(3)"),
+            "3:5",
+            "expected ')', found 'print'. The '(' at line 2, column 10 is not closed.",
+        ),
+        (
+            in_main("if true {\n        print(1)"),
+            "5:1",
+            "found the end of the file. The '{' at line 2, column 13 is not closed.",
+        ),
+        (
+            in_main("if true {\n        print(1)") + "\nfn g() -> Int { 1 }\n",
+            "6:4",
+            "The '{' at line 2, column 13 is not closed.",
+        ),
+        (
+            "record P { x: Int, y: Int }\n".to_string(),
+            "1:18",
+            "on its own line, without commas",
+        ),
+        (
+            "fn f() { }\n".to_string(),
+            "1:8",
+            "'-> Void' when it returns nothing",
+        ),
+        (
+            "def main():\n".to_string(),
+            "1:1",
+            "A function is 'fn name(",
+        ),
+        (
+            "x = 1\n".to_string(),
+            "1:1",
+            "Statements go inside a function",
+        ),
+        ("# hi\n".to_string(), "1:1", "A comment starts with '//'."),
+    ];
+    for (index, (source, place, expected)) in cases.iter().enumerate() {
+        let file = temp_source(&format!("syntax_error_{index}.ostrin"), source);
+        let out = run(&["--check", &file]);
+        let message = stderr(&out);
+        assert!(!out.status.success(), "{source}");
+        assert!(
+            message.contains(&format!("syntax_error_{index}.ostrin:{place}\n")),
+            "{source}\n{message}"
+        );
+        assert!(message.contains(expected), "{source}\n{message}");
+    }
+}

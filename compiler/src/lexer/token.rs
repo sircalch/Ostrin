@@ -89,6 +89,57 @@ pub enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    /// How a program writes it, for the messages of the parser.
+    pub fn describe(&self) -> String {
+        use TokenKind::*;
+        let text = match self {
+            Ident(_) => return "a name".to_string(),
+            IntLiteral(_) | SizedIntLiteral(..) | FloatLiteral(_) | Float32Literal(_) => {
+                return "a number".to_string()
+            }
+            StringLiteral(_) => return "a text".to_string(),
+            CharLiteral(_) => return "a character".to_string(),
+            Eof => return "the end of the file".to_string(),
+            CompoundEq(_) => "+=",
+            Plus => "+",
+            Minus => "-",
+            Star => "*",
+            At => "@",
+            Slash => "/",
+            Caret => "^",
+            Percent => "%",
+            Pipe => "|",
+            Amp => "&",
+            Eq => "=",
+            EqEq => "==",
+            NotEq => "!=",
+            Lt => "<",
+            Gt => ">",
+            LtEq => "<=",
+            GtEq => ">=",
+            Colon => ":",
+            ColonColon => "::",
+            Comma => ",",
+            Dot => ".",
+            Arrow => "->",
+            FatArrow => "=>",
+            Underscore => "_",
+            LParen => "(",
+            RParen => ")",
+            LBrace => "{",
+            RBrace => "}",
+            LBracket => "[",
+            RBracket => "]",
+            SelfLower => "self",
+            SelfUpper => "Self",
+            SpawnScope => "spawn_scope",
+            word => return format!("'{}'", format!("{word:?}").to_lowercase()),
+        };
+        format!("'{text}'")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub kind: TokenKind,

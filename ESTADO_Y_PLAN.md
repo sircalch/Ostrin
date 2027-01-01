@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (9): los errores de sintaxis dicen archivo, línea y columna, y qué escribir en lugar de lo que se trae de otros lenguajes (`;`, `&&`, `x++`, `0..3`, tuplas…). Cuentas: 369 ejemplos, 633 pruebas de integración.*
+
 *Actualización 2026-12-31 (8): once métodos nuevos (`zip_with`, `map_indexed`, `windows`, `update`, `to_fixed`…). Los decimales fijos se redondean igual en todos los motores: en Windows el nativo daba 3 para 2.5 y el intérprete 2. Cuentas: 369 ejemplos, 632 pruebas de integración.*
 
 *Actualización 2026-12-31 (7): en los programas nativos un `Char` es su punto de código, no un texto de una letra. Recorrer letras pasa de 1,04 s a 0,11 s y `Char` y `String` pueden tener métodos con el mismo nombre. Cuentas: 369 ejemplos, 630 pruebas de integración.*
@@ -728,7 +730,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 632 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 633 de integración + 42 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
