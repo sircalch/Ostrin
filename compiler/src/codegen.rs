@@ -285,110 +285,6 @@ fn release_owned_managed_value(access: &str, ty: &CType) -> Option<String> {
     }
 }
 
-/// Finds records whose field graph contains a cycle. The IR emitter can
-/// represent a record containing arrays and non-recursive managed fields, but
-/// recursive records need the established HIR/AST ownership path until their
-/// nested retain/release contract is explicit.
-fn recursive_record_names(records: &BTreeMap<String, Vec<(String, CType)>>) -> HashSet<String> {
-    fn children(ty: &CType, out: &mut Vec<String>) {
-        match ty {
-            CType::Record(name) => out.push(name.clone()),
-            CType::List(inner)
-            | CType::Option(inner)
-            | CType::Set(inner)
-            | CType::Channel(inner)
-            | CType::Weak(inner)
-            | CType::Task(inner)
-            | CType::Array(inner)
-            | CType::OkLit(inner)
-            | CType::ErrLit(inner) => children(inner, out),
-            CType::Map(key, value) | CType::Result(key, value) => {
-                children(key, out);
-                children(value, out);
-            }
-            CType::Fn(params, ret) => {
-                for param in params {
-                    children(param, out);
-                }
-                children(ret, out);
-            }
-            _ => {}
-        }
-    }
-
-    fn visit(
-        name: &str,
-        records: &BTreeMap<String, Vec<(String, CType)>>,
-        visiting: &mut HashSet<String>,
-        finished: &mut HashSet<String>,
-        recursive: &mut HashSet<String>,
-    ) -> bool {
-        if recursive.contains(name) {
-            return true;
-        }
-        if visiting.contains(name) {
-            recursive.insert(name.to_string());
-            return true;
-        }
-        if finished.contains(name) {
-            return false;
-        }
-        let Some(fields) = records.get(name) else {
-            finished.insert(name.to_string());
-            return false;
-        };
-        visiting.insert(name.to_string());
-        let mut found = false;
-        for (_, ty) in fields {
-            let mut nested = Vec::new();
-            children(ty, &mut nested);
-            for child in nested {
-                if visit(&child, records, visiting, finished, recursive) {
-                    found = true;
-                }
-            }
-        }
-        visiting.remove(name);
-        finished.insert(name.to_string());
-        if found {
-            recursive.insert(name.to_string());
-        }
-        found
-    }
-
-    let mut visiting = HashSet::new();
-    let mut finished = HashSet::new();
-    let mut recursive = HashSet::new();
-    for name in records.keys() {
-        visit(name, records, &mut visiting, &mut finished, &mut recursive);
-    }
-    recursive
-}
-
-fn contains_recursive_record(ty: &CType, recursive: &HashSet<String>) -> bool {
-    match ty {
-        CType::Record(name) => recursive.contains(name),
-        CType::List(inner)
-        | CType::Option(inner)
-        | CType::Set(inner)
-        | CType::Channel(inner)
-        | CType::Task(inner)
-        | CType::Array(inner)
-        | CType::OkLit(inner)
-        | CType::ErrLit(inner) => contains_recursive_record(inner, recursive),
-        CType::Map(key, value) | CType::Result(key, value) => {
-            contains_recursive_record(key, recursive) || contains_recursive_record(value, recursive)
-        }
-        CType::Fn(params, ret) => {
-            params
-                .iter()
-                .any(|param| contains_recursive_record(param, recursive))
-                || contains_recursive_record(ret, recursive)
-        }
-        _ => false,
-    }
-}
-
 fn c_type_name(ty: &CType) -> String {
     match ty {
         CType::Int => "int64_t".to_string(),
@@ -6304,6 +6200,10 @@ impl<'a> Codegen<'a> {
     }
 
     fn retained_value(&mut self, expr: &Expr, code: &str, ty: &CType) -> String {
+        if *ty == CType::Void {
+            // The struct has a field that stands for the value that `Void` does not have.
+            return format!("({{ {code}; 0; }})");
+        }
         match retain_managed_value("__payload", ty) {
             Some(retain) if borrowed_reference_expr(expr) => {
                 format!(
@@ -8427,7 +8327,11 @@ impl<'a> Codegen<'a> {
                     },
                     Some(expected_arg.clone()),
                 )?;
-                let value = self.coerce(&code, &arg_ty, &expected_arg)?;
+                let value = if expected_arg == CType::Void {
+                    format!("({{ {code}; 0; }})")
+                } else {
+                    self.coerce(&code, &arg_ty, &expected_arg)?
+                };
                 let lit = if name == "Ok" {
                     CType::OkLit(Box::new(expected_arg))
                 } else {
@@ -10003,6 +9907,7 @@ impl<'a> Codegen<'a> {
             CType::Float => Ok(format!("ostrin_float_to_string({code})")),
             CType::Bool => Ok(format!("(({code}) ? \"true\" : \"false\")")),
             CType::Str => Ok(code.to_string()),
+            CType::Void => Ok(format!("((void)({code}), \"\")")),
             // A literal: releasing it is a no-op, as for the text of a Bool.
             CType::Weak(target) => Ok(format!(
                 "((void)({code}), \"Weak<{}>\")",
@@ -10954,7 +10859,8 @@ pub(crate) fn c_string_literal(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            // Octal: a letter that follows would be read as one more digit of '\x0c'.
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\{:03o}", c as u32)),
             c => out.push(c),
         }
     }
@@ -11534,8 +11440,21 @@ fn generate_impl(
     let mut ir_improved: HashMap<String, crate::ir::IrFunction> = HashMap::new();
     let mut ir_library = crate::scalar_records::Library::new();
     if let Some(program) = hir.as_mut() {
+        // The methods of concrete types too, by the name that they have there.
+        let concrete_methods: HashSet<String> = codegen
+            .methods
+            .iter()
+            .flat_map(|(owner, methods)| {
+                methods
+                    .values()
+                    .filter(|method| method.decl.generics.is_empty())
+                    .map(move |method| format!("{owner}.{}", method.decl.name))
+            })
+            .collect();
         for function in &mut program.functions {
-            if !non_generic_function_names.contains(&function.name) {
+            if !non_generic_function_names.contains(&function.name)
+                && !concrete_methods.contains(&function.name)
+            {
                 continue;
             }
             let mut resolver = |call: crate::hir::GenericCall<'_>| match call {
@@ -11854,7 +11773,6 @@ fn generate_impl(
             }
         }
     }
-    let recursive_records = recursive_record_names(&codegen.records);
     let ir_dyn_methods: crate::ir_c::DynTraitMethods = codegen
         .trait_methods
         .iter()
@@ -12014,12 +11932,6 @@ fn generate_impl(
     for (self_ty, param_types, return_type, c_name, decl) in method_infos {
         let params = render_params(&param_types, &decl.params);
         let signature = format!("{} {}({})", c_type_name(&return_type), c_name, params);
-        let method_ir_safe = !contains_recursive_record(&self_ty, &recursive_records)
-            && param_types
-                .iter()
-                .all(|ty| !contains_recursive_record(ty, &recursive_records))
-            && (!contains_recursive_record(&return_type, &recursive_records)
-                || decl.name == "parse_number");
         let hir_name = match &self_ty {
             CType::Record(record) | CType::Enum(record) => Some(format!("{record}.{}", decl.name)),
             _ => None,
@@ -12029,7 +11941,7 @@ fn generate_impl(
             hir_name.as_deref(),
             std::env::var_os("OSTRIN_NO_IR_CODEGEN"),
         ) {
-            (Some(program), Some(wanted), None) if method_ir_safe => program
+            (Some(program), Some(wanted), None) => program
                 .functions
                 .iter()
                 .find(|function| function.name == wanted && !ir_unresolved.contains(&function.name))
@@ -13182,7 +13094,7 @@ fn generate_impl(
         match &wrapper {
             CType::Option(inner) if forward_declared => out.push_str(&format!(
                 "struct {name} {{ bool has; {} value; }};\n\n",
-                c_type_name(inner)
+                field_c_type(inner)
             )),
             CType::Result(ok, err) if forward_declared => out.push_str(&format!(
                 "struct {name} {{ bool ok; {} value; {} error; }};\n\n",
@@ -13191,7 +13103,7 @@ fn generate_impl(
             )),
             CType::Option(inner) => out.push_str(&format!(
                 "typedef struct {{ bool has; {} value; }} {name};\n\n",
-                c_type_name(inner)
+                field_c_type(inner)
             )),
             CType::Result(ok, err) => out.push_str(&format!(
                 "typedef struct {{ bool ok; {} value; {} error; }} {name};\n\n",

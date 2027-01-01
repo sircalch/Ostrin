@@ -305,6 +305,20 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
                 }
             }
         }
+        // What a task captures belongs to its environment: a branch of the task that gives it takes a reference.
+        let mut lent_edges: Vec<((usize, usize), ValueId)> = Vec::new();
+        for (value, edges) in &mut phi_edges {
+            edges.retain(|(from, to)| {
+                let lent = region_captures
+                    .get(to)
+                    .is_some_and(|captured| captured.contains(value));
+                if lent {
+                    lent_edges.push(((*from, *to), *value));
+                }
+                !lent
+            });
+        }
+        lent_edges.sort_unstable();
         for (block, instruction, value) in capture_sites {
             uses.entry(value)
                 .or_default()
@@ -316,6 +330,17 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
         let mut release_after: HashMap<(usize, usize), Vec<ValueId>> = HashMap::new();
         let mut edge_ops: HashMap<(usize, usize), Vec<EdgeOp>> = HashMap::new();
         let mut return_retains: HashMap<usize, Vec<ValueId>> = HashMap::new();
+        for (edge, value) in lent_edges {
+            if definitions
+                .get(&value)
+                .is_some_and(|(ty, _, _)| requires_management(ty))
+            {
+                edge_ops
+                    .entry(edge)
+                    .or_default()
+                    .push(EdgeOp::Retain(value));
+            }
+        }
         for (value, (ty, definition_block, definition_instruction)) in &definitions {
             if !requires_management(ty) {
                 continue;

@@ -5,7 +5,7 @@
 // representation remains available to both the interpreter and native C
 // backend without a second hidden runtime type.
 
-pub enum Kind {
+pub enum Kind: Eq {
     Null
     Bool
     Number
@@ -14,7 +14,7 @@ pub enum Kind {
     Object
 }
 
-pub record Value {
+pub record Value: Eq {
     kind: Kind
     text: String
     number: Float
@@ -24,33 +24,9 @@ pub record Value {
 }
 
 record Parser {
-    text: String
-    mut scratch: String
+    letters: List<Char>
     mut pos: Int
-}
-
-fn empty_values() -> List<Value> {
-    mut values: List<Value> = []
-    values
-}
-
-fn empty_keys() -> List<String> {
-    mut keys: List<String> = []
-    keys
-}
-
-fn is_digit(ch: String) -> Bool {
-    ch >= "0" and ch <= "9"
-}
-
-fn char_is(text: String, index: Int, expected: String) -> Bool {
-    ch = text.char_at(index)
-    ch == expected
-}
-
-fn append_text(out: String, part: String) -> String {
-    result = out + part
-    result
+    mut depth: Int
 }
 
 fn append_value(values: List<Value>, value: Value) -> Void {
@@ -58,51 +34,55 @@ fn append_value(values: List<Value>, value: Value) -> Void {
     list.push(value)
 }
 
+fn append_text(texts: List<String>, text: String) -> Void {
+    mut list = texts
+    list.push(text)
+}
+
 pub fn null_value() -> Value {
-    mut items = empty_values()
-    mut keys = empty_keys()
-    Value { kind: Null, text: "", number: 0.0, flag: false, items: items, keys: keys }
+    Value { kind: Null, text: "", number: 0.0, flag: false, items: [], keys: [] }
 }
 
 pub fn bool_value(value: Bool) -> Value {
-    mut items = empty_values()
-    mut keys = empty_keys()
-    Value { kind: Bool, text: "", number: 0.0, flag: value, items: items, keys: keys }
+    Value { kind: Bool, text: "", number: 0.0, flag: value, items: [], keys: [] }
 }
 
 pub fn number_value(value: Float) -> Value {
-    mut items = empty_values()
-    mut keys = empty_keys()
-    Value { kind: Number, text: "", number: value, flag: false, items: items, keys: keys }
+    Value { kind: Number, text: "", number: value, flag: false, items: [], keys: [] }
+}
+
+/// From here on a Float does not hold every whole number: the value keeps its digits in `text`.
+fn exact_limit() -> Float { 9007199254740992.0 }
+
+pub fn int_value(value: Int) -> Value {
+    number = value as Float
+    digits = if number.abs() >= exact_limit() { value.to_string() } else { "" }
+    Value { kind: Number, text: digits, number: number, flag: false, items: [], keys: [] }
 }
 
 pub fn text_value(value: String) -> Value {
-    mut items = empty_values()
-    mut keys = empty_keys()
-    Value { kind: Text, text: value, number: 0.0, flag: false, items: items, keys: keys }
+    Value { kind: Text, text: value, number: 0.0, flag: false, items: [], keys: [] }
 }
 
 pub fn array_value(values: List<Value>) -> Value {
-    mut keys = empty_keys()
-    Value { kind: Array, text: "", number: 0.0, flag: false, items: values, keys: keys }
+    Value { kind: Array, text: "", number: 0.0, flag: false, items: values, keys: [] }
 }
 
 pub fn object_value(keys: List<String>, values: List<Value>) -> Result<Value, String> {
     if keys.length() != values.length() {
-        return Err("JSON object needs one value for every key" )
+        return Err("JSON object needs one value for every key")
     }
-    mut i = 0
-    while i < keys.length() {
-        mut j = i + 1
-        while j < keys.length() {
-            if keys[i] == keys[j] {
-                return Err("JSON object contains a duplicate key")
-            }
-            j = j + 1
-        }
-        i = i + 1
+    mut seen = Set<String>()
+    for key in keys {
+        if seen.contains(key) { return Err("JSON object contains a duplicate key") }
+        seen.add(key)
     }
     Ok(Value { kind: Object, text: "", number: 0.0, flag: false, items: values, keys: keys })
+}
+
+/// An object from a map, which cannot repeat a key.
+pub fn object(fields: Map<String, Value>) -> Value {
+    Value { kind: Object, text: "", number: 0.0, flag: false, items: fields.values(), keys: fields.keys() }
 }
 
 pub fn kind(value: Value) -> Kind {
@@ -121,6 +101,14 @@ pub fn as_number(value: Value) -> Option<Float> {
         Number => Some(value.number),
         _ => None,
     }
+}
+
+/// The number as an `Int`, when it is a whole one that fits.
+pub fn as_int(value: Value) -> Option<Int> {
+    if value.kind != Number { return None }
+    if value.text != "" { return value.text.to_int().ok() }
+    if value.number.abs() >= exact_limit() or value.number.floor() != value.number { return None }
+    Some(value.number as Int)
 }
 
 pub fn as_text(value: Value) -> Option<String> {
@@ -161,142 +149,116 @@ pub fn object_get(value: Value, key: String) -> Option<Value> {
 }
 
 impl Parser {
-    fn peek(self) -> String {
-        if self.pos >= self.text.length() {
-            ""
-        } else {
-            self.text.char_at(self.pos)
-        }
+    /// The next letter. At the end it is '\u{1}', which JSON never has outside an escape.
+    fn peek(self) -> Char {
+        if self.pos < self.letters.length() { self.letters[self.pos] } else { '\u{1}' }
     }
 
-    fn consume(mut self) -> String {
-        if self.pos >= self.text.length() {
-            return ""
-        }
-        ch = self.text.char_at(self.pos)
-        self.pos = self.pos + 1
-        ch
+    fn take(mut self, expected: Char) -> Bool {
+        found = self.peek() == expected
+        if found { self.pos = self.pos + 1 }
+        found
     }
 
-    fn peek_is(self, expected: String) -> Bool {
-        ch = self.peek()
-        ch == expected
-    }
-
-    fn consume_is(mut self, expected: String) -> Bool {
-        ch = self.consume()
-        ch == expected
-    }
-
-    fn peek_digit(self) -> Bool {
-        ch = self.peek()
-        is_digit(ch)
+    fn text_from(self, start: Int) -> String {
+        self.letters.slice(start, self.pos).join("")
     }
 
     fn skip_ws(mut self) -> Void {
-        while self.pos < self.text.length() {
-            ch = self.peek()
-            if ch == " " or ch == "\n" or ch == "\r" or ch == "\t" {
-                self.pos = self.pos + 1
-            } else {
-                break
-            }
+        while self.pos < self.letters.length() {
+            ch = self.letters[self.pos]
+            if ch != ' ' and ch != '\n' and ch != '\r' and ch != '\t' { break }
+            self.pos = self.pos + 1
         }
     }
 
-    fn literal(mut self, expected: String) -> Result<Int, String> {
-        mut i = 0
-        while i < expected.length() {
-            got = self.consume()
-            if not char_is(expected, i, got) {
-                return Err("invalid JSON literal")
-            }
-            i = i + 1
+    fn skip_digits(mut self) -> Int {
+        start = self.pos
+        while self.peek().is_digit() {
+            self.pos = self.pos + 1
         }
-        Ok(0)
+        self.pos - start
     }
 
-    fn parse_hex4(mut self) -> Result<Int, String> {
-        mut value = 0
-        mut i = 0
-        while i < 4 {
-            ch = self.consume()
-            mut digit = 0
-            if ch >= "0" and ch <= "9" {
-                digit = ch.to_int().unwrap()
-            } else if ch == "a" or ch == "A" {
-                digit = 10
-            } else if ch == "b" or ch == "B" {
-                digit = 11
-            } else if ch == "c" or ch == "C" {
-                digit = 12
-            } else if ch == "d" or ch == "D" {
-                digit = 13
-            } else if ch == "e" or ch == "E" {
-                digit = 14
-            } else if ch == "f" or ch == "F" {
-                digit = 15
-            } else {
-                return Err("invalid JSON Unicode escape")
-            }
-            value = value * 16 + digit
-            i = i + 1
+    fn literal(mut self, word: String, value: Value) -> Result<Value, String> {
+        for letter in word.chars() {
+            if not self.take(letter) { return Err("invalid JSON literal") }
         }
         Ok(value)
     }
 
-    fn parse_string(mut self) -> Result<Int, String> {
-        if not self.consume_is("\"") {
-            return Err("expected JSON string")
-        }
-        mut out = ""
-        while self.pos < self.text.length() {
-            ch = self.consume()
-            if ch == "\"" {
-                self.scratch = out
-                return Ok(0)
-            }
-            if ch == "\\" {
-                escape = self.consume()
-                if escape == "\"" or escape == "\\" or escape == "/" {
-                    out = append_text(out, escape)
-                } else if escape == "b" {
-                    out = append_text(out, "\u{8}")
-                } else if escape == "f" {
-                    out = append_text(out, "\u{12}")
-                } else if escape == "n" {
-                    out = append_text(out, "\n")
-                } else if escape == "r" {
-                    out = append_text(out, "\r")
-                } else if escape == "t" {
-                    out = append_text(out, "\t")
-                } else if escape == "u" {
-                    first = try self.parse_hex4()
-                    if first == 0 {
-                        return Err("JSON \\u0000 is not representable by Ostrin String")
-                    }
-                    mut code = first
-                    if first >= 55296 and first <= 56319 {
-                        if not self.consume_is("\\") or not self.consume_is("u") {
-                            return Err("high JSON surrogate must be followed by a low surrogate")
-                        }
-                        second = try self.parse_hex4()
-                        if second < 56320 or second > 57343 {
-                            return Err("invalid JSON surrogate pair")
-                        }
-                        code = 65536 + (first - 55296) * 1024 + second - 56320
-                    } else if first >= 56320 and first <= 57343 {
-                        return Err("unexpected JSON low surrogate")
-                    }
-                    decoded = char_from_codepoint(code)
-                    out = append_text(out, decoded)
-                } else {
-                    return Err("invalid JSON string escape")
-                }
-            } else if ch == "\n" or ch == "\r" or ch == "\t" or ch == "\u{8}" or ch == "\u{12}" {
-                return Err("JSON strings cannot contain raw control characters")
+    fn parse_hex4(mut self) -> Result<Int, String> {
+        mut value = 0
+        for i in 0 until 4 {
+            ch = self.peek()
+            digit = if ch >= '0' and ch <= '9' {
+                ch.codepoint() - 48
+            } else if ch >= 'a' and ch <= 'f' {
+                ch.codepoint() - 87
+            } else if ch >= 'A' and ch <= 'F' {
+                ch.codepoint() - 55
             } else {
-                out = append_text(out, ch)
+                return Err("invalid JSON Unicode escape")
+            }
+            value = value * 16 + digit
+            self.pos = self.pos + 1
+        }
+        Ok(value)
+    }
+
+    /// The character of an escape, after its backslash.
+    fn parse_escape(mut self) -> Result<String, String> {
+        escape = self.peek()
+        self.pos = self.pos + 1
+        if escape == '"' or escape == '\\' or escape == '/' { return Ok(escape.to_string()) }
+        if escape == 'n' { return Ok("\n") }
+        if escape == 't' { return Ok("\t") }
+        if escape == 'r' { return Ok("\r") }
+        if escape == 'b' { return Ok("\u{8}") }
+        if escape == 'f' { return Ok("\u{c}") }
+        if escape != 'u' {
+            self.pos = self.pos - 1
+            return Err("invalid JSON string escape")
+        }
+        first = try self.parse_hex4()
+        if first == 0 {
+            return Err("JSON \\u0000 is not representable by Ostrin String")
+        }
+        if first >= 56320 and first <= 57343 {
+            return Err("unexpected JSON low surrogate")
+        }
+        if first < 55296 or first > 56319 { return Ok(char_from_codepoint(first)) }
+        if not self.take('\\') or not self.take('u') {
+            return Err("high JSON surrogate must be followed by a low surrogate")
+        }
+        second = try self.parse_hex4()
+        if second < 56320 or second > 57343 {
+            return Err("invalid JSON surrogate pair")
+        }
+        Ok(char_from_codepoint(65536 + (first - 55296) * 1024 + second - 56320))
+    }
+
+    fn parse_string(mut self) -> Result<String, String> {
+        if not self.take('"') { return Err("expected JSON string") }
+        // Most texts have no escape: they are one piece of the source.
+        mut done = ""
+        mut start = self.pos
+        while self.pos < self.letters.length() {
+            ch = self.letters[self.pos]
+            if ch == '"' {
+                last = self.text_from(start)
+                self.pos = self.pos + 1
+                return Ok(if done == "" { last } else { done + last })
+            }
+            if ch < ' ' { return Err("JSON strings cannot contain raw control characters") }
+            if ch == '\\' {
+                before = self.text_from(start)
+                self.pos = self.pos + 1
+                escaped = try self.parse_escape()
+                done = done + before + escaped
+                start = self.pos
+            } else {
+                self.pos = self.pos + 1
             }
         }
         Err("unterminated JSON string")
@@ -304,220 +266,232 @@ impl Parser {
 
     fn parse_number(mut self) -> Result<Value, String> {
         start = self.pos
-        if self.peek_is("-") {
-            self.pos = self.pos + 1
-        }
-        if self.peek_is("0") {
-            self.pos = self.pos + 1
-            if self.peek_digit() {
+        negative = self.take('-')
+        if self.take('0') {
+            if self.peek().is_digit() {
                 return Err("JSON numbers cannot have a leading zero")
             }
-        } else {
-            ch = self.peek()
-            if ch < "1" or ch > "9" {
-                return Err("invalid JSON number")
-            }
-            while self.peek_digit() {
-                self.pos = self.pos + 1
-            }
+        } else if self.skip_digits() == 0 {
+            return Err("invalid JSON number")
         }
-        if self.peek_is(".") {
-            self.pos = self.pos + 1
-            if not self.peek_digit() {
+        mut whole = true
+        if self.take('.') {
+            whole = false
+            if self.skip_digits() == 0 {
                 return Err("JSON fraction needs at least one digit")
             }
-            while self.peek_digit() {
-                self.pos = self.pos + 1
-            }
         }
-        if self.peek_is("e") or self.peek_is("E") {
-            self.pos = self.pos + 1
-            if self.peek_is("+") or self.peek_is("-") {
-                self.pos = self.pos + 1
-            }
-            if not self.peek_digit() {
+        if self.take('e') or self.take('E') {
+            whole = false
+            signed = self.take('+') or self.take('-')
+            if self.skip_digits() == 0 {
                 return Err("JSON exponent needs at least one digit")
             }
-            while self.peek_digit() {
-                self.pos = self.pos + 1
+        }
+        digits = self.text_from(start)
+        number = digits.to_float().unwrap_or(0.0)
+        if number.abs() > 1.7976931348623157e308 {
+            return Err("JSON number out of range")
+        }
+        if whole and number.abs() >= exact_limit() {
+            match digits.to_int() {
+                Ok(exact) => return Ok(int_value(exact)),
+                Err(_) => {},
             }
         }
-        literal = self.text.slice(start, self.pos)
-        parsed = literal.to_float()
-        if parsed.is_err() {
-            Err("invalid JSON number")
-        } else {
-            Ok(number_value(parsed.unwrap()))
-        }
+        Ok(number_value(number))
     }
 
     fn parse_array(mut self) -> Result<Value, String> {
-        self.pos = self.pos + 1
         mut values: List<Value> = []
+        self.pos = self.pos + 1
         self.skip_ws()
-        if self.peek_is("]") {
-            self.pos = self.pos + 1
-            return Ok(array_value(values))
-        }
+        if self.take(']') { return Ok(array_value(values)) }
         while true {
             append_value(values, try self.parse_value())
             self.skip_ws()
-            delimiter = self.consume()
-            if delimiter == "]" {
-                return Ok(array_value(values))
-            }
-            if delimiter != "," {
+            if self.take(']') { break }
+            if not self.take(',') {
                 return Err("expected ',' or ']' in JSON array")
             }
             self.skip_ws()
-            if self.peek_is("]") {
+            if self.peek() == ']' {
                 return Err("JSON arrays cannot have a trailing comma")
             }
         }
-        Err("unterminated JSON array")
+        Ok(array_value(values))
     }
 
     fn parse_object(mut self) -> Result<Value, String> {
-        self.pos = self.pos + 1
         mut keys: List<String> = []
         mut values: List<Value> = []
+        self.pos = self.pos + 1
         self.skip_ws()
-        if self.peek_is("}") {
-            self.pos = self.pos + 1
-            return object_value(keys, values)
-        }
+        if self.take('}') { return object_value(keys, values) }
         while true {
-            if not self.peek_is("\"") {
+            if self.peek() != '"' {
                 return Err("JSON object keys must be strings")
             }
-            ignored = try self.parse_string()
-            keys.push(self.scratch)
+            append_text(keys, try self.parse_string())
             self.skip_ws()
-            if not self.consume_is(":") {
+            if not self.take(':') {
                 return Err("expected ':' after JSON object key")
             }
             append_value(values, try self.parse_value())
             self.skip_ws()
-            delimiter = self.consume()
-            if delimiter == "}" {
-                return object_value(keys, values)
-            }
-            if delimiter != "," {
+            if self.take('}') { break }
+            if not self.take(',') {
                 return Err("expected ',' or '}' in JSON object")
             }
             self.skip_ws()
-            if self.peek_is("}") {
+            if self.peek() == '}' {
                 return Err("JSON objects cannot have a trailing comma")
             }
         }
-        Err("unterminated JSON object")
+        object_value(keys, values)
     }
 
     fn parse_value(mut self) -> Result<Value, String> {
         self.skip_ws()
         ch = self.peek()
-        if ch == "n" {
-            ignored = try self.literal("null")
-            return Ok(null_value())
+        if ch == '"' { return Ok(text_value(try self.parse_string())) }
+        if ch == '[' or ch == '{' {
+            if self.depth >= 500 { return Err("JSON nested too deeply") }
+            self.depth = self.depth + 1
+            nested = if ch == '[' { self.parse_array() } else { self.parse_object() }
+            self.depth = self.depth - 1
+            return nested
         }
-        if ch == "t" {
-            ignored = try self.literal("true")
-            return Ok(bool_value(true))
-        }
-        if ch == "f" {
-            ignored = try self.literal("false")
-            return Ok(bool_value(false))
-        }
-        if ch == "\"" {
-            ignored = try self.parse_string()
-            return Ok(text_value(self.scratch))
-        }
-        if ch == "[" {
-            return self.parse_array()
-        }
-        if ch == "{" {
-            return self.parse_object()
-        }
+        if ch == 'n' { return self.literal("null", null_value()) }
+        if ch == 't' { return self.literal("true", bool_value(true)) }
+        if ch == 'f' { return self.literal("false", bool_value(false)) }
+        if self.pos >= self.letters.length() { return Err("unexpected end of JSON") }
         self.parse_number()
+    }
+
+    /// Where the parser is, for a message.
+    fn place(self) -> String {
+        mut line = 1
+        mut column = 1
+        for letter in self.letters.slice(0, self.pos.min(self.letters.length())) {
+            column = column + 1
+            if letter == '\n' {
+                line = line + 1
+                column = 1
+            }
+        }
+        "line ${line}, column ${column}"
     }
 }
 
 pub fn parse(text: String) -> Result<Value, String> {
-    mut parser = Parser { text: text, scratch: "", pos: 0 }
-    value = try parser.parse_value()
-    parser.skip_ws()
-    if parser.pos != parser.text.length() {
-        return Err("unexpected trailing data after JSON value")
+    mut parser = Parser { letters: text.chars(), pos: 0, depth: 0 }
+    match parser.parse_value() {
+        Ok(value) => {
+            parser.skip_ws()
+            if parser.pos < parser.letters.length() {
+                return Err("unexpected trailing data after JSON value (${parser.place()})")
+            }
+            Ok(value)
+        },
+        Err(reason) => Err("${reason} (${parser.place()})"),
     }
-    Ok(value)
+}
+
+/// What a letter needs inside a JSON text, or "" when it can stay.
+fn escape_of(letter: Char) -> String {
+    if letter == '"' { return "\\\"" }
+    if letter == '\\' { return "\\\\" }
+    if letter >= ' ' { return "" }
+    if letter == '\n' { return "\\n" }
+    if letter == '\t' { return "\\t" }
+    if letter == '\r' { return "\\r" }
+    if letter == '\u{8}' { return "\\b" }
+    if letter == '\u{c}' { return "\\f" }
+    code = letter.codepoint()
+    first = if code >= 16 { "1" } else { "0" }
+    "\\u00" + first + "0123456789abcdef".char_at(code % 16)
 }
 
 fn quote_string(text: String) -> String {
-    mut out = "\""
-    mut i = 0
-    while i < text.length() {
-        ch = text.char_at(i)
-        if ch == "\"" {
-            out = append_text(out, "\\\"")
-        } else if ch == "\\" {
-            out = append_text(out, "\\\\")
-        } else if ch == "\u{8}" {
-            out = append_text(out, "\\b")
-        } else if ch == "\u{12}" {
-            out = append_text(out, "\\f")
-        } else if ch == "\n" {
-            out = append_text(out, "\\n")
-        } else if ch == "\r" {
-            out = append_text(out, "\\r")
-        } else if ch == "\t" {
-            out = append_text(out, "\\t")
-        } else {
-            out = append_text(out, ch)
+    mut pieces: List<String> = []
+    letters = text.chars()
+    mut start = 0
+    for i in 0 until letters.length() {
+        escape = escape_of(letters[i])
+        if escape != "" {
+            pieces.push(letters.slice(start, i).join(""))
+            pieces.push(escape)
+            start = i + 1
         }
-        i = i + 1
     }
-    out + "\""
+    if start == 0 { return "\"" + text + "\"" }
+    pieces.push(letters.slice(start, letters.length()).join(""))
+    "\"" + pieces.join("") + "\""
 }
 
-fn render(value: Value) -> String {
+/// Adds the text of `value` to `out`. With `spaces` more in each level, or in one line when it is 0.
+fn write(value: Value, spaces: Int, indent: Int, out: List<String>) -> Void {
     match value.kind {
-        Null => "null",
-        Bool => if value.flag { "true" } else { "false" },
-        Number => value.number.to_string(),
-        Text => quote_string(value.text),
-        Array => {
-            mut out = "["
-            mut i = 0
-            while i < value.items.length() {
-                if i > 0 { out = append_text(out, ",") }
-                child = render(value.items[i])
-                out = append_text(out, child)
-                i = i + 1
+        Null => append_text(out, "null"),
+        Bool => append_text(out, if value.flag { "true" } else { "false" }),
+        Number => append_text(out, number_text(value)),
+        Text => append_text(out, quote_string(value.text)),
+        _ => {
+            is_object = value.kind == Object
+            inner = indent + spaces
+            append_text(out, if is_object { "{" } else { "[" })
+            for i in 0 until value.items.length() {
+                if i > 0 { append_text(out, ",") }
+                if spaces > 0 { append_text(out, "\n" + " ".repeat(inner)) }
+                if is_object {
+                    append_text(out, quote_string(value.keys[i]))
+                    append_text(out, if spaces > 0 { ": " } else { ":" })
+                }
+                write(value.items[i], spaces, inner, out)
             }
-            out + "]"
-        },
-        Object => {
-            mut out = "{"
-            mut i = 0
-            while i < value.keys.length() {
-                if i > 0 { out = append_text(out, ",") }
-                key = quote_string(value.keys[i])
-                child = render(value.items[i])
-                out = append_text(out, key)
-                out = append_text(out, ":")
-                out = append_text(out, child)
-                i = i + 1
-            }
-            out + "}"
+            if spaces > 0 and value.items.length() > 0 { append_text(out, "\n" + " ".repeat(indent)) }
+            append_text(out, if is_object { "}" } else { "]" })
         },
     }
+}
+
+fn number_text(value: Value) -> String {
+    if value.text != "" { return value.text }
+    // JSON has no way to write these.
+    if value.number.is_nan() or value.number.abs() > 1.7976931348623157e308 { return "null" }
+    value.number.to_string()
 }
 
 pub fn stringify(value: Value) -> String {
-    render(value)
+    mut pieces: List<String> = []
+    write(value, 0, 0, pieces)
+    pieces.join("")
+}
+
+/// The text with each element in its own line.
+pub fn pretty(value: Value) -> String {
+    mut pieces: List<String> = []
+    write(value, 2, 0, pieces)
+    pieces.join("")
 }
 
 impl Value {
     /// `print` and `${}` show the JSON text.
     fn to_string(self) -> String { stringify(self) }
+
+    /// The value of a key of an object.
+    fn get(self, key: String) -> Option<Value> { object_get(self, key) }
+
+    /// An element of an array.
+    fn at(self, index: Int) -> Option<Value> {
+        if self.kind == Array and index >= 0 and index < self.items.length() { Some(self.items[index]) } else { None }
+    }
+
+    fn as_text(self) -> Option<String> { as_text(self) }
+    fn as_number(self) -> Option<Float> { as_number(self) }
+    fn as_int(self) -> Option<Int> { as_int(self) }
+    fn as_bool(self) -> Option<Bool> { as_bool(self) }
+    fn as_list(self) -> Option<List<Value>> { array_items(self) }
+    fn is_null(self) -> Bool { self.kind == Null }
 }
