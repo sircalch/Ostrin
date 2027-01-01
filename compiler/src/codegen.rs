@@ -4346,6 +4346,12 @@ impl<'a> Codegen<'a> {
 ",
                 );
             }
+            // Each branch of an `if` releases what it leaves unused.
+            Some(e) if *return_type == CType::Void && matches!(e.unlocated(), Expr::If(..)) => {
+                self.gen_discarded(e, out)?;
+                self.emit_owned_cleanup(out, None);
+                out.push_str("    return;\n");
+            }
             Some(e) => {
                 let (code, ty) = self.gen_expr_hint(e, Some(return_type.clone()))?;
                 if *return_type == CType::Void {

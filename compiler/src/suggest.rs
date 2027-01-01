@@ -113,6 +113,19 @@ const OTHER_LANGUAGES: &[(&str, &[&str])] = &[
     ("entry", &["update"]),
 ];
 
+/// What to say of a trait that other languages have with another name.
+pub fn standard_trait(name: &str) -> String {
+    let known = match name {
+        "Display" | "Debug" | "Show" | "ToString" | "Stringable" => "Printable",
+        "PartialEq" | "Equatable" | "Equals" => "Eq",
+        "PartialOrd" | "Comparable" | "Compare" => "Ord",
+        "Hashable" => "Hash",
+        "Iterable" | "IntoIterator" => "Iterator",
+        _ => return String::new(),
+    };
+    format!(" The standard one is '{known}'.")
+}
+
 /// The candidate closest to `word`, when one is clearly closer than the rest.
 pub fn closest<'a>(word: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let mut names: Vec<&str> = candidates

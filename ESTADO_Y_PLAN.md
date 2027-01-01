@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (14): dos fallos del código nativo encontrados con programas cotidianos (árbol de búsqueda, caché LRU) y más pistas de sintaxis. Cuentas: 369 ejemplos, 644 pruebas de integración.*
+
 *Actualización 2026-12-31 (13): un rango es una lista fuera de un `for`: `(1 to n).map(f).sum()`. Cuentas: 369 ejemplos, 642 pruebas de integración.*
 
 *Actualización 2026-12-31 (12): los métodos por defecto de un trait pueden llamar a funciones del programa; `Config { }` con todos sus valores por defecto; `x.round()`, `floor`, `ceil` y `sqrt` como métodos. Cuentas: 369 ejemplos, 640 pruebas de integración.*
@@ -738,7 +740,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 642 de integración + 43 unitarias
+    cargo test                                   # 6 diferenciales + 644 de integración + 43 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

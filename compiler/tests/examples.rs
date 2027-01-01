@@ -32677,6 +32677,26 @@ fn syntax_errors_say_where_and_what_to_write() {
             "The '{' at line 2, column 13 is not closed.",
         ),
         (
+            in_main("if Some(x) = f() { print(x) }"),
+            "2:16",
+            "a pattern goes in a 'match'.",
+        ),
+        (
+            in_main("print(5 & 3)"),
+            "2:13",
+            "Conditions are joined with 'and' and 'or'.",
+        ),
+        (
+            "enum S {\n    A { n: Int }\n}\n".to_string(),
+            "2:7",
+            "The fields of a variant go in parentheses",
+        ),
+        (
+            "trait S: Display {\n    fn a(self) -> Int\n}\n".to_string(),
+            "1:1",
+            "The standard one is 'Printable'.",
+        ),
+        (
             in_main("print(1.0 m to km)"),
             "2:11",
             "'km'. It is a unit: write '1.0 km', or 'x as km' to convert.",
@@ -33056,6 +33076,91 @@ fn main() -> Void {
 }
 "#,
         r#"[385, 2870, 9455]
+"#,
+    );
+}
+
+#[test]
+fn a_variant_name_can_be_used_in_the_arm_that_matches_it() {
+    assert_every_emitter_agrees(
+        "a_variant_name_can_be_used_in_the_arm_that_matches_it",
+        r#"enum Tree {
+    Leaf
+    Branch(Tree, Int, Tree)
+}
+fn insert(t: Tree, v: Int) -> Tree {
+    match t {
+        Leaf => Branch(Leaf, v, Leaf),
+        Branch(l, x, r) if v < x => Branch(insert(l, v), x, r),
+        Branch(l, x, r) => Branch(l, x, insert(r, v)),
+    }
+}
+fn walk(t: Tree, mut_out: List<Int>) -> Void {
+    mut out = mut_out
+    match t {
+        Leaf => {},
+        Branch(l, x, r) => {
+            walk(l, out)
+            out.push(x)
+            walk(r, out)
+        },
+    }
+}
+fn main() -> Void {
+    mut t = Leaf
+    for v in [5, 2, 8, 1, 9] { t = insert(t, v) }
+    mut out = List<Int>()
+    walk(t, out)
+    print(out)
+}
+"#,
+        r#"[1, 2, 5, 8, 9]
+"#,
+    );
+}
+
+#[test]
+fn an_if_at_the_end_of_a_function_releases_what_it_leaves_unused() {
+    assert_every_emitter_agrees(
+        "an_if_at_the_end_of_a_function_releases_what_it_leaves_unused",
+        r#"record Entry {
+    key: String
+    value: Int
+}
+record Lru {
+    capacity: Int
+    mut entries: List<Entry>
+}
+impl Lru {
+    fn get(mut self, key: String) -> Option<Int> {
+        match self.entries.position(fn(e) { e.key == key }) {
+            Some(i) => {
+                e = self.entries.remove_at(i)
+                self.entries.push(e)
+                Some(e.value)
+            },
+            None => None,
+        }
+    }
+    fn put(mut self, key: String, value: Int) -> Void {
+        self.entries = self.entries.filter(fn(e) { e.key != key })
+        self.entries.push(Entry { key: key, value: value })
+        if self.entries.length() > self.capacity { self.entries.remove_at(0) }
+    }
+}
+fn main() -> Void {
+    mut c = Lru { capacity: 2, entries: [] }
+    c.put("a", 1)
+    c.put("b", 2)
+    print(c.get("a"))
+    c.put("c", 3)
+    print(c.get("b"))
+    print(c.entries.map(fn(e) { e.key }))
+}
+"#,
+        r#"Some(1)
+None
+[a, c]
 "#,
     );
 }

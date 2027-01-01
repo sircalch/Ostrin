@@ -431,6 +431,14 @@ impl<'a, 'e> Lowerer<'a, 'e> {
 
     fn bind_pattern(&mut self, pattern: &Pattern) {
         match pattern {
+            // `Leaf => ...` tests for a variant: inside the arm, `Leaf` is still the variant.
+            Pattern::Ident(name)
+                if name == "None"
+                    || self
+                        .signatures
+                        .variants
+                        .get(name.as_str())
+                        .is_some_and(Vec::is_empty) => {}
             Pattern::Ident(name) => self.declare(name),
             Pattern::Variant(_, fields) => {
                 for (_, sub) in fields {
