@@ -43,7 +43,15 @@ impl ModuleDiagnostic {
 
 impl std::fmt::Display for ModuleDiagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.message)
+        // A message with a code of its own gets the form of the other errors of the compiler.
+        if self.message.starts_with("OSTRIN-E") {
+            write!(f, "error ")?;
+        }
+        write!(f, "{}", self.message)?;
+        if let (Some(file), Some(line), Some(col)) = (&self.file, self.line, self.col) {
+            write!(f, "\n  --> {file}:{line}:{col}")?;
+        }
+        Ok(())
     }
 }
 

@@ -2869,7 +2869,15 @@ impl Checker {
                 } else if let Some(enum_name) = self.variant_owners.get(name) {
                     self.variant_type(enum_name, &[])
                 } else {
-                    if matches!(name.as_str(), "let" | "var" | "const" | "val") {
+                    if matches!(name.as_str(), "elif" | "elsif" | "elseif") {
+                        self.push(
+                            "E1049",
+                            format!(
+                                "Undefined name '{name}'. Ostrin has no '{name}': write 'else if'."
+                            ),
+                        );
+                        self.fix_last(Place::Here, name, "else if");
+                    } else if matches!(name.as_str(), "let" | "var" | "const" | "val") {
                         self.push(
                             "E1049",
                             format!("Undefined name '{name}'. Ostrin has no '{name}': write 'x = ...' or 'mut x = ...'."),

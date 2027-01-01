@@ -488,7 +488,9 @@ impl<'a> Lexer<'a> {
             }
         };
         if self.peek() != Some('\'') {
-            return Err(self.error("unterminated char literal"));
+            return Err(
+                self.error("expected ''' after one character. A text goes in double quotes.")
+            );
         }
         self.advance();
         Ok(TokenKind::CharLiteral(c))
@@ -583,7 +585,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     NotEq
                 } else {
-                    return Err(self.error("unexpected character '!'"));
+                    return Err(self.unexpected('!', " Write 'not x'."));
                 }
             }
             '<' => {
@@ -618,9 +620,25 @@ impl<'a> Lexer<'a> {
             '}' => RBrace,
             '[' => LBracket,
             ']' => RBracket,
-            other => return Err(self.error(&format!("unexpected character '{other}'"))),
+            other => {
+                let hint = match other {
+                    ';' => " A statement ends with its line.",
+                    '#' => " A comment starts with '//'.",
+                    '?' => " Write 'if c { a } else { b }' to choose a value, and 'try f()' to pass an error on.",
+                    '`' => " A text goes in double quotes, with its values as \"${x}\".",
+                    _ => "",
+                };
+                return Err(self.unexpected(other, hint));
+            }
         };
         Ok(kind)
+    }
+
+    /// The character just read has no place in a program.
+    fn unexpected(&self, character: char, hint: &str) -> LexError {
+        let mut error = self.error(&format!("unexpected character '{character}'.{hint}"));
+        error.col = error.col.saturating_sub(1).max(1);
+        error
     }
 
     fn error(&self, message: &str) -> LexError {

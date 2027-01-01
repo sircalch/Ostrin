@@ -69,7 +69,10 @@ impl Parser {
             let checkpoint = self.pos;
             match self.parse_item() {
                 Ok(item) => items.push(item),
-                Err(e) => {
+                Err(mut e) => {
+                    if let Some(hint) = self.hint(checkpoint, &e.message) {
+                        e.message = format!("{}. {hint}", e.message);
+                    }
                     errors.push(e);
                     if self.pos == checkpoint {
                         self.advance();
@@ -173,7 +176,7 @@ impl Parser {
                 self.advance();
                 Ok(f)
             }
-            other => Err(self.error(&format!("expected a number, found {other:?}"))),
+            other => Err(self.error(&format!("expected a number, found {}", self.found()))),
         }
     }
 
@@ -1371,7 +1374,7 @@ impl Parser {
                 };
                 Ok(Expr::Try(Box::new(inner), handler))
             }
-            _ => Err(self.error("expected an expression")),
+            _ => Err(self.error(&format!("expected an expression, found {}", self.found()))),
         }
     }
 
@@ -1548,7 +1551,7 @@ impl Parser {
                     Ok(Pattern::Ident(name))
                 }
             }
-            _ => Err(self.error("expected a pattern")),
+            _ => Err(self.error(&format!("expected a pattern, found {}", self.found()))),
         }
     }
 
@@ -1721,7 +1724,11 @@ impl Parser {
         if self.check(kind) {
             Ok(self.advance())
         } else {
-            Err(self.error(&format!("expected {kind:?}, found {:?}", self.peek().kind)))
+            Err(self.error(&format!(
+                "expected {}, found {}",
+                kind.describe(),
+                self.found()
+            )))
         }
     }
 
@@ -1731,7 +1738,7 @@ impl Parser {
                 self.advance();
                 Ok(name)
             }
-            other => Err(self.error(&format!("expected identifier, found {other:?}"))),
+            _ => Err(self.error(&format!("expected a name, found {}", self.found()))),
         }
     }
 
@@ -1741,8 +1748,148 @@ impl Parser {
                 self.advance();
                 Ok(n)
             }
-            other => Err(self.error(&format!("expected integer literal, found {other:?}"))),
+            _ => Err(self.error(&format!("expected a whole number, found {}", self.found()))),
         }
+    }
+
+    /// The token that is here, as the program writes it.
+    fn found(&self) -> String {
+        match &self.peek().kind {
+            TokenKind::Ident(name) => format!("'{name}'"),
+            TokenKind::CompoundEq(_) => format!("'{}'", self.peek().lexeme),
+            kind => kind.describe(),
+        }
+    }
+
+    /// What to write instead, for the mistakes that come from other languages and for a bracket that is not closed.
+    /// The parser stands where it found the error, in the declaration that starts at `start`.
+    fn hint(&self, start: usize, message: &str) -> Option<String> {
+        use TokenKind::*;
+        let back = |n: usize| self.pos.checked_sub(n).map(|i| &self.tokens[i].kind);
+        let here = &self.peek().kind;
+        let after = self.tokens.get(self.pos + 1).map(|token| &token.kind);
+        if message.starts_with("expected a top-level item") {
+            return match here {
+                Ident(word) => match word.as_str() {
+                    "def" | "func" | "function" | "fun" => Some("A function is 'fn name(x: Int) -> Int { ... }'."),
+                    "struct" | "class" | "type" | "interface" => {
+                        Some("A type with fields is 'record Name { ... }', and an interface is 'trait Name { ... }'.")
+                    }
+                    "from" | "use" | "using" | "include" => Some("A module is used with 'import name'."),
+                    _ => Some("Statements go inside a function, such as 'fn main() -> Void { ... }'."),
+                }
+                .map(str::to_string),
+                RBrace => Some("There is a '}' too many before this.".to_string()),
+                _ => None,
+            };
+        }
+        if matches!((here, after), (Amp, Some(Amp)) | (Pipe, Some(Pipe))) {
+            return Some("Conditions are joined with 'and' and 'or'.".to_string());
+        }
+        if message.starts_with("expected '=>'") && *here == Pipe {
+            return Some("Each pattern has its own arm.".to_string());
+        }
+        if *here == Dot && back(1) == Some(&Dot) {
+            return Some("A range is 'a until b' (without b) or 'a to b' (with b).".to_string());
+        }
+        let twice =
+            |sign: TokenKind| back(1) == Some(&sign) && (*here == sign || back(2) == Some(&sign));
+        if twice(Plus) || twice(Minus) {
+            return Some("Write 'x += 1' or 'x -= 1'.".to_string());
+        }
+        if matches!(here, FatArrow) {
+            return Some("A function without a name is 'fn(x) { ... }'.".to_string());
+        }
+        if message.starts_with("expected '->'") {
+            return Some(
+                "A function says what it returns: '-> Void' when it returns nothing.".to_string(),
+            );
+        }
+        let open = self.open_bracket(start)?;
+        let token = &self.tokens[open];
+        let before = open.checked_sub(1).map(|i| &self.tokens[i].kind);
+        if token.kind == LParen && *here == Colon && before == Some(&Fn) {
+            return Some(
+                "The parameters of a function without a name have no types: 'fn(x) { ... }'."
+                    .to_string(),
+            );
+        }
+        if token.kind == LParen && *here == Comma {
+            return Some("There are no tuples: use a record.".to_string());
+        }
+        // The declaration or expression that the bracket belongs to.
+        let owner = self.tokens[start..open]
+            .iter()
+            .rev()
+            .map(|token| &token.kind)
+            .find(|kind| matches!(kind, Record | Enum | Match | Fn | LBrace));
+        if token.kind == LBrace && *here == Comma && matches!(owner, Some(Record | Enum)) {
+            return Some("Each field or variant goes on its own line, without commas.".to_string());
+        }
+        if token.kind == LBrace
+            && owner == Some(&Match)
+            && message.starts_with("expected '}'")
+            && *here != Eof
+        {
+            return Some("The arms of a 'match' are separated by commas.".to_string());
+        }
+        let closes = match token.kind {
+            LParen => RParen,
+            LBracket => RBracket,
+            _ => RBrace,
+        };
+        // A named function inside a block: the one before it is not closed, or it is meant to be a value.
+        let nested = message.starts_with("expected '('") && back(1) == Some(&Fn);
+        if nested && self.tokens[self.pos - 1].col > 1 {
+            return Some(
+                "A function inside another is a value: 'name = fn(x) { ... }'.".to_string(),
+            );
+        }
+        let waiting = nested || message.starts_with(&format!("expected {},", closes.describe()));
+        let wrong_close = matches!(here, Eof | RParen | RBracket | RBrace) && *here != closes;
+        if (waiting || wrong_close) && token.line != self.peek().line {
+            return Some(format!(
+                "The {} at line {}, column {} is not closed.",
+                token.kind.describe(),
+                token.line,
+                token.col
+            ));
+        }
+        None
+    }
+
+    /// The column where the line of a token starts.
+    fn line_indent(&self, index: usize) -> usize {
+        let line = self.tokens[index].line;
+        self.tokens[..=index]
+            .iter()
+            .rev()
+            .take_while(|token| token.line == line)
+            .last()
+            .map_or(1, |token| token.col)
+    }
+
+    /// The last bracket that is open here, in the declaration that starts at `start`.
+    fn open_bracket(&self, start: usize) -> Option<usize> {
+        let mut open = Vec::new();
+        for (i, token) in self.tokens[start..self.pos].iter().enumerate() {
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => open.push(start + i),
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    // A '}' further left than the line of its '{' closes an outer block: the inner one is open.
+                    if let Some(opened) = open.pop() {
+                        if token.kind == TokenKind::RBrace
+                            && token.newline_before
+                            && token.col < self.line_indent(opened)
+                        {
+                            return Some(opened);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        open.pop()
     }
 
     fn error(&self, message: &str) -> ParseError {
