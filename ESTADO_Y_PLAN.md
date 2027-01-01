@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (11): un programa nativo que no cambió no se vuelve a compilar (`json_library`: de 1,1 s a 0,09 s). Cuentas: 369 ejemplos, 635 pruebas de integración y 43 unitarias.*
+
 *Actualización 2026-12-31 (10): el mismo programa genera siempre el mismo C, con los tres generadores (antes cambiaba en 237 de 304 ejemplos). Cuentas: 369 ejemplos, 634 pruebas de integración.*
 
 *Actualización 2026-12-31 (9): los errores de sintaxis dicen archivo, línea y columna, y qué escribir en lugar de lo que se trae de otros lenguajes (`;`, `&&`, `x++`, `0..3`, tuplas…). Cuentas: 369 ejemplos, 633 pruebas de integración.*
@@ -732,7 +734,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 634 de integración + 42 unitarias
+    cargo test                                   # 6 diferenciales + 635 de integración + 43 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..

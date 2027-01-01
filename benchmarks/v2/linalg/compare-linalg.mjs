@@ -35,6 +35,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkRun } from "./reference.mjs";
 
+// The time of a build is measured: it must not come from the cache of ostrinc.
+process.env.OSTRIN_NO_CACHE = '1';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 const args = process.argv.slice(2);
