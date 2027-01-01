@@ -1771,11 +1771,14 @@ impl Emitter<'_> {
                         _ => {}
                     }
                 }
-                let record = self.record_name(&recv.ty)?;
+                let owner = match own_type_key(&recv.ty, || self.c_type(&recv.ty)) {
+                    Some(key) => key,
+                    None => self.record_name(&recv.ty)?,
+                };
                 let (c_name, params, ret) = self
                     .world
                     .methods
-                    .get(&(record, method.clone()))
+                    .get(&(owner, method.clone()))
                     .ok_or(())?
                     .clone();
                 if params.len() != args.len() + 1
@@ -3332,4 +3335,16 @@ fn result_types(ty: &Ty) -> Bail<(Ty, Ty)> {
     (name == "Result" && args.len() == 2)
         .then(|| (args[0].clone(), args[1].clone()))
         .ok_or(())
+}
+
+/// The key of a built-in type in the tables of methods of the program, from its type in C. `None` for other types.
+pub fn own_type_key(ty: &Ty, c_type: impl FnOnce() -> Result<String, ()>) -> Option<String> {
+    Some(match ty {
+        Ty::Int | Ty::Float | Ty::Float32 | Ty::Bool | Ty::Sized(_) => ty.describe(),
+        // A letter is a text in C.
+        Ty::String | Ty::Char => "String".to_string(),
+        Ty::List(_) | Ty::Map(..) | Ty::Set(_) => c_type().ok()?.trim_end_matches('*').to_string(),
+        Ty::Applied(name, _) if name == "Option" || name == "Result" => c_type().ok()?,
+        _ => return None,
+    })
 }

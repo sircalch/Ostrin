@@ -708,10 +708,7 @@ impl<'a, 'e> Lowerer<'a, 'e> {
         if let Expr::FieldAccess(recv, method) = callee.unlocated() {
             let recv = self.expr(recv);
             let mut args = self.args(args);
-            let owner = match &recv.ty {
-                Ty::Named(n) | Ty::Applied(n, _) => Some(n.clone()),
-                _ => None,
-            };
+            let owner = crate::typeck::type_parts_for_impl_matching(&recv.ty).map(|(n, _)| n);
             if let Some(decl) = owner.and_then(|n| {
                 self.signatures
                     .methods

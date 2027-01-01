@@ -3019,7 +3019,24 @@ fn emit_instruction(
         } => {
             let receiver_ty = value_ty(values, *receiver)?;
             let receiver = value_code(values, *receiver)?;
+            let own = crate::hir_c::own_type_key(&receiver_ty, || c_type(&receiver_ty, records))
+                .and_then(|key| methods.get(&(key, method.clone())));
             let call = match receiver_ty {
+                _ if own.is_some() => {
+                    if !supported(&receiver_ty, records)
+                        || *ty != Ty::Void && !supported(ty, records)
+                    {
+                        return Err(());
+                    }
+                    let mut call_args = vec![receiver.clone()];
+                    for arg in args {
+                        if !supported(&value_ty(values, *arg)?, records) {
+                            return Err(());
+                        }
+                        call_args.push(value_code(values, *arg)?);
+                    }
+                    format!("{}({})", own.ok_or(())?, call_args.join(", "))
+                }
                 Ty::Quantity(dimension) => {
                     if method == "to_string" && args.is_empty() && *ty == Ty::String {
                         // Keep scalar quantity formatting on the same native

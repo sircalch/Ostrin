@@ -205,6 +205,10 @@ Options: `is_some`, `is_none`, `unwrap`, `unwrap_or(value)`, `unwrap_or_else(f)`
 `or_else(f)`, `filter`, `ok_or(error)`. Results: `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `unwrap_or_else(f)`,
 `expect(message)`, `map`, `map_err`, `and_then`, `ok`, `err` (the last two return an `Option`).
 
+A program can add methods to these types: `impl Show for Int { ... }`, `impl<T: Show> Show for List<T> { ... }` or
+`impl String { fn shout(self) -> String { self.to_upper() + "!" } }`. The name must be new for that type, and a native
+program cannot use the same one for `Char` and `String`. A number or a text cannot be a `dyn Trait`: put it in a record.
+
 ## Tasks and channels
 
 ```ostrin
