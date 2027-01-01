@@ -137,7 +137,7 @@ pub fn names(type_name: &str) -> Vec<String> {
 pub fn changes_receiver(name: &str) -> bool {
     matches!(
         name,
-        "ostrin_map_clear" | "ostrin_set_clear" | "ostrin_list_extend"
+        "ostrin_map_clear" | "ostrin_map_update" | "ostrin_set_clear" | "ostrin_list_extend"
     )
 }
 

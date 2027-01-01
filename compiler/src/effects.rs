@@ -3341,7 +3341,7 @@ fn is_known_local_mutation_call(callee: &Expr, report: &EffectReport) -> bool {
             method.as_str(),
             "push" | "remove_at" | "set" | "insert" | "pop" | "clear" | "extend"
         ),
-        "@Map" => matches!(method.as_str(), "set" | "remove" | "clear"),
+        "@Map" => matches!(method.as_str(), "set" | "remove" | "clear" | "update"),
         "@Set" => matches!(method.as_str(), "add" | "remove" | "clear"),
         _ => false,
     }

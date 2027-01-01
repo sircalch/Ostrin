@@ -1924,12 +1924,50 @@ static const char* ostrin_float_to_string(double v) {\n\
     return out;\n\
 }\n\
 \n\
+/* A value halfway between two texts goes to the even one, as in the interpreter: C libraries differ there. Only a number\n\
+ * with `digits + 1` exact decimals, the last a 5, can be halfway; its exact text is then rounded by hand in `out`, which\n\
+ * has room for one digit more. Returns whether it was. */\n\
+static bool ostrin_round_tie(double v, int digits, char* out, size_t room) {\n\
+    double scaled = ldexp(v, digits + 1);\n\
+    if (!isfinite(scaled) || scaled != floor(scaled)) return false;\n\
+    out[0] = '0';\n\
+    char* text = out + 1;\n\
+    int n = snprintf(text, room - 1, \"%.*f\", digits + 1, v);\n\
+    if (n < 3 || (size_t)n >= room - 1 || text[n - 1] != '5') return false;\n\
+    n -= digits == 0 ? 2 : 1;\n\
+    text[n] = 0;\n\
+    if ((text[n - 1] - '0') % 2 != 0) {\n\
+        int at = n - 1;\n\
+        while (at >= 0 && (text[at] == '9' || text[at] == '.')) {\n\
+            if (text[at] == '9') text[at] = '0';\n\
+            at--;\n\
+        }\n\
+        if (at >= 0 && text[at] != '-') {\n\
+            text[at]++;\n\
+        } else {\n\
+            /* 9.5 is 10: the new digit goes before the others, after the sign. */\n\
+            out[0] = at < 0 ? '1' : '-';\n\
+            if (at == 0) text[0] = '1';\n\
+            return true;\n\
+        }\n\
+    }\n\
+    memmove(out, text, (size_t)n + 1);\n\
+    return true;\n\
+}\n\
+\n\
 static const char* ostrin_float_format(double v, int64_t digits) {\n\
-    int needed = snprintf(NULL, 0, \"%.*f\", (int)digits, v);\n\
-    if (needed < 0) OSTRIN_FAIL(\"could not format float\");\n\
-    char* out = (char*)ostrin_alloc((size_t)needed + 1);\n\
-    snprintf(out, (size_t)needed + 1, \"%.*f\", (int)digits, v);\n\
-    if (strcmp(out, \"nan\") == 0 || strcmp(out, \"-nan\") == 0) strcpy(out, \"NaN\");\n\
+    char tie[512];\n\
+    if (isnan(v)) {\n\
+        strcpy(tie, \"NaN\");\n\
+    } else if (!ostrin_round_tie(v, (int)digits, tie, sizeof tie)) {\n\
+        int needed = snprintf(NULL, 0, \"%.*f\", (int)digits, v);\n\
+        if (needed < 0) OSTRIN_FAIL(\"could not format float\");\n\
+        char* out = (char*)ostrin_alloc((size_t)needed + 1);\n\
+        snprintf(out, (size_t)needed + 1, \"%.*f\", (int)digits, v);\n\
+        return out;\n\
+    }\n\
+    char* out = (char*)ostrin_alloc(strlen(tie) + 1);\n\
+    strcpy(out, tie);\n\
     return out;\n\
 }\n\
 \n\

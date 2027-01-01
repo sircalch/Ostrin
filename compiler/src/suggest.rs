@@ -98,6 +98,19 @@ const OTHER_LANGUAGES: &[(&str, &[&str])] = &[
     ("is_numeric", &["is_digit"]),
     ("is_space", &["is_whitespace"]),
     ("ord", &["codepoint"]),
+    ("zip", &["zip_with"]),
+    ("zipWith", &["zip_with"]),
+    ("enumerate", &["map_indexed"]),
+    ("mapIndexed", &["map_indexed"]),
+    ("toFixed", &["to_fixed"]),
+    ("takeWhile", &["take_while"]),
+    ("takewhile", &["take_while"]),
+    ("dropWhile", &["skip_while"]),
+    ("dropwhile", &["skip_while"]),
+    ("drop_while", &["skip_while"]),
+    ("split_once", &["before"]),
+    ("partition", &["filter", "before"]),
+    ("entry", &["update"]),
 ];
 
 /// The candidate closest to `word`, when one is clearly closer than the rest.

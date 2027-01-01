@@ -7196,7 +7196,7 @@ fn collection_method_requires_mut(receiver_ty: &Ty, method: &str) -> bool {
             method,
             "push" | "remove_at" | "set" | "insert" | "pop" | "clear" | "extend"
         ),
-        Ty::Map(_, _) => matches!(method, "set" | "remove" | "clear"),
+        Ty::Map(_, _) => matches!(method, "set" | "remove" | "clear" | "update"),
         Ty::Set(_) => matches!(method, "add" | "remove" | "clear"),
         _ => false,
     }
