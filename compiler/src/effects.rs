@@ -1330,6 +1330,7 @@ fn walk_expr(expr: &Expr, function: &str, file: Option<&str>, report: &mut Effec
                 }
             }
             note_comparisons(callee, args, function, report);
+            note_text(callee, args, function, report);
             walk_expr(callee, function, file, report);
             for arg in args {
                 match arg {
@@ -2808,6 +2809,11 @@ fn collect_operator_targets(
                     .get(&(bound.clone(), method.to_string()));
                 targets.extend(found.into_iter().flatten().cloned());
             }
+            // Any type can come here to be shown.
+            if method == "to_string" {
+                let own = report.impl_methods_by_type.values();
+                targets.extend(own.filter_map(|methods| methods.get(method)).cloned());
+            }
         }
         Ty::Named(name) | Ty::Applied(name, _) => {
             let own = report
@@ -2869,6 +2875,18 @@ fn note_operator(op: BinOp, left: &Expr, right: &Expr, function: &str, report: &
     // `2.0 * v` runs the reflected method of `v`.
     if let Some(ty) = expression_type(right, report).cloned() {
         note_operator_on(&ty, &format!("r{method}"), function, report);
+    }
+}
+
+/// `print(x)` and `x.to_string()` run the `to_string` of the program for the types that have their own.
+fn note_text(callee: &Expr, args: &[Arg], function: &str, report: &mut EffectReport) {
+    let shown = match (callee.unlocated(), args) {
+        (Expr::Ident(name), [Arg::Positional(value)]) if name == "print" => value,
+        (Expr::FieldAccess(receiver, method), []) if method == "to_string" => receiver.as_ref(),
+        _ => return,
+    };
+    if let Some(ty) = expression_type(shown, report).cloned() {
+        note_operator_on(&ty, "to_string", function, report);
     }
 }
 
@@ -3276,6 +3294,13 @@ fn is_known_effect_free_call(callee: &Expr, report: &EffectReport) -> bool {
             !report.free_function_names.contains(name)
                 && !is_function_value(callee, report)
                 && is_known_effect_free_global(name)
+        }
+        // `note_text` has the methods that this one may run.
+        Expr::FieldAccess(receiver, method)
+            if method == "to_string"
+                && matches!(expression_type(receiver, report), Some(Ty::Generic(_))) =>
+        {
+            true
         }
         Expr::FieldAccess(receiver, method) => {
             report

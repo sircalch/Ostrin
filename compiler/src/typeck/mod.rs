@@ -486,6 +486,7 @@ impl Checker {
                 _ => {}
             }
         }
+        self.check_own_texts(items);
         self.validate_declared_type_names(items);
         for item in items {
             if let Item::Trait(trait_decl) = item {
@@ -619,6 +620,40 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// `print`, `${}` and the collections use the `to_string` of a type, so it has the form that they call.
+    fn check_own_texts(&mut self, items: &[Item]) {
+        for item in items {
+            let wrong: Vec<(Span, Option<String>)> = match item {
+                Item::Impl(im) => im
+                    .methods
+                    .iter()
+                    .filter(|m| m.name == "to_string")
+                    .filter(|m| !gives_text(&m.generics, &m.params, &m.return_type))
+                    .map(|m| (m.span, m.source_file.clone()))
+                    .collect(),
+                Item::Trait(t) => t
+                    .methods
+                    .iter()
+                    .filter(|m| m.name == "to_string")
+                    .filter(|m| !gives_text(&m.generics, &m.params, &m.return_type))
+                    .map(|_| (t.span, t.source_file.clone()))
+                    .collect(),
+                _ => continue,
+            };
+            for (span, file) in wrong {
+                self.current_source_file = file;
+                self.current_span = Some(span);
+                self.push(
+                    "E1054",
+                    "'to_string' gives the text of a value: write 'fn to_string(self) -> String'."
+                        .to_string(),
+                );
+            }
+        }
+        self.current_span = None;
+        self.current_source_file = None;
     }
 
     /// The default of a field must have the field's type, whether or not anything uses it.
@@ -5795,6 +5830,10 @@ impl Checker {
                 .and_then(|trait_decl| trait_decl.methods.iter().find(|m| m.name == method))
                 .cloned()
         });
+        if method_sig.is_none() && method == "to_string" && arg_types.is_empty() {
+            // Every value has a text, as `print` shows.
+            return Some(Ty::String);
+        }
         let Some(method_sig) = method_sig else {
             self.push(
                 "E1042",
@@ -7119,6 +7158,12 @@ fn unify_generic_type(
         },
         Type::Mul(_, _) | Type::Div(_, _) | Type::Pow(_, _) | Type::Dyn(_) => Ok(()),
     }
+}
+
+fn gives_text(generics: &[GenericParam], params: &[Param], result: &Type) -> bool {
+    let text = matches!(result, Type::Named(name, _) if name == "String");
+    let only_self = matches!(params, [this] if this.name == "self");
+    generics.is_empty() && only_self && text
 }
 
 /// The scalar types implement the operator traits themselves, so `fn max<T: Ord>(a: T, b: T)`

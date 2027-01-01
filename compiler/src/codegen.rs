@@ -10019,6 +10019,16 @@ impl<'a> Codegen<'a> {
     /// `P { x: 1, name: a }` — the interpreter's own display format.
     fn gen_show_body(&mut self, ty: &CType) -> Result<String, String> {
         let mut out = String::new();
+        if let CType::Record(name) | CType::Enum(name) = ty {
+            // The program says what the text of this type is.
+            let own = self
+                .methods
+                .get(name)
+                .and_then(|methods| methods.get("to_string"));
+            if let Some(own) = own {
+                return Ok(format!("    return {}(v);\n", own.c_name));
+            }
+        }
         match ty {
             CType::Array(_) => {
                 out.push_str(&format!(

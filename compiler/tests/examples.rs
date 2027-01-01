@@ -32715,6 +32715,12 @@ fn syntax_errors_say_where_and_what_to_write() {
             "The fields of a variant go in parentheses",
         ),
         (
+            "record A {\n    n: Int\n}\nimpl A {\n    fn to_string(self) -> Int { 1 }\n}\n"
+                .to_string(),
+            "5:5",
+            "write 'fn to_string(self) -> String'",
+        ),
+        (
             "trait S: Display {\n    fn a(self) -> Int\n}\n".to_string(),
             "1:1",
             "The standard one is 'Printable'.",
@@ -33185,5 +33191,196 @@ fn main() -> Void {
 None
 [a, c]
 "#,
+    );
+}
+
+#[test]
+fn a_type_can_say_what_its_text_is() {
+    assert_every_emitter_agrees(
+        "a_type_can_say_what_its_text_is",
+        r#"record A {
+    n: Int
+}
+impl A { fn to_string(self) -> String { "A#${self.n}" } }
+enum E {
+    X
+    Y(A)
+}
+impl Printable for E { fn to_string(self) -> String { match self { X => "nothing", Y(a) => "just ${a}" } } }
+record Pair {
+    left: A
+    right: Option<E>
+}
+trait Named {
+    fn name(self) -> String
+    fn to_string(self) -> String { "<" + self.name() + ">" }
+}
+record Cat {
+    n: String
+}
+impl Named for Cat { fn name(self) -> String { self.n + "!" } }
+record Box2<T> {
+    it: T
+}
+impl<T> Box2<T> { fn to_string(self) -> String { "box" } }
+record Plain {
+    a: Int
+}
+fn show<T: Printable>(x: T) -> String { "${x}" }
+fn dynamic(x: dyn Named) -> String { x.to_string() }
+fn main() -> Void {
+    a = A { n: 1 }
+    print(a.to_string())
+    print(a)
+    print([a, A { n: 2 }])
+    print(X)
+    print(Y(a).to_string())
+    print(Pair { left: a, right: Some(Y(a)) })
+    print("${[a]} ${Some(a)}")
+    print(["k": a])
+    r: Result<A, String> = Ok(a)
+    print(r)
+    print(Cat { n: "Tom" })
+    print(dynamic(Cat { n: "Din" }))
+    print(Box2 { it: 3 })
+    print([Box2 { it: "x" + "y" }])
+    print(show(X))
+    print(Plain { a: 1 })
+    mut total = 0
+    for i in 0 until 2000 {
+        s = A { n: i }.to_string() + "${[A { n: i }]}"
+        total += s.length()
+    }
+    print(total)
+}
+"#,
+        r#"A#1
+A#1
+[A#1, A#2]
+nothing
+just A#1
+Pair { left: A#1, right: Some(just A#1) }
+[A#1] Some(A#1)
+[k: A#1]
+Ok(A#1)
+<Tom!>
+<Din!>
+box
+[box]
+nothing
+Plain { a: 1 }
+25780
+"#,
+    );
+}
+
+#[test]
+fn the_own_text_of_a_type_is_used_for_keys_and_elements() {
+    assert_every_emitter_agrees(
+        "the_own_text_of_a_type_is_used_for_keys_and_elements",
+        r#"record P: Eq, Ord, Hash {
+    x: Int
+}
+impl P { fn to_string(self) -> String { "p" } }
+fn main() -> Void {
+    m = [P { x: 1 }: 1, P { x: 2 }: 2]
+    print(m)
+    s = [P { x: 1 }, P { x: 2 }].to_set()
+    print(s)
+    t = spawn { P { x: 3 } }
+    print(t.join())
+    print([P { x: 1 }].map(fn(p) { p.to_string() }).join(","))
+}
+"#,
+        r#"[p: 1, p: 2]
+{p, p}
+p
+p
+"#,
+    );
+}
+
+#[test]
+fn an_own_text_that_changes_the_value_runs_in_order() {
+    assert_every_emitter_agrees(
+        "an_own_text_that_changes_the_value_runs_in_order",
+        r#"record A {
+    mut n: Int
+}
+impl A {
+    fn to_string(self) -> String {
+        mut me = self
+        me.n += 1
+        "a${me.n}"
+    }
+}
+fn bump(a: A) -> String {
+    mut b = a
+    b.n += 10
+    "b${b.n}"
+}
+record L {
+    mut items: List<A>
+}
+fn join3(a: String, b: String, c: String) -> String { a + "," + b + "," + c }
+fn main() -> Void {
+    a = A { n: 0 }
+    print(a.to_string() + bump(a) + "${a}")
+    print(join3("${a}", bump(a), "${[a]}"))
+    print([a, a, a])
+    print("${a} ${bump(a)} ${a}")
+    x = a.n + a.to_string().length() * a.n
+    print(x)
+}
+"#,
+        r#"a1b11a12
+a13,b23,[a24]
+[a25, a26, a27]
+a28 b38 a39
+159
+"#,
+    );
+}
+
+#[test]
+fn an_own_text_can_wait_for_another_task() {
+    assert_every_emitter_agrees(
+        "an_own_text_can_wait_for_another_task",
+        r#"record Slow {
+    ch: Channel<Int>
+}
+impl Slow {
+    fn to_string(self) -> String {
+        match self.ch.receive() {
+            Some(v) => "got ${v}",
+            None => "closed",
+        }
+    }
+}
+fn main() -> Void {
+    ch = channel<Int>()
+    s = Slow { ch: ch }
+    t = spawn { "task: " + "${[s]}" }
+    u = spawn { ch.send(5) }
+    u.join()
+    print(t.join())
+}
+"#,
+        r#"task: [got 5]
+"#,
+    );
+}
+
+#[test]
+fn the_effects_of_an_own_text_are_those_of_who_shows_the_value() {
+    let source = "record A {\n    n: Int\n}\nimpl A {\n    fn to_string(self) -> String {\n        print(\"loud\")\n        \"a\"\n    }\n}\nfn quiet(xs: List<A>) -> String { \"${xs}\" }\nfn any<T>(x: T) -> String { \"${x}\" }\nfn number(x: Int) -> String { \"${x}\" }\nfn main() -> Void {\n    a = quiet([A { n: 1 }]) + any(2) + number(3)\n}\n";
+    let file = temp_source("own_text_effects.ostrin", source);
+    let out = run(&["--effect-report", &file]);
+    let report = stdout(&out);
+    assert!(report.contains("effects: io"), "{report}");
+    assert!(report.contains("unresolved operation edges: 0"), "{report}");
+    assert!(
+        report.contains("functions without known effects: 1 "),
+        "{report}"
     );
 }
