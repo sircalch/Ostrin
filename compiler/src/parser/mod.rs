@@ -1431,7 +1431,10 @@ impl Parser {
     }
 
     fn looks_like_record_literal(&self) -> bool {
-        matches!(self.peek_at(1).kind, TokenKind::Ident(_)) && self.check_at(2, &TokenKind::Colon)
+        // `Config { }` takes the default of every field.
+        self.check_at(1, &TokenKind::RBrace)
+            || matches!(self.peek_at(1).kind, TokenKind::Ident(_))
+                && self.check_at(2, &TokenKind::Colon)
     }
 
     fn parse_record_literal(&mut self, name: String) -> PResult<Expr> {
@@ -1791,6 +1794,21 @@ impl Parser {
         }
         if *here == Dot && back(1) == Some(&Dot) {
             return Some("A range is 'a until b' (without b) or 'a to b' (with b).".to_string());
+        }
+        if *here == Colon && back(1) == Some(&LBracket) && after == Some(&RBracket) {
+            return Some("An empty map is 'Map<String, Int>()', with its types.".to_string());
+        }
+        if message.starts_with("expected a name") && *here == Mut {
+            return Some(
+                "A parameter is not 'mut'. To change it, write 'mut other = name' in the body: a list, map or record changes for the caller too."
+                    .to_string(),
+            );
+        }
+        if message.starts_with("expected a name") && *here == LParen && back(1) == Some(&For) {
+            return Some(
+                "There are no tuples: go over the positions with 'for i in 0 until items.length()'."
+                    .to_string(),
+            );
         }
         let twice =
             |sign: TokenKind| back(1) == Some(&sign) && (*here == sign || back(2) == Some(&sign));

@@ -623,6 +623,22 @@ fn ostrin_float_clamp(number: Float, low: Float, high: Float) -> Float {
     if number < low { low } else { if number > high { high } else { number } }
 }
 
+fn ostrin_float_round(number: Float) -> Float {
+    round(number)
+}
+
+fn ostrin_float_floor(number: Float) -> Float {
+    floor(number)
+}
+
+fn ostrin_float_ceil(number: Float) -> Float {
+    ceil(number)
+}
+
+fn ostrin_float_sqrt(number: Float) -> Float {
+    sqrt(number)
+}
+
 fn ostrin_float_is_nan(number: Float) -> Bool {
     number != number
 }

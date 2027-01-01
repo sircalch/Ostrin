@@ -1034,7 +1034,7 @@ pub fn lower<'a>(items: &'a [Item], typed: &'a TypedProgram) -> HirProgram {
                                 &generics,
                                 &method.return_type,
                                 body,
-                                None,
+                                trait_decl.source_file.clone(),
                                 self_ty.clone(),
                                 Some(&owner_type),
                             ));

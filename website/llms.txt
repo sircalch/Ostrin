@@ -202,7 +202,8 @@ Strings: `length`, `is_empty`, `slice(start, end)`, `char_at`, `trim`, `trim_sta
 `after(part)` (the last six return an `Option`), `count(part)`, `replace`, `repeat(n)`, `reversed`,
 `pad_left(width, fill)`, `pad_right(width, fill)`, `to_upper`, `to_lower`, `to_int`, `to_float` (the last two return a `Result`). Chars: `is_digit`, `is_ascii_letter`,
 `is_whitespace`, `codepoint`. Numbers: `abs`, `min(other)`, `max(other)`, `clamp(low, high)`; `n.pow(k)` and `n.to_float()`
-of an `Int`, `x.is_nan()` and `x.to_fixed(2)` (a text with two decimals) of a `Float`.
+of an `Int`; `x.round()`, `x.floor()`, `x.ceil()`, `x.sqrt()`, `x.is_nan()` and `x.to_fixed(2)` (a text with two decimals)
+of a `Float`.
 
 Options: `is_some`, `is_none`, `unwrap`, `unwrap_or(value)`, `unwrap_or_else(f)`, `expect(message)`, `map`, `and_then`,
 `or_else(f)`, `filter`, `ok_or(error)`. Results: `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `unwrap_or_else(f)`,

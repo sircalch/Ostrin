@@ -11466,7 +11466,7 @@ fn native_trait_defaults_are_lowered_to_ir() {
     let report_text = stdout(&report);
     assert!(
         report_text
-            .contains("native-source: examples/native_trait_defaults.ostrin ir=6 hir=0 ast=0"),
+            .contains("native-source: examples/native_trait_defaults.ostrin ir=11 hir=0 ast=0"),
         "trait defaults regressed to the legacy backend: {report_text}"
     );
     let emitted = run(&["--emit-c", &example_path("native_trait_defaults.ostrin")]);
@@ -32677,6 +32677,21 @@ fn syntax_errors_say_where_and_what_to_write() {
             "The '{' at line 2, column 13 is not closed.",
         ),
         (
+            in_main("m = [:]"),
+            "2:10",
+            "An empty map is 'Map<String, Int>()'",
+        ),
+        (
+            in_main("for (i, x) in [1] { }"),
+            "2:9",
+            "There are no tuples",
+        ),
+        (
+            "fn f(mut n: Int) -> Int { n }\n".to_string(),
+            "1:6",
+            "A parameter is not 'mut'.",
+        ),
+        (
             "record P { x: Int, y: Int }\n".to_string(),
             "1:18",
             "on its own line, without commas",
@@ -32802,4 +32817,159 @@ fn a_program_that_was_built_is_not_built_again() {
 
     let _ = fs::remove_file(&exe);
     let _ = fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn default_methods_call_the_functions_of_the_program() {
+    assert_every_emitter_agrees(
+        "default_methods_call_the_functions_of_the_program",
+        r#"fn twice(x: Float) -> Float { x * 2.0 }
+fn first<T>(xs: List<T>) -> T { xs[0] }
+trait A {
+    fn b(self) -> Float
+    fn d(self) -> Float { twice(self.b()) + first([1.0, 2.0]) }
+    fn e(self) -> String { self.d().clamp(0.0, 9.0).to_fixed(2) + first(["x"]) }
+    fn all(self) -> List<Float> { [3.0, 1.0].map(fn(x) { twice(x) + self.b() }).sorted() }
+}
+record B {
+    m: Float
+}
+record C<T> {
+    v: T
+}
+impl A for B { fn b(self) -> Float { self.m } }
+impl A for Int { fn b(self) -> Float { self.to_float() } }
+impl<T> A for C<T> { fn b(self) -> Float { 4.0 } }
+fn show(x: dyn A) -> String { x.e() }
+fn main() -> Void {
+    print(B { m: 1.0 }.d())
+    print(B { m: 1.0 }.e())
+    print(7.e())
+    print(C { v: "s" }.all())
+    print(show(B { m: 5.0 }))
+}
+"#,
+        r#"3
+3.00x
+9.00x
+[6, 10]
+9.00x
+"#,
+    );
+}
+
+#[test]
+fn a_record_can_be_made_of_its_defaults_alone() {
+    assert_every_emitter_agrees(
+        "a_record_can_be_made_of_its_defaults_alone",
+        r#"record Config {
+    host: String = "localhost"
+    port: Int = 80
+}
+record Box<T> {
+    label: String = "b"
+    items: List<T> = []
+}
+fn connect(c: Config) -> String { "${c.host}:${c.port}" }
+fn make(ok: Bool) -> Config { if ok { Config { } } else { Config { port: 1 } } }
+fn main() -> Void {
+    print(connect(Config { port: 8080 }))
+    print(connect(Config { }))
+    print(make(true))
+    c = Config {}
+    print(c.port)
+    print([Config { }, Config { host: "h" }])
+    for i in 0 until 2 { }
+    x = true
+    if x { }
+    while not x { }
+    match c { _ => print("m") }
+}
+"#,
+        r#"localhost:8080
+localhost:80
+Config { host: localhost, port: 80 }
+80
+[Config { host: localhost, port: 80 }, Config { host: h, port: 80 }]
+m
+"#,
+    );
+}
+
+#[test]
+fn a_record_without_fields_works_in_every_engine() {
+    assert_every_emitter_agrees(
+        "a_record_without_fields_works_in_every_engine",
+        r#"record Marker { }
+trait Named { fn name(self) -> String }
+impl Named for Marker { fn name(self) -> String { "marker" } }
+fn show(n: dyn Named) -> String { n.name() }
+fn main() -> Void {
+    m = Marker { }
+    print(m.name())
+    print(show(Marker { }))
+    print([Marker { }, m].length())
+}
+"#,
+        r#"marker
+marker
+2
+"#,
+    );
+}
+
+#[test]
+fn a_literal_option_or_result_has_methods() {
+    assert_every_emitter_agrees(
+        "a_literal_option_or_result_has_methods",
+        r#"record P {
+    n: String
+}
+fn main() -> Void {
+    print(Ok(1).unwrap_or(2))
+    print(Err("x").unwrap_or(2))
+    print(Ok("a" + "b").unwrap_or("z"))
+    print(None.unwrap_or(5))
+    print(None.unwrap_or("none"))
+    print(Ok(P { n: "q" }).unwrap_or(P { n: "r" }))
+    print(Ok(1).is_ok())
+    print(Err("e" + "f").is_ok())
+    print(Ok(2).map(fn(n) { n * 2 }).unwrap_or(0))
+}
+"#,
+        r#"1
+2
+ab
+5
+none
+P { n: q }
+true
+false
+4
+"#,
+    );
+}
+
+#[test]
+fn numbers_round_with_methods() {
+    assert_every_emitter_agrees(
+        "numbers_round_with_methods",
+        r#"fn main() -> Void {
+    for x in [2.5, 3.5, 0.0 - 2.5, 2.49, 0.1, 1e300] {
+        print("${x.round()} ${x.floor()} ${x.ceil()} ${x.abs().sqrt()} ${round(x)}")
+    }
+    print([1.4, 2.6].map(fn(v) { v.round() }))
+    print((7.9).floor() as Int)
+}
+"#,
+        r#"3 2 3 1.5811388300841898 3
+4 3 4 1.8708286933869707 4
+-3 -3 -2 1.5811388300841898 -3
+2 2 3 1.57797338380595 2
+0 0 1 0.31622776601683794 0
+1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+[1, 3]
+7
+"#,
+    );
 }

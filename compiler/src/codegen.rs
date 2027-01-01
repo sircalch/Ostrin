@@ -8928,6 +8928,19 @@ impl<'a> Codegen<'a> {
         args: &[Arg],
     ) -> Result<(String, CType), String> {
         let (obj_code, obj_ty) = self.gen_expr(obj)?;
+        // `None.unwrap_or("x")`: the type that the literal lacks is the one of the argument. In other methods it has no say.
+        let (obj_code, obj_ty) = match (&obj_ty, method_name, args) {
+            (CType::NoneLit | CType::ErrLit(_), "unwrap_or", [Arg::Positional(other)]) => {
+                let (_, value) = self.gen_expr(other)?;
+                let target = match &obj_ty {
+                    CType::ErrLit(error) => CType::Result(Box::new(value), error.clone()),
+                    _ => CType::Option(Box::new(value)),
+                };
+                self.register_list_types(&target);
+                (self.coerce(&obj_code, &obj_ty, &target)?, target)
+            }
+            _ => self.settle_literal(obj_ty, obj_code)?,
+        };
         // A fresh receiver (a call result, a field or element of a fresh container) is released once the method has run,
         // when the method cannot return it: array methods never return their receiver, and neither do the collection
         // methods that answer with a number or a boolean.
@@ -11078,7 +11091,7 @@ fn generate_impl(
                         return_type: m.return_type.clone(),
                         body: body.clone(),
                         span: t.span,
-                        source_file: None,
+                        source_file: t.source_file.clone(),
                     })
                 })
                 .collect();
