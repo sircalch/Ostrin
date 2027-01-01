@@ -34646,3 +34646,54 @@ fn a_function_field_checks_its_call() {
         assert!(text.contains(wanted), "{call}: {text}");
     }
 }
+
+#[test]
+fn open_variables_of_blocks_do_not_reach_outside() {
+    assert_every_emitter_agrees(
+        "open_variables_of_blocks_do_not_reach_outside",
+        r##"fn size(xs: List<String>) -> Int { xs.length() }
+fn main() -> Void {
+    n0 = 1
+    mut xs = []
+    if true {
+        mut xs = []
+        xs.push("in")
+        print(xs)
+    }
+    xs.push(2)
+    print(xs)
+    mut ys = []
+    for ys in [["a"], ["b"]] { print(size(ys)) }
+    ys.push(1.5)
+    print(ys)
+    mut zs = []
+    match Some(["m"]) {
+        Some(zs) => print(size(zs)),
+        None => {},
+    }
+    zs.push('c')
+    print(zs)
+    mut best = None
+    r = if n0 > 0 {
+        mut best = None
+        best = Some("t")
+        best
+    } else { None }
+    best = Some(3)
+    print(r)
+    print(best)
+    mut n = 0
+    while n < 1 {
+        mut xs = []
+        xs.push(true)
+        print(xs)
+        n = n + 1
+    }
+    mut later = []
+    if n == 1 { later.push(7) }
+    print(later)
+}
+"##,
+        "[in]\n[2]\n1\n1\n[1.5]\n1\n[c]\nSome(t)\nSome(3)\n[true]\n[7]\n",
+    );
+}

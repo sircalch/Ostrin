@@ -1357,6 +1357,7 @@ impl Checker {
     ) -> Ty {
         let previous_scope_depth = self.editor_scope_depth;
         let literal_functions = self.literal_functions.clone();
+        let open_bindings = self.open_bindings.clone();
         self.editor_scope_depth += 1;
         for stmt in &block.stmts {
             let previous_span = self.current_span;
@@ -1370,6 +1371,7 @@ impl Checker {
         };
         self.editor_scope_depth = previous_scope_depth;
         self.literal_functions = literal_functions;
+        self.open_bindings = open_bindings;
         result
     }
 
@@ -1731,9 +1733,12 @@ impl Checker {
                 let mut inner = scope.clone();
                 inner.insert(pattern.clone(), (elem_ty, false));
                 let literal_functions = self.literal_functions.clone();
+                let open_bindings = self.open_bindings.clone();
+                self.open_bindings.remove(pattern);
                 self.note_literal_function(pattern, iter);
                 self.check_loop_body(body, LoopKind::Plain, &mut inner);
                 self.literal_functions = literal_functions;
+                self.open_bindings = open_bindings;
             }
             Stmt::While { cond, body } => {
                 let cond_ty = self.infer_expr(cond, scope);
@@ -3701,6 +3706,10 @@ impl Checker {
                 for arm in arms {
                     let mut arm_scope = scope.clone();
                     self.bind_pattern_vars_typed(&arm.pattern, &scrutinee_ty, &mut arm_scope);
+                    let open_bindings = self.open_bindings.clone();
+                    let mut bound = HashSet::new();
+                    pattern_binds(&arm.pattern, &mut bound);
+                    self.open_bindings.retain(|name, _| !bound.contains(name));
                     if let Some(g) = &arm.guard {
                         let guard = self.infer_expr(g, &mut arm_scope);
                         if !compatible(&Ty::Bool, &guard) {
@@ -3714,6 +3723,7 @@ impl Checker {
                         }
                     }
                     let ty = self.check_block(&arm.body, &mut arm_scope);
+                    self.open_bindings = open_bindings;
                     if !self.never_ends(&arm.body) {
                         found.push((arm.body.tail.as_deref(), ty));
                     }
