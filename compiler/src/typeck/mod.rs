@@ -1370,7 +1370,7 @@ impl Checker {
                     array_elem(array).unwrap()
                 };
             }
-            Ty::List(_) => " with a range; go through it with 'for' or 'filter'",
+            Ty::List(_) => " with a range; use '.slice(start, end)'",
             Ty::String => "; use '.char_at(i)' or '.slice(start, end)'",
             Ty::Set(_) => "; use '.contains(value)' or '.to_list()'",
             Ty::Int | Ty::Float | Ty::Float32 | Ty::Sized(_) | Ty::Bool | Ty::Char | Ty::Void => "",
@@ -2877,6 +2877,11 @@ impl Checker {
                             ),
                         );
                         self.fix_last(Place::Here, name, "else if");
+                    } else if name.len() > 1 && crate::types::unit_dimension(name).is_some() {
+                        self.push(
+                            "E1049",
+                            format!("Undefined name '{name}'. It is a unit: write '1.0 {name}', or 'x as {name}' to convert."),
+                        );
                     } else if matches!(name.as_str(), "let" | "var" | "const" | "val") {
                         self.push(
                             "E1049",

@@ -1,0 +1,13 @@
+// What a range is outside a 'for', an index or 'within': the list of its numbers.
+
+fn ostrin_range_to(first: Int, last: Int, by: Int) -> List<Int> {
+    mut out = List<Int>()
+    for i in first to last step by { out.push(i) }
+    out
+}
+
+fn ostrin_range_until(first: Int, end: Int, by: Int) -> List<Int> {
+    mut out = List<Int>()
+    for i in first until end step by { out.push(i) }
+    out
+}

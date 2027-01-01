@@ -631,13 +631,36 @@ fn compiler_checks_unsaved_stdin_source_for_editor_integrations() {
             "--file",
             "C:/workspace/unsaved.ostrin",
         ],
-        "fn main() -> Void {\n    print(\"ok\")\n}\n",
+        "fn main() -> Void {\n    print((1 to 3).map(fn(x) { x * x }))\n    for i in 0 until 2 { print(i) }\n}\n",
     );
-    assert!(valid.status.success(), "stderr: {}", stderr(&valid));
+    assert!(valid.status.success(), "stdout: {}", stdout(&valid));
     assert!(
         stdout(&valid).is_empty(),
         "JSON success should be silent: {}",
         stdout(&valid)
+    );
+
+    // A type of a module, which is not loaded, doesn't change what a range is.
+    let imported = run_stdin(
+        &[
+            "--stdin",
+            "--check",
+            "--json",
+            "--file",
+            "C:/workspace/unsaved.ostrin",
+        ],
+        "import geo\nfn f(s: geo.Shape) -> List<Int> {\n    1 to 3\n}\nfn main() -> Void { }\n",
+    );
+    assert_eq!(
+        stdout(&imported).lines().count(),
+        1,
+        "{}",
+        stdout(&imported)
+    );
+    assert!(
+        stdout(&imported).contains("geo.Shape"),
+        "{}",
+        stdout(&imported)
     );
 }
 
@@ -32677,6 +32700,11 @@ fn syntax_errors_say_where_and_what_to_write() {
             "The '{' at line 2, column 13 is not closed.",
         ),
         (
+            in_main("print(1.0 m to km)"),
+            "2:11",
+            "'km'. It is a unit: write '1.0 km', or 'x as km' to convert.",
+        ),
+        (
             in_main("m = [:]"),
             "2:10",
             "An empty map is 'Map<String, Int>()'",
@@ -32970,6 +32998,87 @@ fn numbers_round_with_methods() {
 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 [1, 3]
 7
+"#,
+    );
+}
+
+#[test]
+fn a_range_is_a_list_outside_a_loop() {
+    assert_every_emitter_agrees(
+        "a_range_is_a_list_outside_a_loop",
+        r#"import std.math
+record Grid {
+    cells: List<Int> = 0 until 3
+}
+trait Sized2 {
+    fn size(self) -> Int
+    fn all(self) -> List<Int> { (1 to self.size()).to_list() }
+}
+impl Sized2 for Grid { fn size(self) -> Int { self.cells.length() } }
+fn total(xs: List<Int>) -> Int { xs.sum() }
+fn squares(n: Int) -> List<Int> { (1 to n).map(fn(x) { x * x }) }
+fn first(n: Int) -> List<Int> { 0 until n }
+fn main() -> Void {
+    a = 1 to 4
+    print(a)
+    print(a.length())
+    print(squares(5))
+    print(total(0 until 5))
+    print(0 until 0)
+    print(10 to 1 step -3)
+    print(0 until 10 step 4)
+    print(5 to 1)
+    print((1 to 3).to_list().reversed())
+    print([1 to 2, 3 to 4])
+    print(Grid { }.all())
+    print(first(3).contains(2))
+    mut s = 0
+    for i in (1 to 3) { s += i }
+    for i in 1 to 3 { for j in i until 3 { s += j } }
+    print(s)
+    print(a[0])
+    xs = array([1.0, 2.0, 3.0, 4.0])
+    print(xs[1 until 3])
+    print(5.0 within 1.0 to 9.0)
+    print((1 to 20).filter(fn(n) { n % 7 == 0 }).map(fn(n) { "n${n}" }).join(" "))
+    print((1 to 6).windows(2).length())
+    print((1 to 10).fold(1, fn(x, y) { x * y }))
+}
+"#,
+        r#"[1, 2, 3, 4]
+4
+[1, 4, 9, 16, 25]
+10
+[]
+[10, 7, 4, 1]
+[0, 4, 8]
+[]
+[3, 2, 1]
+[[1, 2], [3, 4]]
+[1, 2, 3]
+true
+11
+1
+[2, 3]
+true
+n7 n14
+5
+3628800
+"#,
+    );
+}
+
+#[test]
+fn tasks_can_be_made_from_a_range() {
+    assert_every_emitter_agrees(
+        "tasks_can_be_made_from_a_range",
+        r#"fn work(n: Int) -> Int { (1 to n).map(fn(x) { x * x }).sum() }
+fn main() -> Void {
+    tasks = [10, 20, 30].map(fn(n) { spawn { work(n) } })
+    print(tasks.map(fn(t) { t.join() }))
+}
+"#,
+        r#"[385, 2870, 9455]
 "#,
     );
 }
