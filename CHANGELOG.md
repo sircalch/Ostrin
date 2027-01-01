@@ -13,6 +13,13 @@
 
 ### Language
 
+- A field that holds a function is called like a method: `tool.run(text)`, `self.handlers[kind].f(event)`. A method with the
+  same name comes first.
+- `mut items = []` and `mut best = None` take their type from what the program does with them later (`items.push(3)`), and
+  `[]` or `None` in a branch, a map, a comparison or the result of a function literal take it from what is around them. Native
+  programs refused them. A record such as `Op { f: fn(a, b) { a + b }, start: 0 }` infers its type from `start`, and a
+  generic record can have a `Map` of its own parameters (`record Cache<K: Hash + Eq, V>`).
+- Fixed in native programs: a map literal with functions in it kept them in memory.
 - `std.json` reads about ten times faster in native programs, and a large text no longer takes minutes in the interpreter.
   Values have `get`, `at`, `as_text`, `as_number`, `as_int`, `as_bool`, `as_list` and `is_null`, and can be compared;
   `json.object(map)`, `json.int_value` and `json.pretty` are new. An error says its line and column. Whole numbers keep all
@@ -459,7 +466,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 669-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 681-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

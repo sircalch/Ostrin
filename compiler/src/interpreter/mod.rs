@@ -4255,6 +4255,17 @@ impl Interpreter {
                 }
                 return self.call_user_function(&f, values, env.clone());
             }
+            // A field that holds a function is called like a method.
+            if let Value::Record(_, data) = &receiver {
+                let held = fields_get(&data.borrow(), method).cloned();
+                if let Some(held @ Value::Closure(..)) = held {
+                    let mut values = Vec::with_capacity(args.len());
+                    for a in args {
+                        values.push(self.eval_arg(a, env)?);
+                    }
+                    return self.call_callable(held, values, env);
+                }
+            }
             return Err(RuntimeError::Error(format!(
                 "no method '{method}' for type '{}'",
                 type_name_of(&receiver)
