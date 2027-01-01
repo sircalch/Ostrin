@@ -1365,6 +1365,7 @@ impl Emitter<'_> {
             "uint16_t" => Ty::Sized(IntKind::U16),
             "uint32_t" => Ty::Sized(IntKind::U32),
             "uint64_t" => Ty::Sized(IntKind::U64),
+            "ostrin_char" => Ty::Sized(IntKind::Char),
             "bool" => Ty::Bool,
             "const char*" => Ty::String,
             other => {
@@ -1767,6 +1768,9 @@ impl Emitter<'_> {
                         Ty::Sized(kind) if kind.is_signed() => {
                             return Ok(format!("ostrin_int_to_string({recv_code})"))
                         }
+                        Ty::Sized(IntKind::Char) => {
+                            return Ok(format!("ostrin_char_to_string({recv_code})"))
+                        }
                         Ty::Sized(_) => return Ok(format!("ostrin_uint_to_string({recv_code})")),
                         _ => {}
                     }
@@ -1957,6 +1961,7 @@ impl Emitter<'_> {
                         Ty::Sized(kind) if kind.is_signed() => {
                             Ok(format!("printf(\"%lld\\n\", (long long)({code}))"))
                         }
+                        Ty::Sized(IntKind::Char) => Ok(format!("ostrin_print_char({code})")),
                         Ty::Sized(_) => {
                             Ok(format!("printf(\"%llu\\n\", (unsigned long long)({code}))"))
                         }
@@ -2674,18 +2679,27 @@ impl Emitter<'_> {
                 let index = self.expr(&args[0].value)?;
                 Ok(format!("{name}_remove_at({recv_code}, {index})"))
             }
-            "join" if **elem == Ty::String && args.len() == 1 && e.ty == Ty::String => {
+            "join"
+                if matches!(**elem, Ty::String | Ty::Sized(IntKind::Char))
+                    && args.len() == 1
+                    && e.ty == Ty::String =>
+            {
                 if args[0].value.ty != Ty::String {
                     return Err(());
                 }
                 // The separator, and a list made for this call, are released after it.
                 let separator = self.expr(&args[0].value)?;
+                let join = if **elem == Ty::String {
+                    "ostrin_s_join"
+                } else {
+                    "ostrin_s_join_chars"
+                };
                 self.with_operands(
                     (recv, recv_code),
                     (&args[0].value, separator),
                     &Ty::String,
                     |list, separator| {
-                        format!("ostrin_s_join(({list})->items, ({list})->length, {separator})")
+                        format!("{join}(({list})->items, ({list})->length, {separator})")
                     },
                 )
             }
@@ -3341,8 +3355,7 @@ fn result_types(ty: &Ty) -> Bail<(Ty, Ty)> {
 pub fn own_type_key(ty: &Ty, c_type: impl FnOnce() -> Result<String, ()>) -> Option<String> {
     Some(match ty {
         Ty::Int | Ty::Float | Ty::Float32 | Ty::Bool | Ty::Sized(_) => ty.describe(),
-        // A letter is a text in C.
-        Ty::String | Ty::Char => "String".to_string(),
+        Ty::String => "String".to_string(),
         Ty::List(_) | Ty::Map(..) | Ty::Set(_) => c_type().ok()?.trim_end_matches('*').to_string(),
         Ty::Applied(name, _) if name == "Option" || name == "Result" => c_type().ok()?,
         _ => return None,

@@ -1,3 +1,6 @@
+/// The name of the type of a `Char` in a native program, where it is an integer. `ostrin_` names are for the compiler.
+pub const CODE_POINT_TYPE: &str = "ostrin_Char";
+
 /// Fixed-width integer types (`Int` is `Int64`, so it has no entry here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntKind {
@@ -8,6 +11,8 @@ pub enum IntKind {
     U16,
     U32,
     U64,
+    /// What a `Char` is in a native program: its code point.
+    Char,
 }
 
 impl IntKind {
@@ -20,6 +25,7 @@ impl IntKind {
             IntKind::U16 => "UInt16",
             IntKind::U32 => "UInt32",
             IntKind::U64 => "UInt64",
+            IntKind::Char => CODE_POINT_TYPE,
         }
     }
 
@@ -32,6 +38,7 @@ impl IntKind {
             "UInt16" => IntKind::U16,
             "UInt32" => IntKind::U32,
             "UInt64" => IntKind::U64,
+            CODE_POINT_TYPE => IntKind::Char,
             _ => return None,
         })
     }
@@ -68,6 +75,7 @@ impl IntKind {
             IntKind::U16 => u16::MAX as i128,
             IntKind::U32 => u32::MAX as i128,
             IntKind::U64 => u64::MAX as i128,
+            IntKind::Char => char::MAX as i128,
         }
     }
 
@@ -88,6 +96,7 @@ impl IntKind {
             IntKind::U16 => "uint16_t",
             IntKind::U32 => "uint32_t",
             IntKind::U64 => "uint64_t",
+            IntKind::Char => "ostrin_char",
         }
     }
 }

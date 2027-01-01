@@ -466,6 +466,9 @@ fn ostrin_char_is_ascii_letter(letter: Char) -> Bool {
 }
 
 fn ostrin_char_is_whitespace(letter: Char) -> Bool {
+    if letter < '\u{80}' {
+        return letter == ' ' or letter >= '\u{9}' and letter <= '\u{d}'
+    }
     letter.to_string().trim().is_empty()
 }
 

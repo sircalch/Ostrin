@@ -99,7 +99,7 @@ pub fn load_project(
             resolve_map: &resolve_map,
             alias_map: &alias_map,
             cache: &cache,
-            chars_as_strings: false,
+            chars_as_code_points: false,
             record_defaults: None,
         };
         for item in &module.items {
@@ -142,7 +142,7 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
             resolve_map: &resolve_map,
             alias_map: &alias_map,
             cache: &cache,
-            chars_as_strings: false,
+            chars_as_code_points: false,
             record_defaults: Some(&RecordDefaults {
                 fields: defaults,
                 filling: RefCell::new(Vec::new()),
@@ -598,27 +598,41 @@ struct RewriteCtx<'a> {
     resolve_map: &'a HashMap<String, String>,
     alias_map: &'a HashMap<String, Vec<String>>,
     cache: &'a HashMap<Vec<String>, Module>,
-    /// Turns every `Char` into a one-character `String` (see [`chars_as_strings`]).
-    chars_as_strings: bool,
+    /// Turns every `Char` literal into its code point (see [`chars_as_code_points`]).
+    chars_as_code_points: bool,
     /// Defaults to write into record literals (see [`fill_record_defaults`]).
     record_defaults: Option<&'a RecordDefaults>,
 }
 
-/// The native backend's view of `Char`: a one-character `String`. UTF-8 bytes order like code points and a string
-/// already prints, compares, hashes and lives in collections, so only the checker needs to tell the two apart. Call
-/// this on a program that has already been checked.
-pub fn chars_as_strings(items: &[Item]) -> Result<Vec<Item>, String> {
-    let resolve_map = HashMap::from([("Char".to_string(), "String".to_string())]);
+/// The native backend's view of `Char`: its code point, in a fixed-width integer of its own. It compares and lives in
+/// collections as the other integers do; only its text and its hash are special. Call this on a program that has
+/// already been checked, and check it again with `Checker::chars_as_code_points`.
+pub fn chars_as_code_points(items: &[Item]) -> Result<Vec<Item>, String> {
+    let resolve_map =
+        HashMap::from([("Char".to_string(), crate::ast::CODE_POINT_TYPE.to_string())]);
     let (alias_map, cache) = (HashMap::new(), HashMap::new());
     let ctx = RewriteCtx {
         resolve_map: &resolve_map,
         alias_map: &alias_map,
         cache: &cache,
-        chars_as_strings: true,
+        chars_as_code_points: true,
         record_defaults: None,
     };
     let mut lowered = items.to_vec();
     rewrite_merged(&mut lowered, &ctx)?;
+    for item in &mut lowered {
+        // The method `codepoint` goes through a text in `methods.ostrin`; here the letter is the number already.
+        if let Item::Function(f) = item {
+            if f.name == "ostrin_char_codepoint" {
+                let letter = Expr::Ident(f.params[0].name.clone());
+                let int = Expr::Ident("Int".to_string());
+                f.body = crate::ast::Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(Expr::As(Box::new(letter), Box::new(int)))),
+                };
+            }
+        }
+    }
     Ok(lowered)
 }
 
@@ -1057,7 +1071,7 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         Expr::Match(scrutinee, arms) => {
             rewrite_expr(scrutinee, ctx, bound)?;
             for arm in arms {
-                if ctx.chars_as_strings {
+                if ctx.chars_as_code_points {
                     rewrite_pattern(&mut arm.pattern, ctx)?;
                 }
                 let mut inner = bound.clone();
@@ -1078,12 +1092,12 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             Ok(())
         }
         Expr::CharLiteral(c) => {
-            if ctx.chars_as_strings {
+            if ctx.chars_as_code_points {
                 // Native strings end at a zero byte, so this one value would silently become the empty string.
                 if *c == '\0' {
                     return Err("the native backend cannot represent the NUL character; run the program with --run".to_string());
                 }
-                *expr = Expr::StringLiteral(c.to_string());
+                *expr = Expr::SizedIntLiteral(u32::from(*c).into(), IntKind::Char);
             }
             Ok(())
         }

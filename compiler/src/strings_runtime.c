@@ -320,27 +320,56 @@ static const char** ostrin_s_lines(const char* s, int64_t* out_n) {
     return items;
 }
 
-/* One string per Unicode code point: a first byte and the continuation bytes (10xxxxxx) that follow it. A string read
- * from a file may not be valid UTF-8, so both passes must cut it at exactly the same places. */
+/* One item per Unicode code point: a first byte and the continuation bytes (10xxxxxx) that follow it. A string read
+ * from a file may not be valid UTF-8, so it is cut only where a first byte starts. */
 static size_t ostrin_s_char_size(const char* p) {
     size_t n = 1;
     while (((unsigned char)p[n] & 0xC0) == 0x80) n++;
     return n;
 }
 
-static const char** ostrin_s_chars(const char* s, int64_t* out_n) {
-    int64_t count = 0;
-    for (const char* p = s; *p; p += ostrin_s_char_size(p)) count++;
-    const char** items = (const char**)ostrin_alloc(sizeof(char*) * (size_t)(count > 0 ? count : 1));
+/* The code point of the character at `p`, which has `n` bytes; U+FFFD for one that is not valid. */
+static ostrin_char ostrin_s_char_at_bytes(const char* p, size_t n) {
+    unsigned char first = (unsigned char)p[0];
+    if (n == 1 && first < 0x80) return first;
+    if (n < 2 || n > 4 || first < 0xC0) return 0xFFFD;
+    ostrin_char c = first & (0x7Fu >> n);
+    for (size_t i = 1; i < n; i++) c = (c << 6) | ((unsigned char)p[i] & 0x3F);
+    return c <= 0x10FFFF ? c : 0xFFFD;
+}
+
+static ostrin_char* ostrin_s_chars(const char* s, int64_t* out_n) {
+    size_t length = strlen(s);
+    ostrin_char* items = (ostrin_char*)ostrin_alloc(sizeof(ostrin_char) * (length > 0 ? length : 1));
     if (!items) OSTRIN_OOM();
-    int64_t i = 0;
+    int64_t count = 0;
     for (const char* p = s; *p; ) {
+        if ((unsigned char)*p < 0x80 && ((unsigned char)p[1] & 0xC0) != 0x80) {
+            items[count++] = (unsigned char)*p++;
+            continue;
+        }
         size_t n = ostrin_s_char_size(p);
-        items[i++] = ostrin_s_dup(p, n);
+        items[count++] = ostrin_s_char_at_bytes(p, n);
         p += n;
     }
     *out_n = count;
     return items;
+}
+
+static const char* ostrin_s_join_chars(const ostrin_char* items, int64_t n, const char* sep) {
+    size_t sl = strlen(sep), total = 1;
+    char text[5];
+    for (int64_t i = 0; i < n; i++) total += ostrin_char_utf8(items[i], text) + (i ? sl : 0);
+    char* r = (char*)ostrin_alloc(total);
+    if (!r) OSTRIN_OOM();
+    char* w = r;
+    for (int64_t i = 0; i < n; i++) {
+        if (i) { memcpy(w, sep, sl); w += sl; }
+        size_t l = ostrin_char_utf8(items[i], text);
+        memcpy(w, text, l); w += l;
+    }
+    *w = 0;
+    return r;
 }
 
 static const char* ostrin_s_join(const char** items, int64_t n, const char* sep) {
