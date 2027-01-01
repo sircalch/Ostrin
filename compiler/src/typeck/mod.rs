@@ -3396,7 +3396,8 @@ impl Checker {
                 result
             }
             Expr::Spawn(block) => {
-                let free = free_vars_in_block(block);
+                let free: std::collections::BTreeSet<String> =
+                    free_vars_in_block(block).into_iter().collect();
                 for name in &free {
                     if scope.get(name).is_some_and(|(ty, _)| self.carries_weak(ty)) {
                         self.push(

@@ -28,6 +28,8 @@
 - An `impl` can give methods to `Int`, `Float`, `Bool`, `Char`, `String` and the narrow numbers, and those of `List`, `Map`,
   `Set`, `Option` and `Result` also work in native programs and for given elements (`impl Show for List<Int>`). They were
   accepted, but calls to them failed. A name that the type already has is now an error.
+- The same program always gives the same C, with the three emitters: functions, types and temporaries no longer change
+  place from one run to the next, so a C compiler cache works and two builds can be compared.
 - Syntax errors say the file, line and column, name the symbols as they are written (`')'`, not `RParen`) and say what to
   write for common habits of other languages (`;`, `&&`, `!x`, `x++`, `0..3`, `c ? a : b`, tuples, commas between fields).
   For a bracket that is not closed they say where it is.
@@ -419,7 +421,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 633-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 634-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 

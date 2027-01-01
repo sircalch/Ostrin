@@ -32710,3 +32710,37 @@ fn syntax_errors_say_where_and_what_to_write() {
         assert!(message.contains(expected), "{source}\n{message}");
     }
 }
+
+/// The tables of the compiler have a different order in each run: none of that may reach the C.
+#[test]
+fn the_same_program_gives_the_same_c_every_time() {
+    let sources = [
+        "hash_builtin.ostrin",
+        "native_display.ostrin",
+        "native_generics.ostrin",
+        "json_library.ostrin",
+        "time_library.ostrin",
+        "concurrency.ostrin",
+    ];
+    for variables in [
+        &[][..],
+        &["OSTRIN_NO_IR_CODEGEN"][..],
+        &["OSTRIN_NO_IR_CODEGEN", "OSTRIN_NO_HIR_CODEGEN"][..],
+    ] {
+        for source in sources {
+            let emit = || {
+                let out = Command::new(env!("CARGO_BIN_EXE_ostrinc"))
+                    .args(["--emit-c", &example_path(source)])
+                    .envs(variables.iter().map(|variable| (variable, "1")))
+                    .output()
+                    .expect("run ostrinc");
+                assert!(out.status.success(), "{source}: {}", stderr(&out));
+                out.stdout
+            };
+            let first = emit();
+            for _ in 0..3 {
+                assert!(emit() == first, "{source} {variables:?}: the C changed");
+            }
+        }
+    }
+}

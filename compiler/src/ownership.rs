@@ -7,7 +7,7 @@
 //! final body use. More general CFG liveness remains deliberately unresolved.
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::ast::{Item, Type, UnaryOp};
 use crate::ir::{IrInstr, IrProgram, IrTerminator, ValueId};
@@ -125,7 +125,7 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
     };
 
     for function in &mut lowered.functions {
-        let mut definitions: HashMap<ValueId, (Ty, usize, usize)> = HashMap::new();
+        let mut definitions: BTreeMap<ValueId, (Ty, usize, usize)> = BTreeMap::new();
         let mut uses: HashMap<ValueId, Vec<UsePoint>> = HashMap::new();
         let mut opaque_values = HashSet::new();
         let mut borrowed_values = HashSet::new();
@@ -135,7 +135,7 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
         // block. Values read there are captured by the task environment, so
         // ownership must model the Spawn instruction as their transfer point
         // instead of treating the RegionReturn as an ordinary CFG use.
-        let mut region_captures: HashMap<usize, HashSet<ValueId>> = HashMap::new();
+        let mut region_captures: HashMap<usize, BTreeSet<ValueId>> = HashMap::new();
         let mut capture_sites: Vec<(usize, usize, ValueId)> = Vec::new();
         let mut spawn_sites = Vec::new();
         for parent in function.blocks.iter() {
@@ -146,9 +146,9 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
             }
         }
 
-        let mut region_blocks_by_root: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut region_blocks_by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         let mut region_definitions_by_root: HashMap<usize, HashSet<ValueId>> = HashMap::new();
-        let mut direct_captures_by_root: HashMap<usize, HashSet<ValueId>> = HashMap::new();
+        let mut direct_captures_by_root: HashMap<usize, BTreeSet<ValueId>> = HashMap::new();
         for (_, _, region) in &spawn_sites {
             if region_blocks_by_root.contains_key(region) {
                 continue;
@@ -162,7 +162,7 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
                 .flat_map(|block| block.instructions.iter().filter_map(defined_value))
                 .map(|(value, _)| value)
                 .collect();
-            let mut captured = HashSet::new();
+            let mut captured = BTreeSet::new();
             for region_id in &region_blocks {
                 let Some(region_block) = function.blocks.get(*region_id) else {
                     continue;
@@ -189,7 +189,7 @@ pub fn lower_linear(program: &IrProgram) -> (IrProgram, LoweringSummary) {
 
         let mut roots: Vec<_> = region_blocks_by_root.keys().copied().collect();
         roots.sort_by_key(|region| std::cmp::Reverse(*region));
-        let mut resolved_captures: HashMap<usize, HashSet<ValueId>> = HashMap::new();
+        let mut resolved_captures: HashMap<usize, BTreeSet<ValueId>> = HashMap::new();
         for region in roots {
             let region_blocks = region_blocks_by_root
                 .get(&region)
@@ -714,7 +714,7 @@ fn check_moves_impl(
 ) -> Vec<MoveViolation> {
     let mut violations = Vec::new();
     for function in &program.functions {
-        let mut definitions: HashMap<ValueId, Ty> = HashMap::new();
+        let mut definitions: BTreeMap<ValueId, Ty> = BTreeMap::new();
         for block in &function.blocks {
             for instruction in &block.instructions {
                 if let Some((value, ty)) = defined_value(instruction) {
@@ -933,7 +933,7 @@ fn check_moves_impl(
 
 fn record_move_violation(
     function: &str,
-    definitions: &HashMap<ValueId, Ty>,
+    definitions: &BTreeMap<ValueId, Ty>,
     moved: &HashMap<ValueId, (usize, usize)>,
     value: ValueId,
     use_block: usize,
@@ -1396,7 +1396,7 @@ fn alias_destination(instruction: &IrInstr) -> Option<(ValueId, Ty)> {
 /// retained again before returning from a function.
 fn is_fresh_array_mask_index(
     instruction: &IrInstr,
-    definitions: &HashMap<ValueId, (Ty, usize, usize)>,
+    definitions: &BTreeMap<ValueId, (Ty, usize, usize)>,
 ) -> bool {
     let IrInstr::Index {
         object, index, ty, ..
@@ -1442,7 +1442,7 @@ fn is_fresh_array_mask_index(
 }
 
 fn analyze_function(function: &crate::ir::IrFunction, report: &mut OwnershipReport) {
-    let mut definitions: HashMap<ValueId, Definition> = HashMap::new();
+    let mut definitions: BTreeMap<ValueId, Definition> = BTreeMap::new();
     let mut uses: HashMap<ValueId, Vec<UsePoint>> = HashMap::new();
     let mut opaque_values = HashSet::new();
 
