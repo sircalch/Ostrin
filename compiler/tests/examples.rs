@@ -31544,3 +31544,228 @@ false
 "#,
     );
 }
+
+#[test]
+fn an_impl_can_give_methods_to_built_in_types() {
+    assert_every_emitter_agrees(
+        "an_impl_can_give_methods_to_built_in_types_i2",
+        r#"trait Own { fn total(self) -> Int }
+impl Own for List<Int> { fn total(self) -> Int { self.fold(0, fn(a, b) { a + b }) } }
+fn twice<T: Own>(x: T) -> Int { x.total() * 2 }
+fn main() -> Void {
+    print([1, 2].total())
+    print(twice([1, 2]))
+}
+"#,
+        r#"3
+6
+"#,
+    );
+    assert_every_emitter_agrees(
+        "an_impl_can_give_methods_to_built_in_types_i3b",
+        r#"trait Show { fn show(self) -> String }
+impl Show for Int { fn show(self) -> String { "int ${self}" } }
+impl Show for String { fn show(self) -> String { "<" + self + ">" } }
+impl Show for Bool { fn show(self) -> String { if self { "yes" } else { "no" } } }
+impl Show for Float { fn show(self) -> String { "f" } }
+fn twice<T: Show>(x: T) -> String { x.show() + x.show() }
+fn main() -> Void {
+    print(3.show())
+    print("a".show())
+    print(true.show())
+    print(twice(4))
+    print(twice("b"))
+    print((1.5).show())
+}
+"#,
+        r#"int 3
+<a>
+yes
+int 4int 4
+<b><b>
+f
+"#,
+    );
+    assert_every_emitter_agrees(
+        "an_impl_can_give_methods_to_built_in_types_i4",
+        r#"trait Show { fn show(self) -> String }
+impl Show for Int { fn show(self) -> String { "i${self}" } }
+impl<T: Show> Show for List<T> { fn show(self) -> String { self.map(fn(x) { x.show() }).join(",") } }
+impl<T: Show> Show for Option<T> { fn show(self) -> String { match self {
+    Some(x) => x.show(),
+    None => "-",
+} } }
+fn main() -> Void {
+    print([1, 2].show())
+    print([[1], [2, 3]].show())
+    print(Some(3).show())
+    print([Some(1), None].show())
+}
+"#,
+        r#"i1,i2
+i1,i2,i3
+i3
+i1,-
+"#,
+    );
+    assert_every_emitter_agrees(
+        "an_impl_can_give_methods_to_built_in_types_i5",
+        r#"trait Size { fn size(self) -> Int }
+impl<K: Hash + Eq, V> Size for Map<K, V> { fn size(self) -> Int { self.count() } }
+impl<T: Hash + Eq> Size for Set<T> { fn size(self) -> Int { self.count() } }
+fn main() -> Void {
+    print(["a": 1].size())
+    print([1, 1].to_set().size())
+}
+"#,
+        r#"1
+1
+"#,
+    );
+    assert_every_emitter_agrees(
+        "an_impl_can_give_methods_to_built_in_types_i9",
+        r#"trait Name { fn name(self) -> String }
+trait Loud { fn loud(self) -> String
+ fn twice(self) -> String { self.loud() + self.loud() } }
+impl Loud for String { fn loud(self) -> String { self.to_upper() } }
+impl Loud for List<String> { fn loud(self) -> String { self.map(fn(s) { s.loud() }).join("+") } }
+impl<T> Name for List<T> { fn name(self) -> String { "list" } }
+impl Name for Option<String> { fn name(self) -> String { self.unwrap_or("none") } }
+impl Int {
+    fn plus(self, n: Int, m: Int = 1) -> Int { self + n + m }
+    fn same<U>(self, x: U) -> U { x }
+}
+impl UInt8 { fn up(self) -> UInt8 { self + 1u8 }
+ fn tag(self) -> String { "u8" } }
+impl Float32 { fn tag(self) -> String { "f32" } }
+fn all<T: Loud>(xs: List<T>) -> String { xs.map(fn(x) { x.twice() }).join(" ") }
+fn main() -> Void {
+    print("a".twice())
+    print(["a" + "b", "c"].loud())
+    print(["a" + "b", "c"].twice())
+    print(all(["x", "y" + "z"]))
+    print([1.5].name())
+    print(Some("q" + "r").name())
+    none: Option<String> = None
+    print(none.name())
+    print(3.plus(4))
+    print(3.plus(4, 5))
+    print(3.plus(m: 1, n: 2))
+    print(3.same("s" + "t"))
+    print(200u8.up())
+    print(200u8.tag())
+    half: Float32 = 0.5
+    print(half.tag())
+    mut t = 0
+    for i in 0 until 1000 { t = t.plus(i) }
+    print(t)
+}
+"#,
+        r#"AA
+AB+C
+AB+CAB+C
+XX YZYZ
+list
+qr
+none
+8
+12
+6
+st
+201
+u8
+f32
+500500
+"#,
+    );
+    assert_every_emitter_agrees(
+        "an_impl_can_give_methods_to_built_in_types_i10",
+        r#"impl<T> List<T> {
+    fn second(self) -> Option<T> { self.get(1) }
+    fn add_all(mut self, xs: List<T>) -> Void { for x in xs { self.push(x) } }
+}
+impl<T: Ord> Map<String, T> { fn best(self) -> String {
+    mut b = ""
+    for k in self.keys() { if b == "" or self.get(k).unwrap() > self.get(b).unwrap() { b = k } }
+    b
+} }
+fn main() -> Void {
+    mut l = ["a" + "b"]
+    l.add_all(["c" + "d"])
+    print(l.second())
+    print(["x": 1, "y": 3].best())
+}
+"#,
+        r#"Some(cd)
+y
+"#,
+    );
+}
+
+#[test]
+fn generic_methods_release_what_they_are_given() {
+    assert_every_emitter_agrees(
+        "generic_methods_release_what_they_are_given_rec2",
+        r#"record R { v: List<Int> }
+impl R { fn same<U>(self, x: U) -> U { x }
+ fn me<U>(self, x: U) -> R { self }
+ fn put<U>(self, x: U) -> List<U> { [x, x] } }
+fn mk() -> R { R { v: [1] } }
+fn main() -> Void {
+    print(mk().same("s" + "t"))
+    s = "a" + "b"
+    print(mk().same(s))
+    print(s)
+    print(mk().me(s).v)
+    r = mk()
+    q = r.me([1])
+    print(q.v)
+    print(mk().put(s + "!"))
+    print(mk().same([s]))
+}
+"#,
+        r#"st
+ab
+ab
+[1]
+[1]
+[ab!, ab!]
+[ab]
+"#,
+    );
+}
+
+#[test]
+fn an_impl_cannot_repeat_a_method_of_a_built_in_type() {
+    let file = temp_source(
+        "an_impl_cannot_repeat_a_method_of_a_built_in_type.ostrin",
+        r#"trait Show { fn show(self) -> String }
+trait Print { fn show(self) -> String }
+impl Show for List<Int> { fn show(self) -> String { "a" } }
+impl Print for List<String> { fn show(self) -> String { "b" } }
+impl String { fn trim(self) -> String { self } }
+trait A { fn label(self) -> String { "a" } }
+trait B { fn label(self) -> String { "b" } }
+impl A for Set<Int> { }
+impl B for Set<String> { }
+trait C { fn keys(self) -> String { "c" } }
+impl C for Map<Int, Int> { }
+impl Show for Int { fn show(self) -> String { "i" } }
+fn main() -> Void {
+    boxed: dyn Show = 3
+    print(boxed.show())
+}
+"#,
+    );
+    let out = run(&["--check", &file]);
+    let message = format!("{}{}", stdout(&out), stderr(&out));
+    for expected in [
+        "'List' already has a method 'show'",
+        "'String' already has a method 'trim'",
+        "'Set' already has a method 'label'",
+        "'Map' already has a method 'keys'",
+        "'Int' cannot be a 'dyn Show' yet",
+    ] {
+        assert!(message.contains(expected), "no {expected:?} in {message}");
+    }
+}

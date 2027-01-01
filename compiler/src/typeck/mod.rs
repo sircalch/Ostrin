@@ -465,6 +465,7 @@ impl Checker {
                 _ => {}
             }
         }
+        self.check_impls_of_built_in_types();
         for item in items {
             match item {
                 Item::Record(record) => {
@@ -567,6 +568,49 @@ impl Checker {
             self.dyn_sites,
             self.built_in_methods,
         )
+    }
+
+    /// A method of a built-in type must be new, and have one body for all its elements: a list does not know, when the
+    /// program runs, whether it is a `List<Int>`.
+    /// The defaults of its trait count as methods of the `impl`.
+    fn check_impls_of_built_in_types(&mut self) {
+        let mut given: HashSet<(String, String)> = HashSet::new();
+        for im in self.implementations.clone() {
+            if !is_core_method(&im.type_name, "to_string") {
+                continue;
+            }
+            let own = im
+                .methods
+                .iter()
+                .map(|method| (&method.name, method.span, &method.source_file));
+            let of_trait = im
+                .trait_name
+                .as_ref()
+                .and_then(|name| self.traits.get(name))
+                .cloned();
+            let defaults = of_trait
+                .iter()
+                .flat_map(|of| &of.methods)
+                .filter(|method| {
+                    method.default_body.is_some()
+                        && !im.methods.iter().any(|own| own.name == method.name)
+                })
+                .map(|method| (&method.name, im.span, &im.source_file));
+            for (name, span, file) in own.chain(defaults) {
+                let twice = !given.insert((im.type_name.clone(), name.clone()));
+                if twice || is_core_method(&im.type_name, name) {
+                    self.current_source_file = file.clone();
+                    self.current_span = Some(span);
+                    self.push(
+                        "E1054",
+                        format!(
+                            "'{}' already has a method '{name}': give this one another name.",
+                            im.type_name
+                        ),
+                    );
+                }
+            }
+        }
     }
 
     /// The default of a field must have the field's type, whether or not anything uses it.
@@ -2528,9 +2572,19 @@ impl Checker {
             return;
         };
         if matches!(actual, Ty::Dyn(_) | Ty::Unknown)
-            || self.type_satisfies_trait(&actual, trait_name)
+            || self.type_satisfies_trait(&actual, trait_name) && !is_plain_value(&actual)
             || !self.reported_nodes.insert(node)
         {
+            return;
+        }
+        if self.type_satisfies_trait(&actual, trait_name) {
+            self.push(
+                "E1041",
+                format!(
+                    "'{}' cannot be a 'dyn {trait_name}' yet: put it in a record that implements '{trait_name}'.",
+                    actual.describe()
+                ),
+            );
             return;
         }
         self.push(
@@ -7093,6 +7147,47 @@ fn built_in_signature(receiver: &Ty, method: &str) -> Option<(FnSig, HashMap<Str
     Some((sig, types))
 }
 
+/// Whether the values of a type are numbers, letters or texts.
+fn is_plain_value(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Int | Ty::Float | Ty::Float32 | Ty::Bool | Ty::Char | Ty::String | Ty::Sized(_)
+    )
+}
+
+/// The methods that the built-in type called `type_name` always has: an `impl` cannot change them.
+pub(crate) fn is_core_method(type_name: &str, method: &str) -> bool {
+    let names: &[&str] = match type_name {
+        "String" => STRING_METHOD_NAMES,
+        "List" => LIST_METHOD_NAMES,
+        "Map" => MAP_METHOD_NAMES,
+        "Set" => SET_METHOD_NAMES,
+        "Option" => &[
+            "is_some",
+            "is_none",
+            "unwrap",
+            "unwrap_or",
+            "ok_or",
+            "map",
+            "then",
+        ],
+        "Result" => &[
+            "is_ok",
+            "is_err",
+            "unwrap",
+            "unwrap_or",
+            "ok",
+            "map",
+            "map_err",
+            "then",
+        ],
+        "Int" | "Float" | "Float32" | "Bool" | "Char" | "Int8" | "Int16" | "Int32" | "UInt8"
+        | "UInt16" | "UInt32" | "UInt64" => &[],
+        _ => return false,
+    };
+    method == "to_string" || names.contains(&method)
+}
+
 fn collection_method_requires_mut(receiver_ty: &Ty, method: &str) -> bool {
     match receiver_ty {
         Ty::List(_) => matches!(
@@ -8250,8 +8345,12 @@ pub(crate) fn type_from_ty(ty: &Ty) -> Type {
     }
 }
 
-fn type_parts_for_impl_matching(ty: &Ty) -> Option<(String, Vec<Ty>)> {
+/// The name of a type and its arguments, as an `impl` writes them.
+pub(crate) fn type_parts_for_impl_matching(ty: &Ty) -> Option<(String, Vec<Ty>)> {
     match ty {
+        Ty::Int | Ty::Float | Ty::Float32 | Ty::Bool | Ty::Char | Ty::String | Ty::Sized(_) => {
+            Some((ty.describe(), Vec::new()))
+        }
         Ty::Named(name) => Some((name.clone(), Vec::new())),
         Ty::Applied(name, args) => Some((name.clone(), args.clone())),
         Ty::Quantity(dimension) => Some((

@@ -302,6 +302,9 @@ struct RuntimeImpl {
     trait_name: Option<String>,
     type_args: Vec<Type>,
     methods: Vec<Rc<FunctionDecl>>,
+    /// True for lists, maps, sets, options and results, whose values do not say what they hold. The checker makes sure
+    /// that no two of their methods have the same name.
+    of_built_in: bool,
 }
 
 pub struct ChannelState {
@@ -875,8 +878,11 @@ fn find_method(
     type_args: &[Type],
     method: &str,
 ) -> Option<Rc<FunctionDecl>> {
+    let applies = |implementation: &RuntimeImpl| {
+        implementation.of_built_in || applied_type_args_match(type_args, implementation)
+    };
     for implementation in implementations {
-        if !applied_type_args_match(type_args, implementation) {
+        if !applies(implementation) {
             continue;
         }
         if let Some(explicit) = implementation.methods.iter().find(|f| f.name == method) {
@@ -884,7 +890,7 @@ fn find_method(
         }
     }
     for implementation in implementations {
-        if !applied_type_args_match(type_args, implementation) {
+        if !applies(implementation) {
             continue;
         }
         let Some(trait_name) = &implementation.trait_name else {
@@ -977,6 +983,10 @@ impl Interpreter {
                         trait_name: im.trait_name.clone(),
                         type_args: im.type_args.clone(),
                         methods,
+                        of_built_in: matches!(
+                            im.type_name.as_str(),
+                            "List" | "Map" | "Set" | "Option" | "Result"
+                        ),
                     });
                 }
                 // Los 'import' ya se resolvieron y desazucararon al fusionar

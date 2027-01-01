@@ -2258,6 +2258,9 @@ struct Codegen<'a> {
     generic_method_instances: HashMap<(String, String), (Vec<CType>, CType)>,
     quantity_impls: Vec<&'a ImplDecl>,
     quantity_done: HashSet<String>,
+    /// The `impl`s of the other built-in types, and the ones registered already for a concrete type, by their place here.
+    built_in_impls: Vec<&'a ImplDecl>,
+    built_in_done: HashSet<(String, usize)>,
     /// The type-parameter substitution of the function body being generated.
     subst_stack: Vec<HashMap<String, CType>>,
     /// Trait name -> its default-bodied methods, as function declarations.
@@ -2839,12 +2842,66 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Registers the `impl`s that give `method` to the built-in type `ty`, and returns the key of the type in the tables
+    /// of methods. `None` when it has no such method.
+    fn ensure_built_in_method(
+        &mut self,
+        ty: &CType,
+        method: &str,
+    ) -> Result<Option<String>, String> {
+        if self.built_in_impls.is_empty() {
+            return Ok(None);
+        }
+        let names: &[&str] = match ty {
+            CType::Int => &["Int"],
+            CType::Float => &["Float"],
+            CType::Float32 => &["Float32"],
+            CType::Sized(kind) => &[kind.name()],
+            CType::Bool => &["Bool"],
+            CType::Str => &["String"],
+            CType::List(_) => &["List"],
+            CType::Map(..) => &["Map"],
+            CType::Set(_) => &["Set"],
+            CType::Option(_) => &["Option"],
+            CType::Result(..) => &["Result"],
+            _ => return Ok(None),
+        };
+        if crate::typeck::is_core_method(names[0], method) {
+            return Ok(None);
+        }
+        let key = mangle_ctype(ty);
+        let mut found = false;
+        for (index, im) in self.built_in_impls.clone().into_iter().enumerate() {
+            if !names.contains(&im.type_name.as_str()) {
+                continue;
+            }
+            if !self.impl_method_list(im).iter().any(|m| m.name == method) {
+                continue;
+            }
+            let generics: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
+            let declared = Type::Named(im.type_name.clone(), im.type_args.clone());
+            let mut binds = HashMap::new();
+            self.bind_type(&declared, ty, &generics, &mut binds, method)?;
+            if !map_type_with_subst(&declared, &self.named_types(), &binds)
+                .is_ok_and(|made| made == *ty)
+            {
+                continue;
+            }
+            found = true;
+            if self.built_in_done.insert((key.clone(), index)) {
+                binds.insert("Self".to_string(), ty.clone());
+                self.register_impl_methods(im, &key, ty, &binds, true);
+            }
+        }
+        Ok(found.then_some(key))
+    }
+
     /// A call to a method with its own type parameters: inferred from the
     /// argument types (and any explicit `<...>`), then monomorphized.
     fn gen_generic_method_call(
         &mut self,
         gm: GenericMethod<'a>,
-        obj_code: &str,
+        (obj, obj_code, obj_ty): (&Expr, &str, &CType),
         type_args: Option<&[Type]>,
         args: &[Arg],
     ) -> Result<(String, CType), String> {
@@ -2909,9 +2966,26 @@ impl<'a> Codegen<'a> {
             }
         };
         let coerced = self.coerce_args(&arg_codes, &arg_types, &param_types[1..])?;
-        let mut all = vec![obj_code.to_string()];
-        all.extend(coerced);
-        Ok((format!("{c_name}({})", all.join(", ")), return_type))
+        let mut owned = self.materialize_owned_call_args(args, &coerced, &arg_types);
+        let receiver = if owned_call_argument(obj, obj_ty) {
+            let temp = self.next_temp();
+            owned.temporaries.insert(
+                0,
+                (
+                    c_type_name(obj_ty),
+                    temp.clone(),
+                    obj_code.to_string(),
+                    obj_ty.clone(),
+                ),
+            );
+            temp
+        } else {
+            obj_code.to_string()
+        };
+        let mut all = vec![receiver];
+        all.extend(owned.codes.iter().cloned());
+        let call = format!("{c_name}({})", all.join(", "));
+        Ok(self.finish_owned_call(owned, call, return_type))
     }
 
     fn register_instance(&mut self, base: &str, args: &[CType]) -> Result<(), String> {
@@ -5159,8 +5233,14 @@ impl<'a> Codegen<'a> {
                     self.register_hir_expr_types(&arg.value);
                 }
             }
-            crate::hir::HirKind::MethodCall { recv, args, .. } => {
+            crate::hir::HirKind::MethodCall {
+                recv, method, args, ..
+            } => {
                 self.register_hir_expr_types(recv);
+                if let Some(receiver) = self.ty_to_ctype(&recv.ty) {
+                    // A problem is reported when the call itself is translated.
+                    let _ = self.ensure_built_in_method(&receiver, method);
+                }
                 for arg in args {
                     self.register_hir_expr_types(&arg.value);
                 }
@@ -8922,7 +9002,8 @@ impl<'a> Codegen<'a> {
                 )
             });
         }
-        if obj_ty == CType::Str && method_name != "to_string" {
+        let own_key = self.ensure_built_in_method(&obj_ty, method_name)?;
+        if obj_ty == CType::Str && method_name != "to_string" && own_key.is_none() {
             if owned_call_argument(obj, &obj_ty) {
                 // A fresh receiver (`pt(..).replace(..)`): every String method
                 // returns a new value, so the receiver is released after the call.
@@ -8986,14 +9067,14 @@ impl<'a> Codegen<'a> {
                 self.ensure_quantity_methods(dim);
                 Some(mangle_ctype(&obj_ty))
             }
-            _ => None,
+            _ => own_key,
         };
         match &obj_ty {
-            CType::Record(_) | CType::Enum(_) | CType::Quantity(_) => {
+            _ if type_key.is_some() => {
                 let record_name = &type_key.clone().expect("computed above");
                 let Some(method) = self.methods.get(record_name).and_then(|methods| methods.get(method_name)) else {
                     if let Some(gm) = self.generic_methods.get(record_name).and_then(|m| m.get(method_name)).cloned() {
-                        return self.gen_generic_method_call(gm, &obj_code, type_args, args);
+                        return self.gen_generic_method_call(gm, (obj, &obj_code, &obj_ty), type_args, args);
                     }
                     return Err(format!(
                         "record '{record_name}' has no method '{method_name}' the native backend can compile \
@@ -11032,6 +11113,15 @@ fn generate_impl(
             .copied()
             .collect(),
         quantity_done: HashSet::new(),
+        built_in_impls: impls
+            .iter()
+            .filter(|im| {
+                im.type_name != "Quantity"
+                    && crate::typeck::is_core_method(&im.type_name, "to_string")
+            })
+            .copied()
+            .collect(),
+        built_in_done: HashSet::new(),
         subst_stack: Vec::new(),
         trait_defaults: default_decls
             .iter()
@@ -11059,6 +11149,22 @@ fn generate_impl(
         ownership_active: false,
         native_threads,
     };
+    // A letter is a text here, so the two cannot have a method of the same name.
+    let mut of_text: HashSet<&str> = HashSet::new();
+    for im in codegen
+        .built_in_impls
+        .iter()
+        .filter(|im| im.type_name == "String")
+    {
+        for method in codegen.impl_method_list(im) {
+            if !of_text.insert(&method.name) {
+                return Err(format!(
+                    "native programs cannot have a method '{}' for both Char and String: give one of them another name",
+                    method.name
+                ));
+            }
+        }
+    }
     // A trait method is only ever object-safe here if `Self` never appears
     // anywhere but as the exact `self` receiver — see the field doc comment
     // on `trait_methods`. Generic traits/methods are skipped entirely (a
@@ -11693,8 +11799,8 @@ fn generate_impl(
         // (in `pending`) when the instance was registered.
         .filter(|info| match &info.self_ty {
             CType::Record(n) | CType::Enum(n) => !codegen.instance_info.contains_key(n),
-            CType::Quantity(_) => false,
-            _ => true,
+            // Those of the built-in types too, when they were first called.
+            _ => false,
         })
         .map(|info| {
             (

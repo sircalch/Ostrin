@@ -25,6 +25,10 @@
 - A record or enum declared with `Eq`, `Ord` or `Hash` can be given to a function with those bounds (`fn f<T: Ord>`). It
   needed an `impl`.
 - Native programs release the options, results and enums that a set holds.
+- An `impl` can give methods to `Int`, `Float`, `Bool`, `Char`, `String` and the narrow numbers, and those of `List`, `Map`,
+  `Set`, `Option` and `Result` also work in native programs and for given elements (`impl Show for List<Int>`). They were
+  accepted, but calls to them failed. A name that the type already has is now an error.
+- Native programs release the texts and lists given to a method with type parameters of its own.
 - A map literal of plain numbers fits a parameter with narrow ones: `total(["a": 7])` with a `Map<String, UInt8>`.
 - Native programs that start tasks in waves reuse their stacks: 50 waves of 1,000 paused tasks take a third of the time on
   Windows and a sixth on Linux. Only stacks that used little memory are kept, up to 4,096.
@@ -406,7 +410,7 @@ listed in `docs/CAPABILITY-MATRIX.md` and in `docs/releases/v0.3.0.md`.
 
 - Compose inferred effects through local calls, recursive call cycles and typed collection callbacks. Preserve symbolic callback effect variables through HIR and IR, and leave unknown calls open. Coverage counts distinct function-operation edges (`count_unit: distinct_function_operation_edges`), not source callsites. This remains an experimental inventory: a closed row is not a purity guarantee, and effect rows are not yet public function-type contracts.
 - Added opt-in `--require-closed-effects` so automated checks fail on type errors and unresolved, indirect or symbolic effect boundaries. A closed report allows known effects and does not assert purity.
-- The current working branch has a 368-example, 626-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
+- The current working branch has a 368-example, 629-integration-test repository state; this count is not the frozen v0.2.0 candidate baseline.
 
 ### Native dynamic traits
 
