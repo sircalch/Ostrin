@@ -44,12 +44,10 @@ const CONFIG = {
   julia: { kBig: 5, reps: 5 },
 };
 const TIMEOUT = 3_600_000;
-const env = { ...process.env, OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1" };
+// The time of a build is measured: it must not come from the cache of ostrinc.
+const env = { ...process.env, OSTRIN_NO_CACHE: "1", OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1" };
 
 import { reference } from "./kernel-reference.mjs";
-
-// The time of a build is measured: it must not come from the cache of ostrinc.
-process.env.OSTRIN_NO_CACHE = '1';
 
 function parseNumbers(stdout, kernel) {
   const line = stdout.split("\n").find((text) => text.startsWith(`RESULT ${kernel} `));
