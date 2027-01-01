@@ -33617,7 +33617,13 @@ fn sign(x: Int) -> String {
 fn pick(x: Int) -> Int {
     if x > 0 { return 1 } else { panic("neg") }
 }
+fn size(s: String) -> Int { s.length() }
+fn own(panic: fn(String) -> Int, flag: Bool) -> Int {
+    if flag { panic("abc") } else { 0 }
+}
+fn own_last(panic: fn(String) -> Int) -> Int { panic("four") }
 fn main() -> Void {
+    print(own(size, true) * 10 + own(size, false) + own_last(size))
     print(make(1).area() + make(2).area())
     print(need(Some("a"), "q") + need(Some("b"), "q"))
     print(need(Some([1, 2]), "q"))
@@ -33639,7 +33645,7 @@ fn main() -> Void {
     print(s.area())
 }
 "#,
-        "9\nab\n[1, 2]\n[2, 3]\np1qnegbig\n1\n[t0!, t2!, t3!]\n7\n2\n10\n",
+        "34\n9\nab\n[1, 2]\n[2, 3]\np1qnegbig\n1\n[t0!, t2!, t3!]\n7\n2\n10\n",
     );
 }
 

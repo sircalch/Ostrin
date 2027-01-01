@@ -78,6 +78,8 @@ pub struct TypedProgram {
     pub dyn_sites: HashMap<usize, Ty>,
     /// The callees `value.method` that run a function of `methods.ostrin`, by address.
     pub built_in_methods: HashSet<usize>,
+    /// The callees called `panic` that are values of the program, by address: these calls can return.
+    pub own_panics: HashSet<usize>,
 }
 
 /// A loop, for the checker.
@@ -160,6 +162,7 @@ pub struct Checker {
     collection_bound_diagnostics: HashSet<String>,
     /// The callees `value.method` that run a function of `methods.ostrin`, by address.
     built_in_methods: HashSet<usize>,
+    own_panics: HashSet<usize>,
     errors: Vec<TypeError>,
     /// The variables in scope that hold a function literal, with the address of its body.
     literal_functions: HashMap<String, usize>,
@@ -305,6 +308,7 @@ impl Checker {
             call_key_stack: Vec::new(),
             collection_bound_diagnostics: HashSet::new(),
             built_in_methods: HashSet::new(),
+            own_panics: HashSet::new(),
             errors: Vec::new(),
             literal_functions: HashMap::new(),
             literal_groups: HashMap::new(),
@@ -331,7 +335,7 @@ impl Checker {
         self,
         items: &[Item],
     ) -> (Vec<TypeError>, Vec<EditorBinding>, Vec<EditorExpression>) {
-        let (errors, bindings, expressions, _, _, _, _, _, _, _, _) = self.check_all(items);
+        let (errors, bindings, expressions, ..) = self.check_all(items);
         (errors, bindings, expressions)
     }
 
@@ -349,6 +353,7 @@ impl Checker {
             expected_types_by_node,
             dyn_sites,
             built_in_methods,
+            own_panics,
         ) = self.check_all(items);
         TypedProgram {
             errors,
@@ -360,6 +365,7 @@ impl Checker {
             expected_types_by_node,
             dyn_sites,
             built_in_methods,
+            own_panics,
         }
     }
 
@@ -377,6 +383,7 @@ impl Checker {
         HashMap<usize, CallSubst>,
         HashMap<usize, Ty>,
         HashMap<usize, Ty>,
+        HashSet<usize>,
         HashSet<usize>,
     ) {
         for item in items {
@@ -579,6 +586,7 @@ impl Checker {
             self.expected_types_by_node,
             self.dyn_sites,
             self.built_in_methods,
+            self.own_panics,
         )
     }
 
@@ -2662,7 +2670,11 @@ impl Checker {
     }
 
     fn never_ends(&self, block: &Block) -> bool {
-        never_ends(block, !self.functions.contains_key("panic"))
+        never_ends(
+            block,
+            !self.functions.contains_key("panic"),
+            &self.own_panics,
+        )
     }
 
     /// The type of a `match` whose arms give values of the types `found`. Without the arms that never end, which give none.
@@ -5202,6 +5214,10 @@ impl Checker {
         // A local binding (such as a function-typed parameter) shadows global functions and
         // built-ins of the same name; it is called through its value below.
         let shadowed = matches!(callee.unlocated(), Expr::Ident(name) if scope.contains_key(name));
+        if shadowed && matches!(callee.unlocated(), Expr::Ident(name) if name == "panic") {
+            self.own_panics
+                .insert(callee.unlocated() as *const Expr as usize);
+        }
         if let (Expr::Ident(name), false) = (callee.unlocated(), shadowed) {
             // A function the program declares wins over a built-in of the same name; `print` is the exception.
             if name == "print" || !self.functions.contains_key(name) {
@@ -7444,25 +7460,29 @@ fn cases_of(ty: &Ty) -> &'static str {
 }
 
 /// Whether nothing comes after `block`: it returns, leaves the turn of a loop or stops the program, so it gives no value.
-/// `panics` is false in a program with a function of its own called `panic`.
-pub(crate) fn never_ends(block: &Block, panics: bool) -> bool {
-    fn of_expr(e: &Expr, panics: bool) -> bool {
+/// `panics` is false in a program with a function of its own called `panic`, and `own` has the callees with that name that are local values.
+pub(crate) fn never_ends(block: &Block, panics: bool, own: &HashSet<usize>) -> bool {
+    fn of_expr(e: &Expr, panics: bool, own: &HashSet<usize>) -> bool {
         match e.unlocated() {
-            Expr::If(_, yes, Some(no)) => never_ends(yes, panics) && never_ends(no, panics),
-            Expr::Match(_, arms) => {
-                !arms.is_empty() && arms.iter().all(|arm| never_ends(&arm.body, panics))
+            Expr::If(_, yes, Some(no)) => {
+                never_ends(yes, panics, own) && never_ends(no, panics, own)
             }
-            Expr::Block(block) => never_ends(block, panics),
+            Expr::Match(_, arms) => {
+                !arms.is_empty() && arms.iter().all(|arm| never_ends(&arm.body, panics, own))
+            }
+            Expr::Block(block) => never_ends(block, panics, own),
             Expr::Call(callee, _) => {
-                panics && matches!(callee.unlocated(), Expr::Ident(name) if name == "panic")
+                panics
+                    && matches!(callee.unlocated(), Expr::Ident(name) if name == "panic")
+                    && !own.contains(&(callee.unlocated() as *const Expr as usize))
             }
             _ => false,
         }
     }
     match (&block.tail, block.stmts.last().map(|last| &last.stmt)) {
-        (Some(tail), _) => of_expr(tail, panics),
+        (Some(tail), _) => of_expr(tail, panics, own),
         (None, Some(Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue)) => true,
-        (None, Some(Stmt::Expr(e))) => of_expr(e, panics),
+        (None, Some(Stmt::Expr(e))) => of_expr(e, panics, own),
         _ => false,
     }
 }

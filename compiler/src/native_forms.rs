@@ -393,7 +393,7 @@ impl Pass<'_> {
 
     /// The `if` or `match` called `e`, when it gives a value and some of its `branches` never end: these get one too.
     fn with_all_values(&self, e: &Expr, branches: &[&Block]) -> Option<Expr> {
-        let never = |block: &Block| never_ends(block, self.panics);
+        let never = |block: &Block| never_ends(block, self.panics, &self.typed.own_panics);
         if !branches.iter().any(|block| never(block)) {
             return None;
         }
@@ -626,7 +626,8 @@ impl Rewrite for Pass<'_> {
     fn function(&self, f: &FunctionDecl) -> FunctionDecl {
         let body = self.block(&f.body);
         let gives = !matches!(&f.return_type, Type::Named(name, _) if name == "Void");
-        let lacks = never_ends(&f.body, self.panics) && !block_always_returns(&f.body);
+        let lacks = never_ends(&f.body, self.panics, &self.typed.own_panics)
+            && !block_always_returns(&f.body);
         FunctionDecl {
             body: match gives && lacks {
                 true => self.with_value(body, f.return_type.clone()),
