@@ -465,11 +465,9 @@ fn ostrin_char_is_ascii_letter(letter: Char) -> Bool {
     letter >= 'a' and letter <= 'z' or letter >= 'A' and letter <= 'Z'
 }
 
+// The characters that `trim` takes away: the vertical tab is not one of them.
 fn ostrin_char_is_whitespace(letter: Char) -> Bool {
-    if letter < '\u{80}' {
-        return letter == ' ' or letter >= '\u{9}' and letter <= '\u{d}'
-    }
-    letter.to_string().trim().is_empty()
+    letter == ' ' or letter >= '\u{9}' and letter <= '\u{d}' and letter != '\u{b}'
 }
 
 fn ostrin_int_abs(number: Int) -> Int {

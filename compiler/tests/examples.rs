@@ -31816,6 +31816,7 @@ fn main() -> Void {
         m.set(c, l) }
     print(m)
     print("aab".chars().to_set().count())
+    for c in "\u{8}\t\n\u{b}\u{c}\r\u{e} a\u{7f}\u{85}\u{a0}".chars() { print("${c.codepoint()} ${c.is_whitespace()}") }
 }
 "#,
         r#"casbcx,cñsp,sq
@@ -31841,6 +31842,18 @@ true
 Some(2)
 [a: [a, a], b: [b], c: [c]]
 2
+8 false
+9 true
+10 true
+11 false
+12 true
+13 true
+14 false
+32 true
+97 false
+127 false
+133 false
+160 false
 "#,
     );
     assert_every_emitter_agrees(
