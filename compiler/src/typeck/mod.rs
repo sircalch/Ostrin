@@ -446,7 +446,6 @@ impl Checker {
                     self.traits.insert(t.name.clone(), t.clone());
                 }
                 Item::Impl(im) => {
-                    self.check_impl_of_built_in(im);
                     self.implementations.push(im.clone());
                     if let Some(trait_name) = &im.trait_name {
                         if !self
@@ -466,6 +465,7 @@ impl Checker {
                 _ => {}
             }
         }
+        self.check_impls_of_built_in_types();
         for item in items {
             match item {
                 Item::Record(record) => {
@@ -572,27 +572,43 @@ impl Checker {
 
     /// A method of a built-in type must be new, and have one body for all its elements: a list does not know, when the
     /// program runs, whether it is a `List<Int>`.
-    fn check_impl_of_built_in(&mut self, new: &ImplDecl) {
-        for method in &new.methods {
-            let holds_others = matches!(
-                new.type_name.as_str(),
-                "List" | "Map" | "Set" | "Option" | "Result"
-            );
-            let twice = holds_others
-                && self.implementations.iter().any(|other| {
-                    other.type_name == new.type_name
-                        && other.methods.iter().any(|given| given.name == method.name)
-                });
-            if twice || is_core_method(&new.type_name, &method.name) {
-                self.current_source_file = method.source_file.clone();
-                self.current_span = Some(method.span);
-                self.push(
-                    "E1054",
-                    format!(
-                        "'{}' already has a method '{}': give this one another name.",
-                        new.type_name, method.name
-                    ),
-                );
+    /// The defaults of its trait count as methods of the `impl`.
+    fn check_impls_of_built_in_types(&mut self) {
+        let mut given: HashSet<(String, String)> = HashSet::new();
+        for im in self.implementations.clone() {
+            if !is_core_method(&im.type_name, "to_string") {
+                continue;
+            }
+            let own = im
+                .methods
+                .iter()
+                .map(|method| (&method.name, method.span, &method.source_file));
+            let of_trait = im
+                .trait_name
+                .as_ref()
+                .and_then(|name| self.traits.get(name))
+                .cloned();
+            let defaults = of_trait
+                .iter()
+                .flat_map(|of| &of.methods)
+                .filter(|method| {
+                    method.default_body.is_some()
+                        && !im.methods.iter().any(|own| own.name == method.name)
+                })
+                .map(|method| (&method.name, im.span, &im.source_file));
+            for (name, span, file) in own.chain(defaults) {
+                let twice = !given.insert((im.type_name.clone(), name.clone()));
+                if twice || is_core_method(&im.type_name, name) {
+                    self.current_source_file = file.clone();
+                    self.current_span = Some(span);
+                    self.push(
+                        "E1054",
+                        format!(
+                            "'{}' already has a method '{name}': give this one another name.",
+                            im.type_name
+                        ),
+                    );
+                }
             }
         }
     }

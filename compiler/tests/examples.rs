@@ -31744,6 +31744,12 @@ trait Print { fn show(self) -> String }
 impl Show for List<Int> { fn show(self) -> String { "a" } }
 impl Print for List<String> { fn show(self) -> String { "b" } }
 impl String { fn trim(self) -> String { self } }
+trait A { fn label(self) -> String { "a" } }
+trait B { fn label(self) -> String { "b" } }
+impl A for Set<Int> { }
+impl B for Set<String> { }
+trait C { fn keys(self) -> String { "c" } }
+impl C for Map<Int, Int> { }
 impl Show for Int { fn show(self) -> String { "i" } }
 fn main() -> Void {
     boxed: dyn Show = 3
@@ -31756,6 +31762,8 @@ fn main() -> Void {
     for expected in [
         "'List' already has a method 'show'",
         "'String' already has a method 'trim'",
+        "'Set' already has a method 'label'",
+        "'Map' already has a method 'keys'",
         "'Int' cannot be a 'dyn Show' yet",
     ] {
         assert!(message.contains(expected), "no {expected:?} in {message}");
