@@ -121,6 +121,12 @@ fn ostrin_set_clear<T: Hash + Eq>(set: Set<T>) -> Void {
     }
 }
 
+fn ostrin_list_to_list<T>(items: List<T>) -> List<T> {
+    mut out = List<T>()
+    for item in items { out.push(item) }
+    out
+}
+
 fn ostrin_list_take<T>(items: List<T>, count: Int) -> List<T> {
     mut out = List<T>()
     mut i = 0

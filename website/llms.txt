@@ -27,7 +27,8 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - The last expression of a block is its value; `return` is only needed to leave early.
 - `if` and `match` are expressions. Conditions must be `Bool`; use `and`, `or`, `not`.
 - There is no `null` and there are no exceptions: use `Option<T>` and `Result<T, E>`. `try` passes an error on.
-- `0 until n` leaves out `n`; `0 to n` includes it.
+- `0 until n` leaves out `n`; `0 to n` includes it; `0 to n step 2` skips. Outside a `for` a range is a `List<Int>`:
+  `(1 to n).map(fn(x) { x * x }).sum()`.
 - `Int` and `Float` do not mix on their own: write `n as Float`. `as` converts everything to its left, so use
   parentheses after another operand: `1.0 + (n as Float)`. Integer overflow stops the program.
 - Text joins with text only: use `"${value}"` or `value.to_string()`.
@@ -282,7 +283,7 @@ Output:
 
 ## Units
 
-A number followed by a unit is a quantity. Adding a length to a time is a compile error.
+A number followed by a unit is a quantity. Adding a length to a time is a compile error. `v as km/h` converts.
 
 ```ostrin
 fn speed(distance: Quantity<Length>, time: Quantity<Time>) -> Quantity<Length / Time> {

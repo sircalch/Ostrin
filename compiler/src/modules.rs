@@ -98,6 +98,7 @@ pub fn load_project(
     }
 
     let mut merged = Vec::new();
+    let range_lists = Cell::new(false);
     let paths: Vec<Vec<String>> = cache.keys().cloned().collect();
     for module_path in paths {
         let (resolve_map, alias_map) = build_resolution_maps(&module_path, &cache)
@@ -109,6 +110,7 @@ pub fn load_project(
             cache: &cache,
             chars_as_code_points: false,
             record_defaults: None,
+            range_lists: &range_lists,
         };
         for item in &module.items {
             let mut item = item.clone();
@@ -119,9 +121,27 @@ pub fn load_project(
             }
         }
     }
+    if range_lists.get() {
+        merged.extend(range_functions());
+    }
     fill_record_defaults(&mut merged).map_err(|e| vec![ModuleDiagnostic::message(e)])?;
     crate::enum_order::write_comparisons(&mut merged);
     Ok(merged)
+}
+
+/// The functions that make the list of a range.
+fn range_functions() -> Vec<Item> {
+    let tokens = crate::lexer::Lexer::new(include_str!("ranges.ostrin"))
+        .tokenize()
+        .expect("ranges.ostrin has no lexical errors");
+    let (mut items, errors) = crate::parser::Parser::new(tokens).parse_program();
+    assert!(errors.is_empty(), "ranges.ostrin has errors: {errors:?}");
+    for item in &mut items {
+        if let Item::Function(f) = item {
+            f.source_file = Some("<ranges>".to_string());
+        }
+    }
+    items
 }
 
 /// Writes the default of every field a record literal leaves out into the literal, so the checker, the
@@ -151,6 +171,7 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
             alias_map: &alias_map,
             cache: &cache,
             chars_as_code_points: false,
+            range_lists: &Cell::new(false),
             record_defaults: Some(&RecordDefaults {
                 fields: defaults,
                 filling: RefCell::new(Vec::new()),
@@ -610,6 +631,8 @@ struct RewriteCtx<'a> {
     chars_as_code_points: bool,
     /// Defaults to write into record literals (see [`fill_record_defaults`]).
     record_defaults: Option<&'a RecordDefaults>,
+    /// Set when the program uses a range as a list.
+    range_lists: &'a Cell<bool>,
 }
 
 /// The native backend's view of `Char`: its code point, in a fixed-width integer of its own. It compares and lives in
@@ -625,6 +648,7 @@ pub fn chars_as_code_points(items: &[Item]) -> Result<Vec<Item>, String> {
         cache: &cache,
         chars_as_code_points: true,
         record_defaults: None,
+        range_lists: &Cell::new(false),
     };
     let mut lowered = items.to_vec();
     rewrite_merged(&mut lowered, &ctx)?;
@@ -872,7 +896,7 @@ fn rewrite_stmt(
             iter,
             body,
         } => {
-            rewrite_expr(iter, ctx, bound)?;
+            rewrite_range(iter, ctx, bound)?;
             let mut inner = bound.clone();
             inner.insert(pattern.clone());
             rewrite_block(body, ctx, &inner)
@@ -913,6 +937,24 @@ fn generic_constructor(expr: &Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -
         type_args.clone(),
         fields,
     ))
+}
+
+/// What a `for` goes over, an index or the limits of `within`: a range there stays one.
+fn rewrite_range(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> Result<(), String> {
+    match expr {
+        Expr::Located(inner, _) if matches!(inner.unlocated(), Expr::Range(..)) => {
+            rewrite_range(inner, ctx, bound)
+        }
+        Expr::Range(first, _, end, step) => {
+            rewrite_expr(first, ctx, bound)?;
+            rewrite_expr(end, ctx, bound)?;
+            match step {
+                Some(step) => rewrite_expr(step, ctx, bound),
+                None => Ok(()),
+            }
+        }
+        _ => rewrite_expr(expr, ctx, bound),
+    }
 }
 
 fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> Result<(), String> {
@@ -972,12 +1014,25 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
             rewrite_expr(l, ctx, bound)?;
             rewrite_expr(r, ctx, bound)
         }
-        Expr::Range(s, _, e, step) => {
-            rewrite_expr(s, ctx, bound)?;
-            rewrite_expr(e, ctx, bound)?;
-            if let Some(st) = step {
-                rewrite_expr(st, ctx, bound)?;
+        // `xs = 1 to 4` and `(1 to n).map(f)`: the list of the numbers.
+        Expr::Range(first, kind, end, step) => {
+            rewrite_expr(first, ctx, bound)?;
+            rewrite_expr(end, ctx, bound)?;
+            if let Some(step) = step {
+                rewrite_expr(step, ctx, bound)?;
             }
+            let name = match kind {
+                RangeKind::To => "ostrin_range_to",
+                RangeKind::Until => "ostrin_range_until",
+            };
+            let take = |e: &mut Expr| std::mem::replace(e, Expr::IntLiteral(1));
+            let args = [take(first), take(end)]
+                .into_iter()
+                .chain([step.as_mut().map_or(Expr::IntLiteral(1), |step| take(step))])
+                .map(Arg::Positional)
+                .collect();
+            *expr = Expr::Call(Box::new(Expr::Ident(name.to_string())), args);
+            ctx.range_lists.set(true);
             Ok(())
         }
         Expr::Call(callee, args) => {
@@ -1006,7 +1061,7 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         }
         Expr::Index(obj, idx) => {
             rewrite_expr(obj, ctx, bound)?;
-            rewrite_expr(idx, ctx, bound)
+            rewrite_range(idx, ctx, bound)
         }
         Expr::If(cond, then_b, else_b) => {
             rewrite_expr(cond, ctx, bound)?;
@@ -1051,7 +1106,7 @@ fn rewrite_expr(expr: &mut Expr, ctx: &RewriteCtx, bound: &HashSet<String>) -> R
         }
         Expr::Within(a, r) => {
             rewrite_expr(a, ctx, bound)?;
-            rewrite_expr(r, ctx, bound)
+            rewrite_range(r, ctx, bound)
         }
         Expr::Approximately(a, b, t) => {
             rewrite_expr(a, ctx, bound)?;
