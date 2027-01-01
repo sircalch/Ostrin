@@ -493,11 +493,6 @@ impl Checker {
             }
         }
         for item in items {
-            if let Item::Trait(trait_decl) = item {
-                self.check_trait_defaults(trait_decl);
-            }
-        }
-        for item in items {
             if let Item::Impl(im) = item {
                 self.validate_impl(im);
             }
@@ -519,6 +514,11 @@ impl Checker {
                         generics: f.generics.clone(),
                     },
                 );
+            }
+        }
+        for item in items {
+            if let Item::Trait(trait_decl) = item {
+                self.check_trait_defaults(trait_decl);
             }
         }
         for item in items {
@@ -922,7 +922,7 @@ impl Checker {
                 return_type: method.return_type.clone(),
                 body: body.clone(),
                 span: Span::default(),
-                source_file: None,
+                source_file: trait_decl.source_file.clone(),
             };
             self.check_function_with_body(&function, &extra_bounds, body);
             self.checked_copies.push(function);

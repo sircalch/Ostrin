@@ -1,5 +1,7 @@
 # Ostrin — estado del proyecto y plan de avance
 
+*Actualización 2026-12-31 (12): los métodos por defecto de un trait pueden llamar a funciones del programa; `Config { }` con todos sus valores por defecto; `x.round()`, `floor`, `ceil` y `sqrt` como métodos. Cuentas: 369 ejemplos, 640 pruebas de integración.*
+
 *Actualización 2026-12-31 (11): un programa nativo que no cambió no se vuelve a compilar (`json_library`: de 1,1 s a 0,09 s). Cuentas: 369 ejemplos, 635 pruebas de integración y 43 unitarias.*
 
 *Actualización 2026-12-31 (10): el mismo programa genera siempre el mismo C, con los tres generadores (antes cambiaba en 237 de 304 ejemplos). Cuentas: 369 ejemplos, 634 pruebas de integración.*
@@ -734,7 +736,7 @@ mantiene pendiente cualquier PR upstream.
 
 ```powershell
 cd compiler
-    cargo test                                   # 6 diferenciales + 635 de integración + 43 unitarias
+    cargo test                                   # 6 diferenciales + 640 de integración + 43 unitarias
 cargo run -- --run ..\examples\physics.ostrin
 cargo run -- --compile ..\examples\collections.ostrin
 cd ..
