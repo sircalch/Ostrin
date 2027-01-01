@@ -1347,7 +1347,8 @@ fn check_stdin(source_file: &str, json: bool) -> ExitCode {
         }
     };
 
-    let (items, parse_errors) = parser::Parser::new(tokens).parse_program();
+    let (mut items, parse_errors) = parser::Parser::new(tokens).parse_program();
+    modules::lower_ranges(&mut items);
     for error in &parse_errors {
         if json {
             emit_json_diagnostic(

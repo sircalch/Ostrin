@@ -111,6 +111,7 @@ pub fn load_project(
             chars_as_code_points: false,
             record_defaults: None,
             range_lists: &range_lists,
+            without_modules: false,
         };
         for item in &module.items {
             let mut item = item.clone();
@@ -127,6 +128,28 @@ pub fn load_project(
     fill_record_defaults(&mut merged).map_err(|e| vec![ModuleDiagnostic::message(e)])?;
     crate::enum_order::write_comparisons(&mut merged);
     Ok(merged)
+}
+
+/// Gives the source of an editor, checked on its own, the lists of its ranges. Its modules are not loaded, so a name
+/// that only they explain stays as it is: the checker reports it.
+pub fn lower_ranges(items: &mut Vec<Item>) {
+    let (resolve_map, alias_map, cache) = (HashMap::new(), HashMap::new(), BTreeMap::new());
+    let range_lists = Cell::new(false);
+    let ctx = RewriteCtx {
+        resolve_map: &resolve_map,
+        alias_map: &alias_map,
+        cache: &cache,
+        chars_as_code_points: false,
+        record_defaults: None,
+        range_lists: &range_lists,
+        without_modules: true,
+    };
+    for item in items.iter_mut() {
+        let _ = rewrite_merged(std::slice::from_mut(item), &ctx);
+    }
+    if range_lists.get() {
+        items.extend(range_functions());
+    }
 }
 
 /// The functions that make the list of a range.
@@ -172,6 +195,7 @@ fn fill_record_defaults(items: &mut [Item]) -> Result<(), String> {
             cache: &cache,
             chars_as_code_points: false,
             range_lists: &Cell::new(false),
+            without_modules: false,
             record_defaults: Some(&RecordDefaults {
                 fields: defaults,
                 filling: RefCell::new(Vec::new()),
@@ -633,6 +657,8 @@ struct RewriteCtx<'a> {
     record_defaults: Option<&'a RecordDefaults>,
     /// Set when the program uses a range as a list.
     range_lists: &'a Cell<bool>,
+    /// The source of an editor, without its modules: a name that they explain stays as it is.
+    without_modules: bool,
 }
 
 /// The native backend's view of `Char`: its code point, in a fixed-width integer of its own. It compares and lives in
@@ -649,6 +675,7 @@ pub fn chars_as_code_points(items: &[Item]) -> Result<Vec<Item>, String> {
         chars_as_code_points: true,
         record_defaults: None,
         range_lists: &Cell::new(false),
+        without_modules: false,
     };
     let mut lowered = items.to_vec();
     rewrite_merged(&mut lowered, &ctx)?;
@@ -698,6 +725,9 @@ impl RewriteCtx<'_> {
             *name = resolved.clone();
         } else if let Some((alias, member)) = name.split_once('.').filter(|_| !name.contains("::"))
         {
+            if self.without_modules {
+                return Ok(());
+            }
             let Some(target) = self.alias_map.get(alias) else {
                 return Err(format!(
                     "Error OSTRIN-E1049\n'{name}' names a module '{alias}' that this file does not import."
