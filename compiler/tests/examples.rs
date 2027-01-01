@@ -31002,3 +31002,31 @@ fn a_function_literal_with_two_types_explains_itself() {
     assert!(message.contains("parameter 'x'"), "{message}");
     assert!(message.contains("fn(Float) -> Float"), "{message}");
 }
+
+/// The stacks of a wave of tasks serve the next one, also after tasks that used a lot of theirs.
+#[test]
+fn waves_of_paused_tasks_reuse_their_stacks() {
+    assert_every_emitter_agrees(
+        "waves_of_paused_tasks_reuse_their_stacks",
+        r#"fn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }
+fn wave(n: Int, depth: Int) -> Int {
+    c = channel<Int>()
+    mut tasks = List<Task<Int>>()
+    for i in 0 until n { tasks.push(spawn { c.receive().unwrap_or(0) + deep(depth) }) }
+    sender = spawn {
+        for i in 0 until n { c.send(1) }
+        1
+    }
+    mut total = 0
+    for t in tasks { total = total + t.join() }
+    total + sender.join()
+}
+fn main() -> Void {
+    for k in 0 until 3 { print(wave(300, 5)) }
+    print(wave(100, 3000))
+    print(wave(300, 5))
+}
+"#,
+        "1801\n1801\n1801\n300101\n1801\n",
+    );
+}

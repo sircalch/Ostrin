@@ -167,6 +167,7 @@ extern void ostrin_k32_switch(void*) __asm__("SwitchToFiber");
 extern void ostrin_k32_delete_fiber(void*) __asm__("DeleteFiber");
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #if defined(__APPLE__)
 #define OSTRIN_ASM_NAME(name) "_" name
 #else
@@ -217,7 +218,11 @@ __asm__(
 
 /* Only the pages that a stack uses take memory. */
 #define OSTRIN_FIBER_STACK ((size_t)8 << 20)
+/* The stacks that are kept for the next tasks. Making one and giving it back costs much more than using it again, so a
+   program that starts tasks in waves keeps many; but beyond the first ones, only those that used little memory. */
 #define OSTRIN_FIBER_SPARE 64
+#define OSTRIN_FIBER_SPARE_SMALL 4096
+#define OSTRIN_FIBER_SMALL ((size_t)64 << 10)
 
 /* A place in the queue of what a task waits for. */
 typedef struct {
@@ -242,6 +247,9 @@ typedef struct OstrinFiber {
     void* argument;
     bool cancellable;
     bool finished;
+#if defined(_WIN64)
+    bool used_much;
+#endif
     OstrinWait wait;
     struct OstrinFiber* resumer;
     struct OstrinFiber* next;
@@ -296,6 +304,16 @@ static void ostrin_fiber_main(void) {
         ostrin_held = NULL;
         (void)self->poll(self->task);
         self->finished = true;
+#if defined(_WIN64)
+#if defined(__x86_64__)
+        /* The system moves the limit of a stack down as the stack grows. */
+        uintptr_t limit;
+        __asm__ volatile("movq %%gs:0x10, %0" : "=r"(limit));
+        self->used_much = (uintptr_t)&limit - limit > OSTRIN_FIBER_SMALL;
+#else
+        self->used_much = true;
+#endif
+#endif
         ostrin_fiber_switch(self, self->resumer);
     }
 }
@@ -356,10 +374,30 @@ static OstrinFiber* ostrin_fiber_take(void) {
     return fiber;
 }
 
+static bool ostrin_fiber_used_much(OstrinFiber* fiber) {
+#if defined(_WIN64)
+    return fiber->used_much;
+#else
+    /* Whether the memory right below the small part of the stack was ever used. */
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    unsigned char used[16];
+    size_t count = OSTRIN_FIBER_SMALL / page;
+    if (count == 0) count = 1;
+    if (count > sizeof used) count = sizeof used;
+    char* from = (char*)fiber->stack + fiber->stack_size - OSTRIN_FIBER_SMALL - count * page;
+    if (mincore((void*)from, count * page, (void*)used) != 0) return true;
+    for (size_t i = 0; i < count; i++) {
+        if (used[i] & 1) return true;
+    }
+    return false;
+#endif
+}
+
 static void ostrin_fiber_give(OstrinFiber* fiber) {
     fiber->task = NULL;
     fiber->ready = NULL;
-    if (ostrin_spare_count < OSTRIN_FIBER_SPARE) {
+    if (ostrin_spare_count < OSTRIN_FIBER_SPARE
+        || (ostrin_spare_count < OSTRIN_FIBER_SPARE_SMALL && !ostrin_fiber_used_much(fiber))) {
         fiber->next = ostrin_spare_fibers;
         ostrin_spare_fibers = fiber;
         ostrin_spare_count++;
