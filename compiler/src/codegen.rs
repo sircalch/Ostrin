@@ -441,6 +441,11 @@ struct SavedOwnedContext {
     owned_context_depth: usize,
 }
 
+thread_local! {
+    /// A parameter of a function literal of the function being generated whose type nothing tells.
+    static GUESSED_PARAMETER: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
 struct CaptureFrame {
     outer: Vec<HashMap<String, CType>>,
     captures: Vec<(String, CType)>,
@@ -3779,6 +3784,9 @@ impl<'a> Codegen<'a> {
             Some(p) => p,
             None => match self.node_types.and_then(|n| n.get(&(expr as *const Expr as usize))).cloned() {
                 Some(Ty::Fn(p, _)) if p.len() == names.len() => {
+                    if let Some(open) = p.iter().position(crate::types::ty_contains_unknown) {
+                        GUESSED_PARAMETER.set(Some(names[open].clone()));
+                    }
                     p.iter().map(|t| self.ty_to_ctype(t)).collect::<Option<Vec<_>>>().ok_or("cannot determine the parameter types of this function value")?
                 }
                 _ => return Err("cannot determine the parameter types of this function value (add type annotations)".to_string()),
@@ -4156,6 +4164,7 @@ impl<'a> Codegen<'a> {
         subst: &HashMap<String, CType>,
         out: &mut String,
     ) -> Result<(), String> {
+        GUESSED_PARAMETER.set(None);
         self.compare_enabled = true;
         self.push_scope();
         self.owned_locals.clear();
@@ -10701,6 +10710,23 @@ pub fn generate_with_options(
 /// native differential tests retain their ordering contract; callers that
 /// explicitly request native execution can opt into OS threads.
 pub fn generate_with_native_options(
+    items: &[Item],
+    typed: &crate::typeck::TypedProgram,
+    leak_check: bool,
+    native_threads: bool,
+) -> Result<(String, NativeTypeReport), String> {
+    GUESSED_PARAMETER.set(None);
+    generate_program(items, typed, leak_check, native_threads).map_err(|error| {
+        match GUESSED_PARAMETER.take() {
+            Some(name) => format!(
+                "{error}\nThe type of the parameter '{name}' of a function literal is not known, or it is used with several types. Write it, as in 'f: fn(Float) -> Float = fn({name}) {{ ... }}', or declare a function."
+            ),
+            None => error,
+        }
+    })
+}
+
+fn generate_program(
     items: &[Item],
     typed: &crate::typeck::TypedProgram,
     leak_check: bool,

@@ -39,7 +39,8 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - Every value of a list, set or map literal has the same type: `[1, 2.5]` is an error.
 - `==` on a record or an enum needs `Eq` after its name (`record Point: Eq {`), and `<` needs `Ord`.
 - Where a `List<dyn Trait>` is expected, write the list there: `[circle, square]`. A `List<Circle>` is another type.
-- Lambdas are `fn(x) { x + 1 }`. Constructors such as `Circle(1.0)` and `Some(1)` are written without the type name.
+- Lambdas are `fn(x) { x + 1 }`. Their parameters take the types of the calls; a native program needs one type for each, so
+  write a generic function when you call it with several. Constructors such as `Circle(1.0)` and `Some(1)` are written without the type name.
 
 ## Values, functions and control flow
 
