@@ -5932,7 +5932,10 @@ impl<'a> Codegen<'a> {
                         None => vt.clone(),
                         Some(prev) => unify_types(prev, &vt),
                     });
-                    parts.push((kc, kt, vc, vt));
+                    let release = owned_call_argument(v, &vt)
+                        .then(|| release_owned_managed_value("__value", &vt))
+                        .flatten();
+                    parts.push((kc, kt, vc, vt, release));
                 }
                 let key_ty = key_ty.ok_or("an empty map literal needs a type; use Map<K, V>()")?;
                 let val_ty = val_ty.expect("non-empty");
@@ -5941,8 +5944,16 @@ impl<'a> Codegen<'a> {
                 let name = mangle_ctype(&map_ty);
                 let temp = self.next_temp();
                 let mut body = format!("{name}* {temp} = {name}_new(); ");
-                for (kc, kt, vc, vt) in parts {
+                for (kc, kt, vc, vt, release) in parts {
                     let kc = self.coerce(&kc, &kt, &key_ty)?;
+                    if let Some(release) = release {
+                        let value = self.coerce("__value", &vt, &val_ty)?;
+                        body.push_str(&format!(
+                            "{{ {} __value = {vc}; {name}_set({temp}, {kc}, {value}); {release}; }} ",
+                            c_type_name(&vt)
+                        ));
+                        continue;
+                    }
                     let vc = self.coerce(&vc, &vt, &val_ty)?;
                     body.push_str(&format!("{name}_set({temp}, {kc}, {vc}); "));
                 }
@@ -6251,7 +6262,7 @@ impl<'a> Codegen<'a> {
         expected: Option<&CType>,
     ) -> Result<(String, CType), String> {
         if items.is_empty() && expected.is_none() {
-            return Err("empty list literals aren't supported by the native backend yet (the element type can't be inferred)".to_string());
+            return Err("the type of the elements of an empty list '[]' is not known here: write it, as in 'List<Int>()' or 'items: List<Int> = []'".to_string());
         }
         let mut codes = Vec::with_capacity(items.len());
         let mut owned_temporaries = Vec::new();

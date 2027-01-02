@@ -8,6 +8,7 @@
 //! - `m.length()` and the other methods of `methods.ostrin` become calls to the functions of that file;
 //! - a value that turns into a `dyn Trait` inside `Some(…)`, in a `return` or at the end of a branch goes through a
 //!   generated function that takes and returns `dyn Trait`, because every emitter converts arguments;
+//! - `tool.run(x)`, with `run` a field that holds a function, becomes `{ tool.run }(x)`;
 //! - a branch that never ends, as in `None => panic("no")`, gets a value of the type of the others after it. The program
 //!   never reaches that value.
 //!
@@ -548,7 +549,7 @@ impl Pass<'_> {
             }
             // `[]` says nothing about its elements, but the checker knows them from the values around it.
             Expr::ListLiteral(items) if items.is_empty() => match self.ty(e) {
-                Some(Ty::List(element)) if !is_open_type(element) => {
+                Some(Ty::List(element)) if !ty_contains_unknown(element) => {
                     self.change();
                     Some(Expr::EmptyCollection(
                         "List".to_string(),
@@ -587,6 +588,16 @@ impl Pass<'_> {
                         });
                     }
                     return Some(Expr::Call(Box::new(ident(&function)), all));
+                }
+                let address = callee.unlocated() as *const Expr as usize;
+                if self.typed.field_calls.contains(&address) {
+                    // As a block, the callee is a value and not the name of a method.
+                    self.change();
+                    let held = Block {
+                        stmts: Vec::new(),
+                        tail: Some(self.boxed(callee)),
+                    };
+                    return Some(Expr::Call(Box::new(Expr::Block(held)), self.args(args)));
                 }
                 if let Some(new) = self.built_in_method(callee, &[], args) {
                     return Some(new);

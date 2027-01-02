@@ -34230,3 +34230,470 @@ fn main() -> Void {
         "w1w1!w1\nNone\n[none]\nw1\nw1.w1w1\nNone\n[none]\nw1\nw1twow1\nSome(R { s: w1 })\n[w1]\nw1\nw1.w1!w1\nSome(R { s: w1 })\n[w1]\nw1\nw1 R { s: w1 } [w1]\n",
     );
 }
+
+#[test]
+fn a_field_that_holds_a_function_is_called_like_a_method() {
+    assert_every_emitter_agrees(
+        "a_field_that_holds_a_function_is_called_like_a_method",
+        r##"record Tool {
+    name: String
+    run: fn(String) -> String
+}
+record Agent {
+    mut tools: Map<String, Tool>
+    mut seen: List<String>
+    hook: fn(Int, String) -> Void
+}
+impl Agent {
+    fn add(mut self, name: String, run: fn(String) -> String) -> Void {
+        self.tools[name] = Tool { name: name, run: run }
+    }
+    fn call(mut self, name: String, text: String) -> Result<String, String> {
+        match self.tools.get(name) {
+            Some(tool) => {
+                out = tool.run(text)
+                self.seen.push("${name}=${out}")
+                self.hook(self.seen.length(), out)
+                Ok(out)
+            },
+            None => Err("no tool ${name}"),
+        }
+    }
+}
+fn main() -> Void {
+    prefix = "p" + 1.to_string()
+    mut agent = Agent { tools: Map<String, Tool>(), seen: [], hook: fn(n, t) { print("${n}: ${t} ${prefix}") } }
+    agent.add("up", fn(t) { t.to_upper() })
+    agent.add("tag", fn(t) { "${prefix}:${t}" })
+    print(agent.call("up", "hi"))
+    print(agent.call("tag", "x" + 2.to_string()))
+    print(agent.call("no", "x"))
+    print(agent.tools["tag"].run("direct"))
+    print(agent.seen)
+    for t in agent.tools.values() { print(t.run(t.name).length()) }
+}
+"##,
+        "1: HI p1\nOk(HI)\n2: p1:x2 p1\nOk(p1:x2)\nErr(no tool no)\np1:direct\n[up=HI, tag=p1:x2]\n2\n6\n",
+    );
+}
+
+#[test]
+fn a_function_field_takes_and_gives_functions() {
+    assert_every_emitter_agrees(
+        "a_function_field_takes_and_gives_functions",
+        r##"record T { f: fn(fn(Int) -> Int, Int) -> Int }
+fn main() -> Void {
+    t = T { f: fn(g, n) { g(g(n)) } }
+    k = "ab" + 1.to_string()
+    print(t.f(fn(x) { x + k.length() }, 1))
+}
+"##,
+        "7\n",
+    );
+}
+
+#[test]
+fn a_map_literal_releases_what_it_is_given() {
+    assert_every_emitter_agrees(
+        "a_map_literal_releases_what_it_is_given",
+        r##"trait Named { fn name(self) -> String }
+record A { s: String }
+record B { s: String }
+impl Named for A { fn name(self) -> String { "a" + self.s } }
+impl Named for B { fn name(self) -> String { "b" + self.s } }
+enum Kind {
+    One(s: String)
+    Two
+}
+fn some(s: String) -> Option<String> { Some(s + "!") }
+fn bad(s: String) -> Result<String, String> { Err(s + "?") }
+fn main() -> Void {
+    w = "w${1}"
+    o = ["a": some(w), "b": Some(w), "c": None]
+    r = ["a": bad(w), "b": Ok(w)]
+    k = ["a": One(w + "x"), "b": Two]
+    d: Map<String, dyn Named> = ["a": A { s: w }, "b": B { s: w + "y" }]
+    n = [1: ["x": [w + "z"]], 2: ["y": []]]
+    f = [w: fn(x) { x + w.length() }]
+    print(o["a"])
+    print(o.length())
+    print(r["a"])
+    print(k.length())
+    for x in d.values() { print(x.name()) }
+    print(n)
+    print(f[w](1))
+    mut g = Map<Int, fn(Int) -> Int>()
+    for i in 0 until 3 { g[i % 2] = fn(x) { x * i + w.length() } }
+    print(g[0](5) + g[1](5))
+}
+"##,
+        "Some(w1!)\n3\nErr(w1?)\n2\naw1\nbw1y\n[1: [x: [w1z]], 2: [y: []]]\n3\n19\n",
+    );
+}
+
+#[test]
+fn an_empty_list_takes_its_type_from_what_surrounds_it() {
+    assert_every_emitter_agrees(
+        "an_empty_list_takes_its_type_from_what_surrounds_it",
+        r##"fn pick(k: Int, xs: List<Int>) -> Map<String, List<Int>> {
+    ["a": if k > 0 { xs } else { [] }, "b": match k { 0 => [], 1 => xs, _ => [k] }]
+}
+fn main() -> Void {
+    for k in 0 to 2 { print(pick(k, [7, 8])) }
+    w = if 1 > 0 { Some([]) } else { Some(["x"]) }
+    print(w)
+    q = match 3 { 3 => ["k": []], _ => ["z": [1.5]] }
+    print(q)
+    print([] == [1])
+    print(w == Some([]))
+    print([[1]] != [[]])
+}
+"##,
+        "[a: [], b: []]\n[a: [7, 8], b: [7, 8]]\n[a: [7, 8], b: [2]]\nSome([])\n[k: []]\nfalse\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn a_record_infers_its_type_before_its_function_fields() {
+    assert_every_emitter_agrees(
+        "a_record_infers_its_type_before_its_function_fields",
+        r##"record Op<T> {
+    f: fn(T, T) -> T
+    start: T
+}
+impl<T> Op<T> {
+    fn all(self, xs: List<T>) -> T {
+        mut r = self.start
+        for x in xs { r = self.f(r, x) }
+        r
+    }
+}
+record Cell<T> {
+    show: fn(T) -> String
+    items: List<T>
+    mut last: Option<T>
+}
+fn cell<T>(x: T, show: fn(T) -> String) -> Cell<T> { Cell { show: show, items: [x], last: None } }
+fn main() -> Void {
+    a = Op { f: fn(a, b) { a + b }, start: 0 }
+    print(a.all([1, 2, 3]))
+    print(Op { f: fn(a, b) { a + b }, start: "s" }.all(["a", "b"]))
+    o: Op<Float> = Op { f: fn(a, b) { a * b }, start: 2.0 }
+    print(o.all([1.5, 2.0]))
+    c = Cell { show: fn(n) { "<${n + 1}>" }, items: [4], last: None }
+    print(c.show(c.items[0]))
+    d = cell("x" + 1.to_string(), fn(s) { s + "!" })
+    print(d.show(d.items[0]) + d.last.is_none().to_string())
+}
+"##,
+        "6\nsab\n6\n<5>\nx1!true\n",
+    );
+}
+
+#[test]
+fn an_empty_list_takes_its_type_from_its_later_uses() {
+    assert_every_emitter_agrees(
+        "an_empty_list_takes_its_type_from_its_later_uses",
+        r##"record P { n: Int }
+fn squares(n: Int) -> List<Int> {
+    mut out = []
+    for i in 0 until n { out.push(i * i) }
+    out
+}
+fn take(xs: List<String>) -> Int { xs.length() }
+fn pairs<T>(xs: List<T>) -> List<T> {
+    mut out = []
+    for x in xs {
+        out.push(x)
+        out.push(x)
+    }
+    out
+}
+fn main() -> Void {
+    print(squares(4))
+    mut xs = []
+    for i in 0 until 3 { xs.push("s${i}") }
+    print(xs.join(","))
+    mut ys = []
+    ys = ys.concat([2.5])
+    print(ys)
+    mut zs = []
+    print(take(zs))
+    mut ps = []
+    if xs.length() > 2 { ps.push(P { n: 1 }) }
+    print(ps.map(fn(p) { p.n }))
+    print(pairs(["a", "b"]))
+    mut best = None
+    for x in [3, 9, 4] {
+        if best == None or x > best.unwrap() { best = Some(x) }
+    }
+    print(best)
+    mut nested = []
+    nested.push([1])
+    nested.push([])
+    print(nested)
+    print(xs == [])
+    print([1] == [])
+    print([] == [1])
+    w = Some(["x"])
+    print(w == Some([]))
+}
+"##,
+        "[0, 1, 4, 9]\ns0,s1,s2\n[2.5]\n0\n[1]\n[a, a, b, b]\nSome(9)\n[[1], []]\nfalse\nfalse\nfalse\nfalse\n",
+    );
+}
+
+#[test]
+fn open_variables_of_functions_do_not_reach_outside() {
+    assert_every_emitter_agrees(
+        "open_variables_of_functions_do_not_reach_outside",
+        r##"fn main() -> Void {
+    mut xs = []
+    xs.push(3)
+    f = fn(n) {
+        mut xs = []
+        xs.push("in${n}")
+        xs
+    }
+    print(f(1))
+    xs.push(4)
+    print(xs)
+    mut groups = Map<String, List<Int>>()
+    mut words = []
+    for w in ["a", "b", "a"] {
+        mut found = []
+        if groups.contains_key(w) { found = groups[w] }
+        found.push(words.length())
+        groups[w] = found
+        words.push(w)
+    }
+    print(groups)
+    mut stack = []
+    stack.insert(0, 'c')
+    stack.insert(0, 'd')
+    print(stack.contains('c'))
+    print(stack)
+}
+"##,
+        "[in1]\n[3, 4]\n[a: [0, 2], b: [1]]\ntrue\n[d, c]\n",
+    );
+}
+
+#[test]
+fn a_function_literal_learns_its_result_from_the_call() {
+    assert_every_emitter_agrees(
+        "a_function_literal_learns_its_result_from_the_call",
+        r##"fn retry<T>(times: Int, f: fn(Int) -> Result<T, String>) -> Result<T, String> { f(times) }
+fn maybe<T>(times: Int, f: fn(Int) -> Option<T>) -> Option<T> { f(times) }
+fn go() -> Option<Int> { maybe(3, fn(i) { None }) }
+fn both<A, B>(a: fn() -> List<A>, b: fn() -> A, c: B) -> List<A> { a().concat([b()]) }
+fn main() -> Void {
+    r: Result<Int, String> = retry(2, fn(i) { Err("bad ${i}") })
+    print(r)
+    print(go())
+    print(both(fn() { [] }, fn() { "x${1}" }, 2))
+    f: fn(Int) -> Option<String> = fn(i) { if i > 1 { None } else { Some("s") } }
+    print(f(1))
+    g: fn(Int) -> List<Int> = fn(i) { [] }
+    print(g(1))
+}
+"##,
+        "Err(bad 2)\nNone\n[x1]\nSome(s)\n[]\n",
+    );
+}
+
+#[test]
+fn handlers_in_a_map_of_lists_run_natively() {
+    assert_every_emitter_agrees(
+        "handlers_in_a_map_of_lists_run_natively",
+        r##"record Event {
+    kind: String
+    at: Int
+    data: Map<String, String>
+}
+record Bus {
+    mut handlers: Map<String, List<fn(Event) -> Bool>>
+    mut log: List<String>
+}
+impl Bus {
+    fn on(mut self, kind: String, f: fn(Event) -> Bool) -> Void {
+        if not self.handlers.contains_key(kind) { self.handlers[kind] = [] }
+        self.handlers[kind].push(f)
+    }
+    fn emit(mut self, e: Event) -> Int {
+        mut n = 0
+        for h in self.handlers.get(e.kind).unwrap_or([]) {
+            if h(e) { n = n + 1 } else { self.log.push("${e.kind}@${e.at} refused") }
+        }
+        n
+    }
+}
+fn main() -> Void {
+    mut bus = Bus { handlers: Map<String, List<fn(Event) -> Bool>>(), log: [] }
+    seen = Map<String, Int>()
+    mut total = [0]
+    bus.on("a", fn(e) { e.at > 1 })
+    bus.on("a", fn(e) { e.data.contains_key("x") })
+    bus.on("b", fn(e) { total.length() == 1 })
+    for i in 0 until 3 {
+        print(bus.emit(Event { kind: "a", at: i, data: ["x": "${i}"] }))
+    }
+    print(bus.emit(Event { kind: "b", at: 9, data: Map<String, String>() }))
+    print(bus.emit(Event { kind: "c", at: 9, data: ["y": "z"] }))
+    print(bus.log)
+    print(seen)
+}
+"##,
+        "1\n1\n2\n1\n0\n[a@0 refused, a@1 refused]\n[]\n",
+    );
+}
+
+#[test]
+fn a_policy_of_an_agent_runs_natively() {
+    assert_every_emitter_agrees(
+        "a_policy_of_an_agent_runs_natively",
+        r##"enum Step {
+    Think(text: String)
+    Act(tool: String, input: String)
+    Done(answer: String)
+}
+record Policy { next: fn(List<Step>) -> Step }
+fn show(s: Step) -> String {
+    match s {
+        Think(t) => "think ${t}",
+        Act(tool, input) => "${tool}(${input})",
+        Done(a) => "done ${a}",
+    }
+}
+fn run(p: Policy, limit: Int) -> Result<String, String> {
+    mut steps = []
+    for i in 0 until limit {
+        s = p.next(steps)
+        steps.push(s)
+        match s {
+            Done(a) => { return Ok(a + " in ${steps.length()}") },
+            _ => print(show(s)),
+        }
+    }
+    Err("limit: ${steps.map(show).join("; ")}")
+}
+fn main() -> Void {
+    p = Policy { next: fn(past) {
+        match past.length() {
+            0 => Think("start"),
+            1 => Act("search", "q${past.length()}"),
+            _ => Done("42"),
+        }
+    } }
+    print(run(p, 5))
+    print(run(p, 2))
+    print(run(Policy { next: fn(past) { Think("${past.length()}") } }, 3))
+}
+"##,
+        "think start\nsearch(q1)\nOk(42 in 3)\nthink start\nsearch(q1)\nErr(limit: think start; search(q1))\nthink 0\nthink 1\nthink 2\nErr(limit: think 0; think 1; think 2)\n",
+    );
+}
+
+#[test]
+fn a_generic_record_can_hold_a_map_of_its_parameters() {
+    assert_every_emitter_agrees(
+        "a_generic_record_can_hold_a_map_of_its_parameters",
+        r##"record Cache<K: Hash + Eq, V> {
+    make: fn(K) -> V
+    mut items: Map<K, V>
+    mut hits: Int
+}
+impl<K: Hash + Eq, V> Cache<K, V> {
+    fn get(mut self, k: K) -> V {
+        match self.items.get(k) {
+            Some(v) => {
+                self.hits = self.hits + 1
+                v
+            },
+            None => {
+                v = self.make(k)
+                self.items[k] = v
+                v
+            },
+        }
+    }
+}
+fn main() -> Void {
+    mut c = Cache { make: fn(n) { "v${n * 2}" }, items: Map<Int, String>(), hits: 0 }
+    print(c.get(1) + c.get(2) + c.get(1))
+    print(c.hits)
+}
+"##,
+        "v2v4v2\n1\n",
+    );
+}
+
+/// A field that is not a function, or a call that does not fit it, is still an error of types.
+#[test]
+fn a_function_field_checks_its_call() {
+    for (call, wanted) in [
+        ("t.f(\"x\")", "expects 'Int', got 'String'"),
+        ("t.f(1, 2)", "expects 1 argument(s), got 2"),
+        ("t.n(2)", "has no method 'n'"),
+    ] {
+        let source = format!(
+            "record T {{\n    f: fn(Int) -> Int\n    n: Int\n}}\nfn main() -> Void {{\n    t = T {{ f: fn(n) {{ n }}, n: 1 }}\n    print({call})\n}}\n"
+        );
+        let file = temp_source("function-field-check.ostrin", &source);
+        let result = run(&["--run", &file]);
+        assert!(!result.status.success());
+        let text = stderr(&result) + &stdout(&result);
+        assert!(text.contains(wanted), "{call}: {text}");
+    }
+}
+
+#[test]
+fn open_variables_of_blocks_do_not_reach_outside() {
+    assert_every_emitter_agrees(
+        "open_variables_of_blocks_do_not_reach_outside",
+        r##"fn size(xs: List<String>) -> Int { xs.length() }
+fn main() -> Void {
+    n0 = 1
+    mut xs = []
+    if true {
+        mut xs = []
+        xs.push("in")
+        print(xs)
+    }
+    xs.push(2)
+    print(xs)
+    mut ys = []
+    for ys in [["a"], ["b"]] { print(size(ys)) }
+    ys.push(1.5)
+    print(ys)
+    mut zs = []
+    match Some(["m"]) {
+        Some(zs) => print(size(zs)),
+        None => {},
+    }
+    zs.push('c')
+    print(zs)
+    mut best = None
+    r = if n0 > 0 {
+        mut best = None
+        best = Some("t")
+        best
+    } else { None }
+    best = Some(3)
+    print(r)
+    print(best)
+    mut n = 0
+    while n < 1 {
+        mut xs = []
+        xs.push(true)
+        print(xs)
+        n = n + 1
+    }
+    mut later = []
+    if n == 1 { later.push(7) }
+    print(later)
+}
+"##,
+        "[in]\n[2]\n1\n1\n[1.5]\n1\n[c]\nSome(t)\nSome(3)\n[true]\n[7]\n",
+    );
+}

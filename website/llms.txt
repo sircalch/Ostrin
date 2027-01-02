@@ -46,6 +46,8 @@ included) with `replacement`, then check again. Apply the last fix of a line fir
 - Every value of a list, set or map literal has the same type: `[1, 2.5]` is an error.
 - `==` on a record or an enum needs `Eq` after its name (`record Point: Eq {`), and `<` needs `Ord`.
 - Where a `List<dyn Trait>` is expected, write the list there: `[circle, square]`. A `List<Circle>` is another type.
+- A record field can hold a function, and it is called like a method: `record Tool { run: fn(String) -> String }`, then
+  `tool.run("x")`. `mut items = []` takes its type from its first use; write `mut items: List<Int> = []` when nothing tells it.
 - Lambdas are `fn(x) { x + 1 }`. Their parameters take the types of the calls; a native program needs one type for each, so
   write a generic function when you call it with several. Constructors such as `Circle(1.0)` and `Some(1)` are written without the type name.
 

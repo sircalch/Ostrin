@@ -2565,6 +2565,14 @@ impl Emitter<'_> {
             }
             let key_code = self.expr(key_expr)?;
             let value_code = self.expr(value_expr)?;
+            if self.managed(value) && !Self::borrowed_expr(value_expr) {
+                let item = self.next_temp();
+                let release = self.release_managed_value(&item, value).ok_or(())?;
+                body.push_str(&format!(
+                    "{value_c} {item} = {value_code}; {name}_set({temp}, {key_code}, {item}); {release}; "
+                ));
+                continue;
+            }
             body.push_str(&format!("{name}_set({temp}, {key_code}, {value_code}); "));
         }
         Ok(format!("({{ {body} {temp}; }})"))
